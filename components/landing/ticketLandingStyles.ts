@@ -82,6 +82,10 @@ export const ticketLandingCss = `
 .tk-chaps button:hover { background: rgba(243, 234, 215, 0.08); }
 .tk-chaps button[aria-current="true"] { border-color: var(--gold); color: var(--paper); background: rgba(251, 191, 36, 0.1); }
 .tk-chaps button[aria-current="true"] small { color: var(--gold); }
+.tk-chaps button.tk-sound { align-items: center; border-color: var(--gold); background: var(--gold); color: var(--ink); font: 800 12.5px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.tk-chaps button.tk-sound:hover { background: #fcd34d; }
+.tk-chaps button.tk-sound[aria-pressed="true"] { background: rgba(251, 191, 36, 0.16); color: var(--gold); }
+.tk-chaps button.tk-sound[aria-pressed="true"]:hover { background: rgba(251, 191, 36, 0.24); }
 .tk-note { margin-top: 16px; text-align: center; font-size: 14px; color: #c9a99a; }
 
 /* Program reels */
@@ -100,29 +104,20 @@ export const ticketLandingCss = `
 .tk-steps li { display: flex; gap: 12px; font-size: 16px; color: #eadfd0; }
 .tk-steps li::before { content: none !important; }
 .tk-steps b { font: 800 13px/1.7 var(--mono); color: var(--gold); }
-.tk-stage { position: relative; }
-.tk-float { position: absolute; border-radius: 14px; box-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.08); animation: tk-float 7s ease-in-out infinite; }
-.tk-float-watched { width: 250px; left: -150px; bottom: 90px; }
-.tk-float-shared { width: 150px; right: -100px; top: 110px; animation-delay: -3s; }
-@keyframes tk-float { 50% { transform: translateY(-10px); } }
 
-/* iPhone 17 Pro frame; sizes scale with the frame width via container units. */
-.tk-ph { width: var(--w, 300px); max-width: 100%; container-type: inline-size; flex-shrink: 0; }
-.tk-ph-f { padding: 1.3cqw; border-radius: 17.5cqw; background: linear-gradient(140deg, var(--fh), var(--fm) 28%, var(--fl) 62%, var(--fh)); box-shadow: 0 50px 90px -34px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.06); }
-.tk-ph-k { padding: 3.3cqw; border-radius: 16.3cqw; background: #030304; }
-.tk-ph-s { position: relative; aspect-ratio: 402 / 874; border-radius: 12.8cqw; overflow: hidden; background: #09090b; }
-.tk-ph-s::before { content: ""; position: absolute; z-index: 6; top: 2.5cqw; left: 50%; transform: translateX(-50%); width: 28.4cqw; height: 8.4cqw; border-radius: 9cqw; background: #000; }
-.tk-ph-s > img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
-.tk-fin-orange { --fh: #f3a877; --fm: #c8622a; --fl: #7d3712; }
-.tk-fin-blue { --fh: #8a9aba; --fm: #34445f; --fl: #1a2233; }
-.tk-fin-silver { --fh: #fbfbfc; --fm: #c9cbd0; --fl: #8a8d94; }
-/* A tall captured page scrolling under the app's fixed top bar and tab bar. */
-.tk-tall { position: absolute; inset: 0; }
-.tk-tall img { position: absolute; left: 0; width: 100%; height: auto; }
-.tk-tall .tk-t-img { top: var(--top); animation: tk-scroll var(--dur, 24s) cubic-bezier(0.65, 0, 0.35, 1) infinite alternate; }
-.tk-tall .tk-t-top { top: 0; z-index: 2; }
-.tk-tall .tk-t-tab { bottom: 0; z-index: 2; }
-@keyframes tk-scroll { 0%, 12% { transform: translateY(0); } 88%, 100% { transform: translateY(var(--max)); } }
+/* iPhone 17 Pro Titanium frame; real iOS captures already carry the status bar and Dynamic Island. */
+.tk-ph { position: relative; width: var(--w, 300px); max-width: 100%; container-type: inline-size; flex-shrink: 0; }
+.tk-ph::before, .tk-ph::after { content: ""; position: absolute; z-index: 0; border-radius: 2px; background: linear-gradient(180deg, var(--fh), var(--fl)); pointer-events: none; }
+.tk-ph::before { left: -2px; top: 20%; width: 2.5px; height: 9%; box-shadow: 0 36px 0 0 var(--fm), 0 74px 0 0 var(--fm); }
+.tk-ph::after { right: -2px; top: 26%; width: 2.5px; height: 14%; }
+.tk-ph-f { position: relative; z-index: 1; padding: 1.5cqw; border-radius: 17.5cqw; background: linear-gradient(145deg, var(--fh) 0%, var(--fm) 32%, var(--fl) 68%, var(--fh) 100%); box-shadow: 0 46px 90px -28px rgba(0, 0, 0, 0.92), 0 14px 30px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.65); }
+.tk-ph-k { padding: 2.7cqw; border-radius: 16.1cqw; background: #050507; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+.tk-ph-s { position: relative; aspect-ratio: 450 / 978; border-radius: 13.4cqw; overflow: hidden; background: #08080a; }
+.tk-ph-s::after { content: ""; position: absolute; inset: 0; z-index: 4; border-radius: inherit; background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, transparent 26%, transparent 82%, rgba(255, 255, 255, 0.03) 100%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); pointer-events: none; }
+.tk-ph-s > img, .tk-ph-s > video { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.tk-fin-obsidian { --fh: #3c414d; --fm: #1c1f26; --fl: #0d0f13; }
+.tk-fin-graphite { --fh: #4c5261; --fm: #262a34; --fl: #13161c; }
+.tk-fin-titanium { --fh: #6a6d75; --fm: #3a3d45; --fl: #1f2127; }
 
 /* Every screen */
 .tk-screens { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: clamp(28px, 5vw, 60px); align-items: center; }
@@ -162,8 +157,6 @@ export const ticketLandingCss = `
   .tk-reel, .tk-reel:nth-child(even) { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .tk-reel:nth-child(even) .tk-reel-copy { order: 0; }
   .tk-reel-copy { justify-self: stretch; }
-  .tk-float-watched { width: 200px; left: -40px; bottom: 60px; }
-  .tk-float-shared { width: 120px; right: -30px; }
   .tk-screens { grid-template-columns: minmax(0, 1fr); }
   .tk-faq { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -175,8 +168,6 @@ export const ticketLandingCss = `
 @media (max-width: 560px) {
   .tk-nav-cta .tk-btn-ghost { display: none; }
   .tk-faq { grid-template-columns: minmax(0, 1fr); }
-  .tk-float-watched { width: 170px; left: -24px; }
-  .tk-float-shared { width: 100px; right: -20px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tk, .tk *, .tk *::before, .tk *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

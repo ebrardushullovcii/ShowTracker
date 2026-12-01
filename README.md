@@ -4,9 +4,9 @@ A TV, anime and movie tracker with episode progress, watchlists, release schedul
 
 **[Open ShowTracker](https://showtrackerapp.netlify.app)** in the browser. The same Expo codebase targets iOS and Android.
 
-<img src="public/landing/home.jpg" alt="ShowTracker home watchlist, showing progress and remaining episodes" width="300">
+<img src="public/landing/reel-watchlist.jpg" alt="ShowTracker home watchlist, showing progress and remaining episodes" width="300">
 
-_The home watchlist. More views: [episode tracking](public/landing/show-check.jpg) · [watch statistics](public/landing/profile.jpg)._
+_The home watchlist. More views: [episode tracking](public/landing/reel-tracking.jpg) · [watch statistics](public/landing/reel-stats.jpg)._
 
 ## Features
 
