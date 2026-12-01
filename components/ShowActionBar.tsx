@@ -7,6 +7,7 @@ import { BrandLoader } from "@/components/BrandLoader";
 
 type ShowActionBarProps = {
   statusLabel: string;
+  addLabel?: string;
   isTracked: boolean;
   isFavorite: boolean;
   canAddToList: boolean;
@@ -70,6 +71,7 @@ function MenuAction({
 
 export function ShowActionBar({
   statusLabel,
+  addLabel = "Add to watchlist",
   isTracked,
   isFavorite,
   canAddToList,
@@ -110,14 +112,14 @@ export function ShowActionBar({
           onPress={isTracked ? onEditStatus : onToggleWatchlist}
           disabled={isBusy}
           accessibilityRole="button"
-          accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : "Add to watchlist"}
+          accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : addLabel}
           className="min-h-[42px] flex-row items-center gap-2 rounded-lg border border-white/30 bg-bg-base/95 px-3 py-2 shadow-lg"
           style={({ pressed }) => ({
             opacity: isBusy ? 0.45 : pressed ? 0.86 : 1,
           })}
         >
           <Badge
-            label={isTracked ? statusLabel : "Add to watchlist"}
+            label={isTracked ? statusLabel : addLabel}
             variant={isTracked ? "accent" : "default"}
             className="max-w-44"
           />

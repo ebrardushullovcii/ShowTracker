@@ -2458,9 +2458,13 @@ export function ShowDetailScreen() {
 
   const confirmRemoveFromLibrary = () => {
     const message =
-      watchedEpisodesCount > 0 || tracking?.status
-        ? "This removes tracking status and watched episode progress for this title. Favorites and custom lists are unchanged."
-        : "This removes the title from your tracked library. Favorites and custom lists are unchanged.";
+      show?.mediaType === "movie"
+        ? (movieWatchCount && movieWatchCount > 0) || displayTrackingStatus === "completed"
+          ? "This removes tracking status and watch history for this movie. Favorites and custom lists are unchanged."
+          : "This removes this movie from your library. Favorites and custom lists are unchanged."
+        : watchedEpisodesCount > 0 || tracking?.status
+          ? "This removes tracking status and watched episode progress for this title. Favorites and custom lists are unchanged."
+          : "This removes the title from your tracked library. Favorites and custom lists are unchanged.";
 
     if (Platform.OS === "web") {
       return new Promise<boolean>((resolve) => {
@@ -3228,6 +3232,11 @@ export function ShowDetailScreen() {
       });
 
       setMovieWatchCount(result.watched ? result.watchCount : null);
+      setOptimisticIsInWatchlist(true);
+      setOptimisticTrackingStatus(result.watched ? "completed" : "plan_to_watch");
+      if (result.watched) {
+        confirmTrackingChange();
+      }
     } catch (mutationError) {
       console.error("Failed to toggle movie watched", mutationError);
       setTrackingError("Could not update movie status.");
@@ -4322,6 +4331,7 @@ export function ShowDetailScreen() {
                         : activeTrackingOption.label
                       : "Not Tracked"
                 }
+                addLabel={show.mediaType === "movie" ? "Add to library" : "Add to watchlist"}
                 isTracked={displayIsInWatchlist}
                 isFavorite={isFavorite}
                 canAddToList
@@ -4785,74 +4795,123 @@ export function ShowDetailScreen() {
           )}
 
           {/* Movie Watch Section */}
-          {show.mediaType === "movie" && (
-            <View className="rounded-xl border-2 border-border-default bg-bg-surface p-5">
-              <Text className="mb-4 text-lg font-bold text-text-primary">
-                Watch Status
-              </Text>
+          {show.mediaType === "movie" && (() => {
+            const isMovieWatched =
+              (movieWatchCount !== null && movieWatchCount > 0) ||
+              (displayIsInWatchlist && displayTrackingStatus === "completed");
+            const isMovieLibraryBusy = isSettingStatus || isRemovingFromWatchlist;
+            const isMovieActionDisabled =
+              !canTrackShow || !trackingLoaded || isTogglingMovieWatch || isStatusMenuBusy;
 
-              {isTogglingMovieWatch ? (
-                <View className="items-center py-4">
-                  <BrandLoader compact />
+            return (
+              <View className="rounded-xl border-2 border-border-default bg-bg-surface p-5">
+                <View className="mb-4 flex-row items-center justify-between gap-3">
+                  <Text className="text-lg font-bold text-text-primary">
+                    Watch Status
+                  </Text>
+                  {canTrackShow && displayIsInWatchlist ? (
+                    <Badge
+                      label={activeTrackingOption.label}
+                      variant={isMovieWatched ? "accent" : "default"}
+                    />
+                  ) : null}
                 </View>
-              ) : (
-                <View className="gap-3">
-                  <View className="flex-row items-center gap-3">
-                    <Pressable
-                      onPress={() => {
-                        if (movieWatchCount && movieWatchCount > 0) {
-                          handleOpenMovieActionMenu();
-                        } else {
-                          void handleToggleMovieWatched("toggle").catch(() => undefined);
-                        }
-                      }}
-                      className="relative h-8 w-8 items-center justify-center"
-                      style={({ pressed }) => ({ transform: [{ scale: pressed ? 0.9 : 1 }] })}
-                    >
-                      <View
-                        className={`absolute h-8 w-8 rounded-full border-2 ${
-                          movieWatchCount && movieWatchCount > 0 ? "border-success" : "border-text-secondary"
-                        }`}
+
+                <View className="flex-row flex-wrap gap-2.5">
+                  <Pressable
+                    onPress={() => {
+                      if (isMovieWatched) {
+                        handleOpenMovieActionMenu();
+                      } else {
+                        void handleToggleMovieWatched("toggle").catch(() => undefined);
+                      }
+                    }}
+                    disabled={isMovieActionDisabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      isMovieWatched ? "Movie watch options" : "Mark as Watched"
+                    }
+                    className={`min-h-[46px] min-w-[144px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border px-3.5 py-3 ${
+                      isMovieWatched
+                        ? "border-success/50 bg-success/15"
+                        : "border-border-default bg-bg-elevated"
+                    }`}
+                    style={({ pressed }) => ({
+                      opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
+                    })}
+                  >
+                    {isTogglingMovieWatch ? (
+                      <BrandLoader compact />
+                    ) : (
+                      <Ionicons
+                        name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
+                        size={18}
+                        color={isMovieWatched ? "#34d399" : "#d4d4d8"}
                       />
-                      {movieWatchCount && movieWatchCount > 0 ? (
-                        <>
-                          <View className="h-4 w-4 rounded-full bg-success" />
-                          <View className="absolute inset-0 items-center justify-center">
-                            <Text className="text-xs font-bold text-white">✓</Text>
-                          </View>
-                        </>
-                      ) : (
-                        <Ionicons name="film-outline" size={14} color="#a1a1aa" />
-                      )}
-                    </Pressable>
+                    )}
+                    <Text
+                      className={`text-sm font-semibold ${
+                        isMovieWatched ? "text-success" : "text-text-primary"
+                      }`}
+                      numberOfLines={1}
+                    >
+                      {isMovieWatched
+                        ? `Watched${movieWatchCount && movieWatchCount > 1 ? ` (${movieWatchCount}x)` : ""}`
+                        : "Mark as Watched"}
+                    </Text>
+                  </Pressable>
 
+                  {canTrackShow ? (
                     <Pressable
                       onPress={() => {
-                        if (movieWatchCount && movieWatchCount > 0) {
-                          handleOpenMovieActionMenu();
+                        if (displayIsInWatchlist) {
+                          handleOpenStatusMenu();
                         } else {
-                          void handleToggleMovieWatched("toggle").catch(() => undefined);
+                          handleAddToWatchlist();
                         }
                       }}
-                      className="active:opacity-70"
+                      disabled={isMovieActionDisabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        displayIsInWatchlist
+                          ? `In Library: ${activeTrackingOption.label}`
+                          : "Add to Library"
+                      }
+                      className={`min-h-[46px] min-w-[144px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border px-3.5 py-3 ${
+                        displayIsInWatchlist
+                          ? "border-border-default bg-bg-base"
+                          : "border-primary/50 bg-primary/15"
+                      }`}
+                      style={({ pressed }) => ({
+                        opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
+                      })}
                     >
+                      {isMovieLibraryBusy ? (
+                        <BrandLoader compact />
+                      ) : (
+                        <Ionicons
+                          name={displayIsInWatchlist ? "bookmark" : "add-circle-outline"}
+                          size={18}
+                          color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
+                        />
+                      )}
                       <Text
-                        className={`text-sm ${
-                          movieWatchCount && movieWatchCount > 0
-                            ? "font-medium text-success"
-                            : "text-text-secondary"
+                        className={`text-sm font-semibold ${
+                          displayIsInWatchlist ? "text-text-primary" : "text-primary"
                         }`}
+                        numberOfLines={1}
                       >
-                        {movieWatchCount && movieWatchCount > 0
-                          ? `Watched${movieWatchCount > 1 ? ` (${movieWatchCount}x)` : ""}`
-                          : "Mark as Watched"}
+                        {displayIsInWatchlist ? "In Library" : "Add to Library"}
                       </Text>
+                      {displayIsInWatchlist && !isMovieLibraryBusy ? (
+                        <Ionicons name="chevron-down" size={14} color="#a1a1aa" />
+                      ) : null}
                     </Pressable>
-                  </View>
+                  ) : null}
                 </View>
-              )}
-            </View>
-          )}
+              </View>
+            );
+          })()}
           </View>
         </View>
         {drawerBottomInset > 0 ? <View style={{ height: drawerBottomInset }} /> : null}
