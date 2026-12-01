@@ -102,6 +102,8 @@ export default defineSchema({
       })
     ),
     rebuiltAt: v.number(),
+    // Bumped when stats aggregation rules change so cached rows rebuild once.
+    statsVersion: v.optional(v.number()),
     // Set by tracking changes; the profile keeps showing these numbers and asks for a rebuild.
     staleAt: v.optional(v.number()),
     // Set when a background rebuild is scheduled, cleared when it writes.

@@ -5,6 +5,11 @@ import { internalAction, internalMutation, internalQuery } from "./_generated/se
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
+import {
+  aggregateWatchStatsRows,
+  summarizeProfileWatchActivity,
+  type WatchStatsShowRow,
+} from "../lib/tracking/watch-stats";
 
 type MaterializedUserStats = {
   uniqueEpisodesWatched: number;
@@ -307,17 +312,14 @@ const STATS_TIMESTAMP_PAGE_SIZE = 1000;
 const STATS_STREAK_ROW_LIMIT = 10000;
 // A scheduled rebuild that has not written after this long is treated as lost.
 const STATS_REBUILD_PENDING_MS = 10 * 60 * 1000;
+// v2 excludes watched movies from episode counts (uniqueEpisodesWatched, totalRewatches, totalEpisodesWatched).
+const CURRENT_STATS_VERSION = 2;
 
-type StatsShowRow = {
-  showId: string;
-  title: string;
-  mediaType: Doc<"shows">["mediaType"] | null;
-  episodeRuntime: number;
-  status: Doc<"userShows">["status"];
-  uniqueEpisodes: number;
-  totalWatches: number;
-  runtimeMinutes: number | null;
-};
+function isStatsRowStale(row: Pick<Doc<"userStats">, "staleAt" | "statsVersion">) {
+  return typeof row.staleAt === "number" || (row.statsVersion ?? 1) < CURRENT_STATS_VERSION;
+}
+
+type StatsShowRow = WatchStatsShowRow;
 
 type StatsPage<T> = { items: T[]; rowCount: number; continueCursor: string; isDone: boolean };
 
@@ -343,71 +345,13 @@ function buildMaterializedStats(
   rows: StatsShowRow[],
   watchedTimestamps: number[],
 ): MaterializedUserStats {
-  let uniqueEpisodesWatched = 0;
-  let totalRewatches = 0;
-  let tvEpisodes = 0;
-  let tvWatchTimeMinutes = 0;
-  let animeEpisodes = 0;
-  let animeWatchTimeMinutes = 0;
-  let movieCount = 0;
-  let movieWatchTimeMinutes = 0;
-  const rewatchesByShow = new Map<string, { title: string; count: number }>();
-
-  for (const row of rows) {
-    if (!row.mediaType) {
-      continue;
-    }
-
-    const rewatchCount = Math.max(row.totalWatches - row.uniqueEpisodes, 0);
-    const watchedRuntimeMinutes = Math.max(
-      0,
-      Math.floor(
-        row.runtimeMinutes !== null ? row.runtimeMinutes : row.episodeRuntime * row.totalWatches,
-      ),
-    );
-
-    uniqueEpisodesWatched += row.uniqueEpisodes;
-    totalRewatches += rewatchCount;
-    if (rewatchCount > 0) {
-      rewatchesByShow.set(row.showId, { title: row.title, count: rewatchCount });
-    }
-
-    if (row.mediaType === "tv") {
-      tvEpisodes += row.totalWatches;
-      tvWatchTimeMinutes += watchedRuntimeMinutes;
-    } else if (row.mediaType === "anime") {
-      animeEpisodes += row.totalWatches;
-      animeWatchTimeMinutes += watchedRuntimeMinutes;
-    } else if (row.mediaType === "movie") {
-      if (row.status === "completed") {
-        movieCount += 1;
-      }
-      movieWatchTimeMinutes += watchedRuntimeMinutes;
-    }
-  }
-
+  const aggregated = aggregateWatchStatsRows(rows);
   const { currentStreak, longestStreak } = calculateStreak(watchedTimestamps);
-  const topRewatchedShows = Array.from(rewatchesByShow.values())
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5)
-    .map((entry) => ({ title: entry.title, watchCount: entry.count }));
 
   return {
-    uniqueEpisodesWatched,
-    totalRewatches,
-    totalEpisodesWatched: uniqueEpisodesWatched + totalRewatches,
-    tvEpisodes,
-    animeEpisodes,
-    movieCount,
-    totalWatchTimeMinutes: tvWatchTimeMinutes + animeWatchTimeMinutes + movieWatchTimeMinutes,
-    tvWatchTimeMinutes,
-    animeWatchTimeMinutes,
-    movieWatchTimeMinutes,
+    ...aggregated,
     currentStreak,
     longestStreak,
-    completedShows: rows.filter((row) => row.status === "completed").length,
-    totalTrackedShows: rows.length,
-    topRewatchedShows,
   };
 }
 
@@ -423,7 +367,7 @@ async function scheduleUserStatsRebuild(
   const now = Date.now();
 
   if (existing && !force) {
-    const isStale = typeof existing.staleAt === "number";
+    const isStale = isStatsRowStale(existing);
     const isPending =
       typeof existing.rebuildScheduledAt === "number" &&
       existing.rebuildScheduledAt > existing.rebuiltAt &&
@@ -478,7 +422,7 @@ export const getUserStats = query({
         bannerUrl: userProfile?.bannerUrl,
       }),
       statsRebuiltAt: cachedStats.rebuiltAt,
-      statsStale: typeof cachedStats.staleAt === "number",
+      statsStale: isStatsRowStale(cachedStats),
       statsSource: "cached" as const,
     };
   },
@@ -562,7 +506,12 @@ export const writeUserStats = internalMutation({
     const rebuiltAt = Date.now();
 
     if (!existing) {
-      await ctx.db.insert("userStats", { ...stats, userId, rebuiltAt });
+      await ctx.db.insert("userStats", {
+        ...stats,
+        userId,
+        rebuiltAt,
+        statsVersion: CURRENT_STATS_VERSION,
+      });
       return null;
     }
 
@@ -573,6 +522,7 @@ export const writeUserStats = internalMutation({
     await ctx.db.patch(existing._id, {
       ...stats,
       rebuiltAt,
+      statsVersion: CURRENT_STATS_VERSION,
       staleAt: changedDuringRebuild ? existing.staleAt : undefined,
       rebuildScheduledAt: undefined,
     });
@@ -641,18 +591,32 @@ export const getUserProfileSummary = query({
       .withIndex("by_user", (q) => q.eq("userId", typedUserId))
       .collect();
 
-    let totalEpisodesWatched = 0;
-    let completedShows = 0;
-
+    const missingMediaTypeIds: Id<"shows">[] = [];
     for (const userShow of userShows) {
-      const history = getUserShowHistoryTotals(userShow);
-      const watchedTotalCount = history.totalWatches;
-
-      totalEpisodesWatched += watchedTotalCount;
-      if (userShow.status === "completed") {
-        completedShows += 1;
+      if (!userShow.mediaType) {
+        missingMediaTypeIds.push(userShow.showId);
       }
     }
+
+    const mediaTypeByShowId = new Map<string, Doc<"shows">["mediaType"]>();
+    if (missingMediaTypeIds.length > 0) {
+      const uniqueIds = [...new Set(missingMediaTypeIds)];
+      const showDocs = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+      for (let i = 0; i < uniqueIds.length; i += 1) {
+        const doc = showDocs[i];
+        if (doc) {
+          mediaTypeByShowId.set(String(uniqueIds[i]), doc.mediaType);
+        }
+      }
+    }
+
+    const summary = summarizeProfileWatchActivity(
+      userShows.map((userShow) => ({
+        mediaType: userShow.mediaType ?? mediaTypeByShowId.get(String(userShow.showId)) ?? null,
+        status: userShow.status,
+        totalWatches: getUserShowHistoryTotals(userShow).totalWatches,
+      })),
+    );
 
     const userProfile = await ctx.db
       .query("userProfiles")
@@ -669,9 +633,10 @@ export const getUserProfileSummary = query({
       bio: userProfile?.bio ?? "",
       avatarUrl: userProfile?.avatarUrl,
       bannerUrl: userProfile?.bannerUrl,
-      completedShows,
-      totalTrackedShows: userShows.length,
-      totalEpisodesWatched,
+      completedShows: summary.completedShows,
+      totalTrackedShows: summary.totalTrackedShows,
+      totalEpisodesWatched: summary.totalEpisodesWatched,
+      movieCount: summary.movieCount,
       currentStreak: 0,
       longestStreak: 0,
     };

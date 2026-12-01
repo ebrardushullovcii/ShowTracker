@@ -5809,6 +5809,7 @@ export const addToWatchlist = mutation({
     });
 
     await upsertFeedProjectionForUserShow(ctx, userShowId);
+    await invalidateUserStatsCache(ctx, userId);
 
     return { status: "plan_to_watch" as const };
   },
@@ -5853,6 +5854,7 @@ export const removeFromWatchlist = mutation({
     // Delete feed projection before deleting the userShow.
     await deleteFeedProjectionForUserShow(ctx, userShow._id);
     await ctx.db.delete(userShow._id);
+    await invalidateUserStatsCache(ctx, userId);
 
     return {
       removed: true,
@@ -5970,6 +5972,30 @@ export const setWatchlistStatus = mutation({
       const newUserShowId = await ctx.db.insert("userShows", insertData);
       await upsertFeedProjectionForUserShow(ctx, newUserShowId);
 
+      if (args.show.mediaType === "movie" && nextStatus === "completed") {
+        const existingMovieWatch = await ctx.db
+          .query("watchedEpisodes")
+          .withIndex("by_user_show_season_episode", (q) =>
+            q.eq("userId", userId).eq("showId", showId).eq("season", 0).eq("episode", 0)
+          )
+          .unique();
+        if (!existingMovieWatch) {
+          await ctx.db.insert("watchedEpisodes", {
+            userId,
+            showId,
+            season: 0,
+            episode: 0,
+            watchedAt: now,
+            runtime: args.show.episodeRuntime,
+            watchCount: 1,
+            watchHistory: [now],
+          });
+        }
+        await refreshUserShowTrackingAggregates(ctx, userId, showId, { deriveStatus: false });
+      } else {
+        await invalidateUserStatsCache(ctx, userId);
+      }
+
       return {
         inWatchlist: true,
         status: nextStatus as UserShowStatus,
@@ -6031,6 +6057,36 @@ export const setWatchlistStatus = mutation({
 
     // Update feed projection with the new status.
     await upsertFeedProjectionForUserShow(ctx, existing._id);
+
+    if (args.show.mediaType === "movie") {
+      const existingMovieWatch = await ctx.db
+        .query("watchedEpisodes")
+        .withIndex("by_user_show_season_episode", (q) =>
+          q.eq("userId", userId).eq("showId", showId).eq("season", 0).eq("episode", 0)
+        )
+        .unique();
+
+      if (nextStatus === "completed" && !existingMovieWatch) {
+        await ctx.db.insert("watchedEpisodes", {
+          userId,
+          showId,
+          season: 0,
+          episode: 0,
+          watchedAt: now,
+          runtime: args.show.episodeRuntime,
+          watchCount: 1,
+          watchHistory: [now],
+        });
+        await refreshUserShowTrackingAggregates(ctx, userId, showId, { deriveStatus: false });
+      } else if (nextStatus !== "completed" && existingMovieWatch) {
+        await ctx.db.delete(existingMovieWatch._id);
+        await refreshUserShowTrackingAggregates(ctx, userId, showId, { deriveStatus: false });
+      } else {
+        await invalidateUserStatsCache(ctx, userId);
+      }
+    } else {
+      await invalidateUserStatsCache(ctx, userId);
+    }
 
     return {
       inWatchlist: true,
@@ -8743,8 +8799,24 @@ export const toggleMovieWatched = mutation({
           watchCount: 0,
         };
       }
+    } else if (args.action === "toggle" && userShow?.status === "completed") {
+      // Legacy completed movies without a watchedEpisodes(0, 0) row still unwatch cleanly.
+      await ctx.db.patch(userShow._id, {
+        status: "plan_to_watch",
+        completedAt: undefined,
+      });
+      await upsertFeedProjectionForUserShow(ctx, userShow._id);
+      await refreshUserShowTrackingAggregates(ctx, userId, showId, { deriveStatus: false });
+
+      return {
+        watched: false,
+        watchCount: 0,
+      };
     } else {
-      // First watch
+      const nextWatchCount = args.action === "rewatch" && userShow?.status === "completed" ? 2 : 1;
+      const nextWatchHistory = nextWatchCount === 2 ? [userShow?.completedAt ?? now, now] : [now];
+
+      // First watch (or rewatch of a legacy completed movie without a watchedEpisodes row)
       await ctx.db.insert("watchedEpisodes", {
         userId,
         showId,
@@ -8752,8 +8824,8 @@ export const toggleMovieWatched = mutation({
         episode: 0,
         watchedAt: now,
         runtime: args.show.episodeRuntime,
-        watchCount: 1,
-        watchHistory: [now],
+        watchCount: nextWatchCount,
+        watchHistory: nextWatchHistory,
       });
 
       if (!userShow) {
@@ -8780,8 +8852,8 @@ export const toggleMovieWatched = mutation({
 
       return {
         watched: true,
-        watchCount: 1,
-        isRewatch: false,
+        watchCount: nextWatchCount,
+        isRewatch: nextWatchCount > 1,
       };
     }
   },

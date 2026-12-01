@@ -26,6 +26,7 @@ import { ScreenWrapper } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { toHttpsImageUrl } from "@/lib/image-url";
+import { formatWatchActivityLabel } from "@/lib/tracking/watch-stats";
 
 type TimeBreakdown = {
   months: number;
@@ -353,7 +354,11 @@ function StatsPanelUnified({
             </Text>
           </View>
           <Text className="text-[11px] font-bold text-text-muted">
-            {formatCount(stats.totalEpisodesWatched ?? 0)} episodes
+            {formatWatchActivityLabel({
+              episodes: stats.totalEpisodesWatched ?? 0,
+              movies: stats.movieCount ?? 0,
+              variant: "compact",
+            })}
           </Text>
         </View>
         <Text
@@ -1050,7 +1055,11 @@ export default function ProfileScreen() {
                   <View className="mt-0.5 flex-row items-center gap-2">
                     <Text className="text-sm text-zinc-300" numberOfLines={1}>
                       {isAuthenticated
-                        ? `${formatCount(profileIdentity?.totalEpisodesWatched ?? 0)} episodes logged`
+                        ? formatWatchActivityLabel({
+                            episodes: profileIdentity?.totalEpisodesWatched ?? 0,
+                            movies: profileIdentity?.movieCount ?? 0,
+                            variant: "header",
+                          })
                         : "Not authenticated"}
                     </Text>
                     {(profileIdentity?.currentStreak ?? 0) > 0 && (
