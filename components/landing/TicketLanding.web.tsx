@@ -9,12 +9,11 @@ const ASSETS = "/landing";
 const GITHUB_URL = "https://github.com/ebrardushullovcii/ShowTracker";
 
 const TRAILER_CHAPTERS = [
-  { label: "Discover", at: 3.1 },
-  { label: "Details", at: 7.3 },
-  { label: "Track", at: 11.6 },
-  { label: "Schedule", at: 16.2 },
-  { label: "Stats", at: 23 },
-  { label: "Together & import", at: 27.3 },
+  { label: "Notes app", at: 0 },
+  { label: "One queue", at: 9.8 },
+  { label: "Native iOS", at: 16.4 },
+  { label: "Schedule & together", at: 21.9 },
+  { label: "Stats & import", at: 27.5 },
 ];
 
 function prefersReducedMotion() {
@@ -57,7 +56,7 @@ function AppLink({ href, className, children }: { href: "/login" | "/register"; 
   );
 }
 
-function Phone({ finish, width, children }: { finish: "orange" | "blue" | "silver"; width: number; children: ReactNode }) {
+function Phone({ finish, width, children }: { finish: "obsidian" | "titanium" | "graphite"; width: number; children: ReactNode }) {
   return (
     <div className={`tk-ph tk-fin-${finish}`} style={{ "--w": `${width}px` } as CSSProperties}>
       <div className="tk-ph-f">
@@ -69,14 +68,26 @@ function Phone({ finish, width, children }: { finish: "orange" | "blue" | "silve
   );
 }
 
-/** A stitched page that scrolls between the app's fixed top bar and tab bar. */
-function TallPage({ name, top, max, duration }: { name: string; top: string; max: string; duration: string }) {
+/** Plays a live iOS recording only while visible; falls back to its poster for reduced motion. */
+function ReelVideo({ file, poster, alt }: { file: string; poster: string; alt: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useVisibleAutoplay(ref);
+
+  if (prefersReducedMotion()) {
+    return <img src={`${ASSETS}/${poster}`} alt={alt} loading="lazy" />;
+  }
+
   return (
-    <div className="tk-tall" style={{ "--top": top, "--max": max, "--dur": duration } as CSSProperties}>
-      <img className="tk-t-img" src={`${ASSETS}/${name}.jpg`} alt="" loading="lazy" />
-      <img className="tk-t-top" src={`${ASSETS}/${name}-top.jpg`} alt="" loading="lazy" />
-      <img className="tk-t-tab" src={`${ASSETS}/${name}-tab.jpg`} alt="" loading="lazy" />
-    </div>
+    <video
+      ref={ref}
+      src={`${ASSETS}/${file}`}
+      poster={`${ASSETS}/${poster}`}
+      aria-label={alt}
+      muted
+      loop
+      playsInline
+      preload="metadata"
+    />
   );
 }
 
@@ -102,8 +113,8 @@ const REELS: Reel[] = [
     copy: "Trending TV, anime and movies in one feed. Filter by genre, year and rating, or search all three at once.",
     points: ["Trending across TV, anime and movies", "One search box for everything", "Every season and episode, with air dates"],
     stage: (
-      <Phone finish="orange" width={300}>
-        <TallPage name="discover" top="8.696%" max="-58.3%" duration="26s" />
+      <Phone finish="obsidian" width={300}>
+        <ReelVideo file="reel-discover.mp4" poster="reel-discover.jpg" alt="Discover feed scrolling trending TV shows, anime and movies on iOS" />
       </Phone>
     ),
   },
@@ -114,8 +125,8 @@ const REELS: Reel[] = [
     copy: "Home is your watchlist. Every card shows how many episodes are left, and the show you just watched moves to the front.",
     points: ["Episodes-left badge on every card", "Filter to TV shows or anime", "Paused and finished shows stay out of the way"],
     stage: (
-      <Phone finish="blue" width={300}>
-        <Screen file="home.jpg" alt="Home watchlist with episodes-left badges" />
+      <Phone finish="graphite" width={300}>
+        <ReelVideo file="reel-watchlist.mp4" poster="reel-watchlist.jpg" alt="Home watchlist with episodes-left badges and live progress on iOS" />
       </Phone>
     ),
   },
@@ -126,12 +137,9 @@ const REELS: Reel[] = [
     copy: "Tap the check on an episode and your progress updates on your phone and in your browser at the same moment. Binged a season? Mark it in one go.",
     points: ["Progress per episode, season and show", "Syncs instantly across devices", "Movies too"],
     stage: (
-      <div className="tk-stage">
-        <Phone finish="silver" width={300}>
-          <Screen file="show-check.jpg" alt="Show page with an episode marked watched" />
-        </Phone>
-        <img className="tk-float tk-float-watched" src={`${ASSETS}/watched.png`} alt="" loading="lazy" />
-      </div>
+      <Phone finish="titanium" width={300}>
+        <ReelVideo file="reel-tracking.mp4" poster="reel-tracking.jpg" alt="Show detail sheet with episodes and one-tap progress tracking on iOS" />
+      </Phone>
     ),
   },
   {
@@ -141,8 +149,8 @@ const REELS: Reel[] = [
     copy: "New episodes from everything you track, grouped by day in your own time zone. A week strip on your phone and a full month calendar on desktop.",
     points: ["Premieres, weekly episodes and returns", "Tomorrow, in 3 days, next week at a glance", "TV and anime side by side"],
     stage: (
-      <Phone finish="orange" width={300}>
-        <TallPage name="schedwed" top="29.82%" max="-24.2%" duration="14s" />
+      <Phone finish="obsidian" width={300}>
+        <ReelVideo file="reel-schedule.mp4" poster="reel-schedule.jpg" alt="Weekly release schedule grouped by day on iOS" />
       </Phone>
     ),
   },
@@ -153,12 +161,9 @@ const REELS: Reel[] = [
     copy: "Some shows you only watch with a partner or friends. Add their names and those shows get their own section on Home, apart from the ones you watch alone.",
     points: ["Names on every shared show", "A separate queue for watching together", "Move a show back to solo any time"],
     stage: (
-      <div className="tk-stage">
-        <Phone finish="blue" width={300}>
-          <Screen file="tracking.jpg" alt="Watching with others settings on a show" />
-        </Phone>
-        <img className="tk-float tk-float-shared" src={`${ASSETS}/shared.png`} alt="" loading="lazy" />
-      </div>
+      <Phone finish="graphite" width={300}>
+        <ReelVideo file="reel-together.mp4" poster="reel-together.jpg" alt="Shared shows tagged with who you watch with on iOS" />
+      </Phone>
     ),
   },
   {
@@ -168,7 +173,7 @@ const REELS: Reel[] = [
     copy: "Your watched episodes, statuses, favorites and lists come with you.",
     steps: ["Request your TV Time GDPR archive.", "Select the ZIP. No extracting.", "It's parsed on your device. Review, then import."],
     stage: (
-      <Phone finish="silver" width={300}>
+      <Phone finish="titanium" width={300}>
         <Screen file="import.jpg" alt="TV Time import screen" />
       </Phone>
     ),
@@ -180,8 +185,8 @@ const REELS: Reel[] = [
     copy: "Total watch time, episodes logged and how many shows you've finished, calculated live from what you've watched.",
     points: ["Watch time in months, days and hours", "Completion across your library", "Split by TV, anime and movies"],
     stage: (
-      <Phone finish="orange" width={300}>
-        <Screen file="profile.jpg" alt="Profile stats with total watch time" />
+      <Phone finish="obsidian" width={300}>
+        <ReelVideo file="reel-stats.mp4" poster="reel-stats.jpg" alt="Profile stats showing watch time, logged episodes and library breakdown on iOS" />
       </Phone>
     ),
   },
@@ -214,23 +219,66 @@ function SectionLink({ target, children, className }: { target: string; children
 export function TicketLanding() {
   const trailerRef = useRef<HTMLVideoElement>(null);
   const desktopRef = useRef<HTMLVideoElement>(null);
-  const [chapter, setChapter] = useState(-1);
+  const hasUnmutedRef = useRef(false);
+  const [chapter, setChapter] = useState(0);
+  const [soundOn, setSoundOn] = useState(false);
   useVisibleAutoplay(trailerRef);
   useVisibleAutoplay(desktopRef);
 
-  const reduceMotion = prefersReducedMotion();
+  const toggleTrailerSound = () => {
+    const video = trailerRef.current;
+    if (!video) return;
+    if (video.muted || video.volume === 0) {
+      if (desktopRef.current) desktopRef.current.muted = true;
+      video.muted = false;
+      video.volume = 1;
+      if (!hasUnmutedRef.current) {
+        hasUnmutedRef.current = true;
+        video.currentTime = 0;
+      }
+      setSoundOn(true);
+      void video.play().catch(() => undefined);
+    } else {
+      video.muted = true;
+      setSoundOn(false);
+    }
+  };
 
   const seek = (at: number) => {
     const video = trailerRef.current;
     if (!video) return;
-    video.muted = true;
+    if (desktopRef.current) desktopRef.current.muted = true;
+    hasUnmutedRef.current = true;
+    video.muted = false;
+    video.volume = 1;
     video.currentTime = at;
+    setSoundOn(true);
     void video.play().catch(() => undefined);
+  };
+
+  const onTrailerVolumeChange = () => {
+    const video = trailerRef.current;
+    if (!video) return;
+    const audible = !video.muted && video.volume > 0;
+    if (audible) {
+      hasUnmutedRef.current = true;
+      if (desktopRef.current) desktopRef.current.muted = true;
+    }
+    setSoundOn(audible);
+  };
+
+  const onDesktopVolumeChange = () => {
+    const video = desktopRef.current;
+    if (!video) return;
+    if (!video.muted && video.volume > 0 && trailerRef.current) {
+      trailerRef.current.muted = true;
+      setSoundOn(false);
+    }
   };
 
   const onTrailerTime = () => {
     const time = trailerRef.current?.currentTime ?? 0;
-    let active = -1;
+    let active = 0;
     TRAILER_CHAPTERS.forEach((c, i) => {
       if (time >= c.at - 0.2) active = i;
     });
@@ -290,7 +338,7 @@ export function TicketLanding() {
         <section className="tk-wrap tk-sec" id="trailer">
           <div className="tk-head">
             <small>The trailer</small>
-            <h2>ShowTracker in 38 seconds</h2>
+            <h2>ShowTracker in 43 seconds</h2>
           </div>
           <div className="tk-marquee">
             <video
@@ -303,9 +351,18 @@ export function TicketLanding() {
               controls
               preload="metadata"
               onTimeUpdate={onTrailerTime}
+              onVolumeChange={onTrailerVolumeChange}
             />
           </div>
-          <div className="tk-chaps" role="group" aria-label="Jump to a scene">
+          <div className="tk-chaps" role="group" aria-label="Trailer controls and chapters">
+            <button
+              type="button"
+              className="tk-sound"
+              aria-pressed={soundOn}
+              onClick={toggleTrailerSound}
+            >
+              {soundOn ? "Mute sound" : "Play with sound"}
+            </button>
             {TRAILER_CHAPTERS.map((c, i) => (
               <button key={c.label} type="button" aria-current={chapter === i} onClick={() => seek(c.at)}>
                 <small>{formatTime(c.at)}</small>
@@ -313,7 +370,7 @@ export function TicketLanding() {
               </button>
             ))}
           </div>
-          <p className="tk-note">Every scene is the real app on an iPhone and in a desktop browser.</p>
+          <p className="tk-note">Real iOS and desktop captures, with voiceover and music — turn sound on above.</p>
         </section>
 
         <section className="tk-wrap tk-sec" id="program">
@@ -359,8 +416,9 @@ export function TicketLanding() {
                 muted
                 loop
                 playsInline
-                controls={reduceMotion}
-                preload="none"
+                controls
+                preload="metadata"
+                onVolumeChange={onDesktopVolumeChange}
               />
             </div>
             <div className="tk-platforms">
