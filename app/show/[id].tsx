@@ -4356,8 +4356,120 @@ export function ShowDetailScreen() {
         />
 
         {/* Main Content */}
-        <View className={`${isDesktop ? "px-8" : "px-page-gutter"} pt-6 pb-8`}>
+        <View
+          className={`${isDesktop ? "px-8" : "px-page-gutter"} ${show.mediaType === "movie" ? "pt-4" : "pt-6"} pb-8`}
+        >
           <View className={`mx-auto w-full ${isDesktop ? "max-w-4xl" : ""}`}>
+          {/* Movie Watch & Library Actions - Above the fold, directly below hero */}
+          {show.mediaType === "movie" && (() => {
+            const isMovieWatched =
+              (movieWatchCount !== null && movieWatchCount > 0) ||
+              (displayIsInWatchlist && displayTrackingStatus === "completed");
+            const isMovieLibraryBusy = isSettingStatus || isRemovingFromWatchlist;
+            const isMovieActionDisabled =
+              !canTrackShow || !trackingLoaded || isTogglingMovieWatch || isStatusMenuBusy;
+            const movieLibraryLabel = displayIsInWatchlist
+              ? displayTrackingStatus === "dropped"
+                ? "Dropped"
+                : "In Library"
+              : "Add to Library";
+
+            return (
+              <View className={`${isDesktop ? "mb-5" : "mb-4"} flex-row gap-2.5`}>
+                <Pressable
+                  onPress={() => {
+                    if (isMovieWatched) {
+                      handleOpenMovieActionMenu();
+                    } else {
+                      void handleToggleMovieWatched("toggle").catch(() => undefined);
+                    }
+                  }}
+                  disabled={isMovieActionDisabled}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isMovieWatched ? "Movie watch options" : "Mark as Watched"
+                  }
+                  className={`min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border-2 px-3 py-3 ${
+                    isMovieWatched
+                      ? "border-success/50 bg-success/15"
+                      : "border-border-default bg-bg-surface"
+                  }`}
+                  style={({ pressed }) => ({
+                    opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
+                  })}
+                >
+                  {isTogglingMovieWatch ? (
+                    <BrandLoader compact />
+                  ) : (
+                    <Ionicons
+                      name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
+                      size={18}
+                      color={isMovieWatched ? "#34d399" : "#d4d4d8"}
+                    />
+                  )}
+                  <Text
+                    className={`text-sm font-semibold ${
+                      isMovieWatched ? "text-success" : "text-text-primary"
+                    }`}
+                    numberOfLines={1}
+                  >
+                    {isMovieWatched
+                      ? `Watched${movieWatchCount && movieWatchCount > 1 ? ` (${movieWatchCount}x)` : ""}`
+                      : "Mark as Watched"}
+                  </Text>
+                </Pressable>
+
+                {canTrackShow ? (
+                  <Pressable
+                    onPress={() => {
+                      if (displayIsInWatchlist) {
+                        handleOpenStatusMenu();
+                      } else {
+                        handleAddToWatchlist();
+                      }
+                    }}
+                    disabled={isMovieActionDisabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      displayIsInWatchlist
+                        ? `In Library: ${activeTrackingOption.label}`
+                        : "Add to Library"
+                    }
+                    className={`min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border-2 px-3 py-3 ${
+                      displayIsInWatchlist
+                        ? "border-border-default bg-bg-surface"
+                        : "border-primary/50 bg-primary/15"
+                    }`}
+                    style={({ pressed }) => ({
+                      opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
+                    })}
+                  >
+                    {isMovieLibraryBusy ? (
+                      <BrandLoader compact />
+                    ) : (
+                      <Ionicons
+                        name={displayIsInWatchlist ? "bookmark" : "add-circle-outline"}
+                        size={18}
+                        color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
+                      />
+                    )}
+                    <Text
+                      className={`text-sm font-semibold ${
+                        displayIsInWatchlist ? "text-text-primary" : "text-primary"
+                      }`}
+                      numberOfLines={1}
+                    >
+                      {movieLibraryLabel}
+                    </Text>
+                    {displayIsInWatchlist && !isMovieLibraryBusy ? (
+                      <Ionicons name="chevron-down" size={14} color="#a1a1aa" />
+                    ) : null}
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })()}
+
           <ShowDetailsTabs
             key={show.id}
             credits={credits}
@@ -4793,125 +4905,6 @@ export function ShowDetailScreen() {
               </View>
             </View>
           )}
-
-          {/* Movie Watch Section */}
-          {show.mediaType === "movie" && (() => {
-            const isMovieWatched =
-              (movieWatchCount !== null && movieWatchCount > 0) ||
-              (displayIsInWatchlist && displayTrackingStatus === "completed");
-            const isMovieLibraryBusy = isSettingStatus || isRemovingFromWatchlist;
-            const isMovieActionDisabled =
-              !canTrackShow || !trackingLoaded || isTogglingMovieWatch || isStatusMenuBusy;
-
-            return (
-              <View className="rounded-xl border-2 border-border-default bg-bg-surface p-5">
-                <View className="mb-4 flex-row items-center justify-between gap-3">
-                  <Text className="text-lg font-bold text-text-primary">
-                    Watch Status
-                  </Text>
-                  {canTrackShow && displayIsInWatchlist ? (
-                    <Badge
-                      label={activeTrackingOption.label}
-                      variant={isMovieWatched ? "accent" : "default"}
-                    />
-                  ) : null}
-                </View>
-
-                <View className="flex-row flex-wrap gap-2.5">
-                  <Pressable
-                    onPress={() => {
-                      if (isMovieWatched) {
-                        handleOpenMovieActionMenu();
-                      } else {
-                        void handleToggleMovieWatched("toggle").catch(() => undefined);
-                      }
-                    }}
-                    disabled={isMovieActionDisabled}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      isMovieWatched ? "Movie watch options" : "Mark as Watched"
-                    }
-                    className={`min-h-[46px] min-w-[144px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border px-3.5 py-3 ${
-                      isMovieWatched
-                        ? "border-success/50 bg-success/15"
-                        : "border-border-default bg-bg-elevated"
-                    }`}
-                    style={({ pressed }) => ({
-                      opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
-                    })}
-                  >
-                    {isTogglingMovieWatch ? (
-                      <BrandLoader compact />
-                    ) : (
-                      <Ionicons
-                        name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
-                        size={18}
-                        color={isMovieWatched ? "#34d399" : "#d4d4d8"}
-                      />
-                    )}
-                    <Text
-                      className={`text-sm font-semibold ${
-                        isMovieWatched ? "text-success" : "text-text-primary"
-                      }`}
-                      numberOfLines={1}
-                    >
-                      {isMovieWatched
-                        ? `Watched${movieWatchCount && movieWatchCount > 1 ? ` (${movieWatchCount}x)` : ""}`
-                        : "Mark as Watched"}
-                    </Text>
-                  </Pressable>
-
-                  {canTrackShow ? (
-                    <Pressable
-                      onPress={() => {
-                        if (displayIsInWatchlist) {
-                          handleOpenStatusMenu();
-                        } else {
-                          handleAddToWatchlist();
-                        }
-                      }}
-                      disabled={isMovieActionDisabled}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        displayIsInWatchlist
-                          ? `In Library: ${activeTrackingOption.label}`
-                          : "Add to Library"
-                      }
-                      className={`min-h-[46px] min-w-[144px] flex-1 flex-row items-center justify-center gap-2 rounded-xl border px-3.5 py-3 ${
-                        displayIsInWatchlist
-                          ? "border-border-default bg-bg-base"
-                          : "border-primary/50 bg-primary/15"
-                      }`}
-                      style={({ pressed }) => ({
-                        opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
-                      })}
-                    >
-                      {isMovieLibraryBusy ? (
-                        <BrandLoader compact />
-                      ) : (
-                        <Ionicons
-                          name={displayIsInWatchlist ? "bookmark" : "add-circle-outline"}
-                          size={18}
-                          color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
-                        />
-                      )}
-                      <Text
-                        className={`text-sm font-semibold ${
-                          displayIsInWatchlist ? "text-text-primary" : "text-primary"
-                        }`}
-                        numberOfLines={1}
-                      >
-                        {displayIsInWatchlist ? "In Library" : "Add to Library"}
-                      </Text>
-                      {displayIsInWatchlist && !isMovieLibraryBusy ? (
-                        <Ionicons name="chevron-down" size={14} color="#a1a1aa" />
-                      ) : null}
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-            );
-          })()}
           </View>
         </View>
         {drawerBottomInset > 0 ? <View style={{ height: drawerBottomInset }} /> : null}
