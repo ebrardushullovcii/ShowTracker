@@ -115,6 +115,8 @@ export const ticketLandingCss = `
 .tk-ph-s { position: relative; aspect-ratio: 450 / 978; border-radius: 13.4cqw; overflow: hidden; background: #08080a; }
 .tk-ph-s::after { content: ""; position: absolute; inset: 0; z-index: 4; border-radius: inherit; background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, transparent 26%, transparent 82%, rgba(255, 255, 255, 0.03) 100%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); pointer-events: none; }
 .tk-ph-s > img, .tk-ph-s > video { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.tk-ph-s > .tk-reel-vid { position: absolute; inset: 0; z-index: 2; opacity: 0; transition: opacity 260ms ease; pointer-events: none; }
+.tk-ph-s > .tk-reel-vid[data-playing="true"] { opacity: 1; }
 .tk-fin-obsidian { --fh: #3c414d; --fm: #1c1f26; --fl: #0d0f13; }
 .tk-fin-graphite { --fh: #4c5261; --fm: #262a34; --fl: #13161c; }
 .tk-fin-titanium { --fh: #6a6d75; --fm: #3a3d45; --fl: #1f2127; }
