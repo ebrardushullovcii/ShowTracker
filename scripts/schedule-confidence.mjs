@@ -3375,7 +3375,7 @@ function isRetryableTmdbAuthError(error) {
   return message.startsWith("401 ") || message.startsWith("403 ");
 }
 
-function getTmdbReleasedTvEpisodeCount(details) {
+function getTmdbRawSummaryReleasedEpisodeCount(details) {
   const lastEpisode = details?.last_episode_to_air;
   const lastSeasonNumber = positiveIntegerOrNull(lastEpisode?.season_number);
   const lastEpisodeNumber = positiveIntegerOrNull(lastEpisode?.episode_number);
@@ -3401,19 +3401,70 @@ function getTmdbReleasedTvEpisodeCount(details) {
   return previousSeasonEpisodes + lastEpisodeNumber;
 }
 
+// Multi-season TMDB shows like One Piece and Naruto Shippuden number later
+// seasons continuously (e.g., S23E1156..1180) instead of restarting at 1.
+// Do not add prior-season totals onto an already-absolute episode number.
+function getTmdbReleasedTvEpisodeCount(details) {
+  const lastEpisode = details?.last_episode_to_air;
+  const lastSeasonNumber = positiveIntegerOrNull(lastEpisode?.season_number);
+  const lastEpisodeNumber = positiveIntegerOrNull(lastEpisode?.episode_number);
+  if (typeof lastSeasonNumber !== "number" || typeof lastEpisodeNumber !== "number") {
+    return null;
+  }
+
+  const regularSeasons = Array.isArray(details?.seasons)
+    ? details.seasons.filter((season) => {
+        const seasonNumber = positiveIntegerOrNull(season?.season_number);
+        const episodeCount = positiveIntegerOrNull(season?.episode_count);
+        return typeof seasonNumber === "number" && typeof episodeCount === "number";
+      })
+    : [];
+  const previousSeasonEpisodes = regularSeasons
+    .filter((season) => Math.floor(season.season_number) < lastSeasonNumber)
+    .reduce((sum, season) => sum + Math.floor(season.episode_count), 0);
+  const lastSeasonSummary = regularSeasons.find(
+    (season) => Math.floor(season.season_number) === lastSeasonNumber
+  );
+  const lastSeasonEpisodeCount = positiveIntegerOrNull(lastSeasonSummary?.episode_count);
+
+  if (previousSeasonEpisodes > 0) {
+    if (
+      typeof lastSeasonEpisodeCount === "number" &&
+      lastEpisodeNumber > lastSeasonEpisodeCount
+    ) {
+      if (lastEpisodeNumber > previousSeasonEpisodes) {
+        return Math.min(lastEpisodeNumber, previousSeasonEpisodes + lastSeasonEpisodeCount);
+      }
+      return previousSeasonEpisodes + lastSeasonEpisodeCount;
+    }
+
+    const declaredTotalEpisodes = positiveIntegerOrNull(details?.number_of_episodes);
+    if (
+      typeof lastSeasonEpisodeCount !== "number" &&
+      typeof declaredTotalEpisodes === "number" &&
+      lastEpisodeNumber > previousSeasonEpisodes &&
+      previousSeasonEpisodes + lastEpisodeNumber > declaredTotalEpisodes
+    ) {
+      return Math.min(lastEpisodeNumber, declaredTotalEpisodes);
+    }
+  }
+
+  return previousSeasonEpisodes + lastEpisodeNumber;
+}
+
 function getTmdbSeasonNumbersToHydrate(details, item = null, options = {}) {
   const lastSeasonNumber = positiveIntegerOrNull(details?.last_episode_to_air?.season_number);
   const nextSeasonNumber = positiveIntegerOrNull(details?.next_episode_to_air?.season_number);
   const isTerminalShow =
     isTerminalLifecycleStatus(details?.status) ||
     isTerminalLifecycleStatus(item?.show_status);
-  const summaryReleasedEpisodes = getTmdbReleasedTvEpisodeCount(details);
+  const rawSummaryReleasedEpisodes = getTmdbRawSummaryReleasedEpisodeCount(details);
   const declaredTotalEpisodes = positiveIntegerOrNull(details?.number_of_episodes);
   const terminalSummaryRisk =
     isTerminalShow &&
-    typeof summaryReleasedEpisodes === "number" &&
+    typeof rawSummaryReleasedEpisodes === "number" &&
     typeof declaredTotalEpisodes === "number" &&
-    summaryReleasedEpisodes > declaredTotalEpisodes;
+    rawSummaryReleasedEpisodes > declaredTotalEpisodes;
   const terminalBacklogRisk =
     isTerminalShow &&
     (positiveIntegerOrNull(item?.remaining_episodes) !== null ||
@@ -3458,7 +3509,7 @@ function hasCompleteTmdbRegularSeasonHydration(details, hydratedSeasons) {
 }
 
 function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons, nowMs) {
-  let releasedEpisodes = getTmdbReleasedTvEpisodeCount(details);
+  const summaryReleasedEpisodes = getTmdbReleasedTvEpisodeCount(details);
   const seasonSummaries = Array.isArray(details?.seasons) ? details.seasons : [];
   const hasCompleteRegularSeasonHydration = hasCompleteTmdbRegularSeasonHydration(
     details,
@@ -3488,28 +3539,59 @@ function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons
     }
   }
 
+  let hydratedReleasedEpisodesMax = null;
+  let maxHydratedReleasedSeasonNumber = 0;
+  const hydratedRegularSeasonNumbers = new Set();
+
   for (const season of hydratedSeasons) {
     const seasonNumber = positiveIntegerOrNull(season?.season_number);
-    if (typeof seasonNumber !== "number" || !Array.isArray(season?.episodes)) {
+    if (typeof seasonNumber !== "number" || seasonNumber <= 0 || !Array.isArray(season?.episodes)) {
       continue;
     }
+    hydratedRegularSeasonNumbers.add(seasonNumber);
 
-    let releasedInSeason = 0;
+    // Count unique episodes released (or undated prior to the latest release)
+    // within this season so continuous/absolute numbering (e.g. S23E1156..1180)
+    // and gapped numbering never get added on top of prior-season counts.
+    const episodeReleaseStateByNumber = new Map();
     let highestReleasedEpisodeNumber = 0;
     for (const episode of season.episodes) {
       const episodeNumber = positiveIntegerOrNull(episode?.episode_number);
-      if (typeof episodeNumber !== "number" || !episode?.air_date) {
+      if (typeof episodeNumber !== "number") {
         continue;
       }
-      const airTimestamp = parseAirTimestamp(episode.air_date);
-      if (airTimestamp <= nowMs) {
-        releasedInSeason += 1;
+      const airTimestamp = episode?.air_date ? parseAirTimestamp(episode.air_date) : null;
+      const state =
+        typeof airTimestamp === "number" && Number.isFinite(airTimestamp)
+          ? airTimestamp <= nowMs
+            ? "released"
+            : "future"
+          : "undated";
+      const previousState = episodeReleaseStateByNumber.get(episodeNumber);
+      if (
+        !previousState ||
+        state === "released" ||
+        (state === "undated" && previousState === "future")
+      ) {
+        episodeReleaseStateByNumber.set(episodeNumber, state);
+      }
+      if (state === "released") {
         highestReleasedEpisodeNumber = Math.max(highestReleasedEpisodeNumber, episodeNumber);
       }
     }
 
     if (highestReleasedEpisodeNumber <= 0) {
       continue;
+    }
+
+    let releasedInSeason = 0;
+    for (const [episodeNumber, state] of episodeReleaseStateByNumber.entries()) {
+      if (
+        state === "released" ||
+        (state === "undated" && episodeNumber <= highestReleasedEpisodeNumber)
+      ) {
+        releasedInSeason += 1;
+      }
     }
 
     const previousSeasonEpisodes = seasonSummaries
@@ -3524,15 +3606,32 @@ function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons
         );
       })
       .reduce((sum, summary) => sum + Math.floor(summary.episode_count), 0);
-    const hydratedReleasedEpisodes =
-      previousSeasonEpisodes + Math.max(releasedInSeason, highestReleasedEpisodeNumber);
-    releasedEpisodes =
-      typeof releasedEpisodes === "number"
-        ? Math.max(releasedEpisodes, hydratedReleasedEpisodes)
+    const hydratedReleasedEpisodes = previousSeasonEpisodes + releasedInSeason;
+    maxHydratedReleasedSeasonNumber = Math.max(maxHydratedReleasedSeasonNumber, seasonNumber);
+    hydratedReleasedEpisodesMax =
+      typeof hydratedReleasedEpisodesMax === "number"
+        ? Math.max(hydratedReleasedEpisodesMax, hydratedReleasedEpisodes)
         : hydratedReleasedEpisodes;
   }
 
-  return releasedEpisodes;
+  const lastSeasonNumber = positiveIntegerOrNull(details?.last_episode_to_air?.season_number);
+  const hydratedCoversLastSeason =
+    typeof hydratedReleasedEpisodesMax === "number" &&
+    (typeof lastSeasonNumber !== "number" ||
+      hydratedRegularSeasonNumbers.has(lastSeasonNumber) ||
+      maxHydratedReleasedSeasonNumber >= lastSeasonNumber);
+
+  if (hydratedCoversLastSeason) {
+    return hydratedReleasedEpisodesMax;
+  }
+
+  if (typeof hydratedReleasedEpisodesMax === "number") {
+    return typeof summaryReleasedEpisodes === "number"
+      ? Math.max(summaryReleasedEpisodes, hydratedReleasedEpisodesMax)
+      : hydratedReleasedEpisodesMax;
+  }
+
+  return summaryReleasedEpisodes;
 }
 
 function getAniListReleasedEpisodeCount(media) {
@@ -7537,6 +7636,168 @@ async function validateFixtureResults(db, summary, deltaPath = defaultDeltaPath)
       terminalAlternateGroupingFact,
       terminalSummaryRiskSeasons,
       forcedTerminalMismatchSeasons,
+    }
+  );
+  // One Piece shape (ADR-0085): ongoing multi-season TMDB show using continuous
+  // absolute episode numbering across seasons (S23E1156..1180) must never add
+  // prior-season counts (1155) onto the absolute episode number (1180 -> 2335).
+  const onePieceSeasonCounts = [
+    61, 16, 14, 39, 13, 52, 33, 35, 73, 45, 26, 14, 101, 58, 62, 50, 56, 55, 74, 14, 197, 67, 25,
+  ];
+  const onePieceDetails = {
+    name: "One Piece",
+    status: "Returning Series",
+    number_of_episodes: 1180,
+    last_episode_to_air: {
+      season_number: 23,
+      episode_number: 1180,
+      air_date: "2026-09-27",
+      name: "Elbaph in Despair",
+    },
+    next_episode_to_air: null,
+    seasons: onePieceSeasonCounts.map((episodeCount, index) => ({
+      season_number: index + 1,
+      episode_count: episodeCount,
+    })),
+  };
+  const onePieceSeason23 = {
+    season_number: 23,
+    episodes: Array.from({ length: 25 }, (_, index) => ({
+      season_number: 23,
+      episode_number: 1156 + index,
+      air_date: new Date(Date.UTC(2026, 3, 5 + index * 7)).toISOString().slice(0, 10),
+      name: `Episode ${1156 + index}`,
+    })),
+  };
+  const onePieceNowMs = Date.UTC(2026, 11, 2, 0, 0, 0);
+  const onePieceSummaryReleased = getTmdbReleasedTvEpisodeCount(onePieceDetails);
+  const onePieceHydratedReleased = getTmdbReleasedEpisodeCountFromHydratedSeasons(
+    onePieceDetails,
+    [onePieceSeason23],
+    onePieceNowMs
+  );
+  const onePieceFetched = await fetchTmdbDetails(
+    {
+      tmdb_id: 37854,
+      media_type: "tv",
+      title: "One Piece",
+      show_status: "returning",
+      imdb_id: "tt0388629",
+    },
+    onePieceNowMs,
+    {
+      authCandidates: [{ headers: {}, apiKey: "valid-key" }],
+      fetchJson: async (url) => {
+        if (String(url).includes("/season/23")) {
+          return onePieceSeason23;
+        }
+        return { ...onePieceDetails, external_ids: { imdb_id: "tt0388629" } };
+      },
+    }
+  );
+  const onePieceMidSeasonDetails = {
+    name: "One Piece",
+    status: "Returning Series",
+    number_of_episodes: 1205,
+    last_episode_to_air: {
+      season_number: 24,
+      episode_number: 1183,
+      air_date: "2026-11-29",
+    },
+    next_episode_to_air: {
+      season_number: 24,
+      episode_number: 1184,
+      air_date: "2026-12-06",
+    },
+    seasons: [...onePieceSeasonCounts, 25].map((episodeCount, index) => ({
+      season_number: index + 1,
+      episode_count: episodeCount,
+    })),
+  };
+  const onePieceMidSeason24 = {
+    season_number: 24,
+    episodes: Array.from({ length: 25 }, (_, index) => ({
+      season_number: 24,
+      episode_number: 1181 + index,
+      air_date: new Date(Date.UTC(2026, 10, 15 + index * 7)).toISOString().slice(0, 10),
+    })),
+  };
+  const onePieceMidSeasonSummaryReleased = getTmdbReleasedTvEpisodeCount(onePieceMidSeasonDetails);
+  const onePieceMidSeasonHydratedReleased = getTmdbReleasedEpisodeCountFromHydratedSeasons(
+    onePieceMidSeasonDetails,
+    [onePieceMidSeason24],
+    onePieceNowMs
+  );
+  // Absolute-numbered season 2 where episode_number <= season.episode_count
+  // (e.g., S1=25, S2=50 numbered 26..75, 5 aired -> 30, not summary 25+30=55).
+  const absoluteSeason2HydratedReleased = getTmdbReleasedEpisodeCountFromHydratedSeasons(
+    {
+      number_of_episodes: 75,
+      last_episode_to_air: { season_number: 2, episode_number: 30, air_date: "2026-11-29" },
+      seasons: [
+        { season_number: 1, episode_count: 25 },
+        { season_number: 2, episode_count: 50 },
+      ],
+    },
+    [
+      {
+        season_number: 2,
+        episodes: Array.from({ length: 50 }, (_, index) => ({
+          season_number: 2,
+          episode_number: 26 + index,
+          air_date: index < 5 ? "2026-11-01" : "2026-12-20",
+        })),
+      },
+    ],
+    onePieceNowMs
+  );
+  // Gapped season-local numbering (e.g., Ellen S19E309 with 129 actual episodes).
+  const gappedSeasonDetails = {
+    number_of_episodes: 2087,
+    last_episode_to_air: { season_number: 19, episode_number: 309, air_date: "2022-05-26" },
+    seasons: [
+      ...Array.from({ length: 18 }, (_, index) => ({
+        season_number: index + 1,
+        episode_count: index === 0 ? 188 : 104,
+      })),
+      { season_number: 19, episode_count: 129 },
+    ],
+  };
+  const gappedSeasonSummaryReleased = getTmdbReleasedTvEpisodeCount(gappedSeasonDetails);
+  const gappedSeasonHydratedReleased = getTmdbReleasedEpisodeCountFromHydratedSeasons(
+    gappedSeasonDetails,
+    [
+      {
+        season_number: 19,
+        episodes: Array.from({ length: 129 }, (_, index) => ({
+          season_number: 19,
+          episode_number: index === 128 ? 309 : index + 1,
+          air_date: "2022-05-01",
+        })),
+      },
+    ],
+    onePieceNowMs
+  );
+  assertValidation(
+    onePieceSummaryReleased === 1180 &&
+      onePieceHydratedReleased === 1180 &&
+      onePieceFetched.metadata?.releasedEpisodes === 1180 &&
+      onePieceFetched.metadata?.totalEpisodes === 1180 &&
+      onePieceMidSeasonSummaryReleased === 1183 &&
+      onePieceMidSeasonHydratedReleased === 1183 &&
+      absoluteSeason2HydratedReleased === 30 &&
+      gappedSeasonSummaryReleased === 2085 &&
+      gappedSeasonHydratedReleased === 2085,
+    "Ongoing multi-season TMDB shows with absolute or gapped numbering must not double-count prior seasons.",
+    {
+      onePieceSummaryReleased,
+      onePieceHydratedReleased,
+      onePieceFetchedMetadata: onePieceFetched.metadata,
+      onePieceMidSeasonSummaryReleased,
+      onePieceMidSeasonHydratedReleased,
+      absoluteSeason2HydratedReleased,
+      gappedSeasonSummaryReleased,
+      gappedSeasonHydratedReleased,
     }
   );
   const returningSeasonDropRow = {

@@ -3851,23 +3851,55 @@ export function ShowDetailScreen() {
     let absoluteReleasedCount = 0;
 
     for (const season of seasons) {
+      if (season.seasonNumber <= 0) {
+        continue;
+      }
+
       const episodes = season.episodes ?? [];
       if (episodes.length === 0) {
         continue;
       }
 
-      let releasedInSeason = 0;
+      const episodeReleaseStateByNumber = new Map<
+        number,
+        "released" | "future" | "undated"
+      >();
       let highestReleasedEpisodeNumber = 0;
       for (const episode of episodes) {
-        if (!isEpisodeReleased(episode.airDate)) {
+        const episodeNumber = normalizePositiveEpisodeCount(episode.episodeNumber);
+        if (episodeNumber === null) {
           continue;
         }
+        const parsedAirDate = parseEpisodeAirDate(episode.airDate);
+        const state: "released" | "future" | "undated" = parsedAirDate
+          ? isEpisodeReleased(episode.airDate)
+            ? "released"
+            : "future"
+          : "undated";
+        const previousState = episodeReleaseStateByNumber.get(episodeNumber);
+        if (
+          !previousState ||
+          state === "released" ||
+          (state === "undated" && previousState === "future")
+        ) {
+          episodeReleaseStateByNumber.set(episodeNumber, state);
+        }
+        if (state === "released") {
+          highestReleasedEpisodeNumber = Math.max(
+            highestReleasedEpisodeNumber,
+            episodeNumber
+          );
+        }
+      }
 
-        releasedInSeason += 1;
-        highestReleasedEpisodeNumber = Math.max(
-          highestReleasedEpisodeNumber,
-          episode.episodeNumber
-        );
+      let releasedInSeason = 0;
+      for (const [episodeNumber, state] of episodeReleaseStateByNumber.entries()) {
+        if (
+          state === "released" ||
+          (state === "undated" && episodeNumber <= highestReleasedEpisodeNumber)
+        ) {
+          releasedInSeason += 1;
+        }
       }
 
       loadedReleasedCount += releasedInSeason;
@@ -3884,7 +3916,7 @@ export function ShowDetailScreen() {
 
       absoluteReleasedCount = Math.max(
         absoluteReleasedCount,
-        previousSeasonEpisodes + Math.max(releasedInSeason, highestReleasedEpisodeNumber)
+        previousSeasonEpisodes + releasedInSeason
       );
     }
 
