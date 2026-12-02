@@ -2,6 +2,7 @@
 
 - [ADR-0080](ADR-0080-account-deletion.md): confirmed, caller-scoped account deletion uses bounded jobs and a final sweep after old access tokens expire.
 - [ADR-0084](ADR-0084-native-views-and-watchlist-widget.md): iOS system tabs, native tracking actions, and a local snapshot for the Watchlist widget.
+- [ADR-0085](ADR-0085-tmdb-absolute-season-release-counts.md): multi-season TMDB absolute and gapped episode numbering never adds prior-season counts onto absolute episode numbers in summary, reconciler, or detail release counts.
 
 ADRs are the durable memory for architectural and behavior decisions. This map groups them so agents can find the relevant history quickly.
 

@@ -80,19 +80,59 @@ function getTmdbReleasedTvEpisodeCount(details: TmdbShowDetails) {
     return undefined;
   }
 
-  const lastSeasonNumber = lastEpisode.season_number;
-  const lastEpisodeNumber = lastEpisode.episode_number;
+  const lastSeasonNumber = Math.floor(lastEpisode.season_number);
+  const lastEpisodeNumber = Math.floor(lastEpisode.episode_number);
 
-  const previousSeasonEpisodes =
-    details.seasons
-      ?.filter(
-        (season) =>
-          season.season_number > 0 &&
-          season.season_number < lastSeasonNumber &&
-          typeof season.episode_count === "number" &&
-          season.episode_count > 0
-      )
-      .reduce((sum, season) => sum + (season.episode_count ?? 0), 0) ?? 0;
+  const regularSeasons =
+    details.seasons?.filter(
+      (season) =>
+        season.season_number > 0 &&
+        typeof season.episode_count === "number" &&
+        season.episode_count > 0
+    ) ?? [];
+  const previousSeasonEpisodes = regularSeasons
+    .filter((season) => season.season_number < lastSeasonNumber)
+    .reduce((sum, season) => sum + Math.floor(season.episode_count ?? 0), 0);
+  const lastSeasonSummary = regularSeasons.find(
+    (season) => season.season_number === lastSeasonNumber
+  );
+  const lastSeasonEpisodeCount =
+    typeof lastSeasonSummary?.episode_count === "number" &&
+    lastSeasonSummary.episode_count > 0
+      ? Math.floor(lastSeasonSummary.episode_count)
+      : undefined;
+
+  // Multi-season TMDB shows like One Piece and Naruto Shippuden use continuous
+  // absolute episode numbers across seasons (e.g., S23E1156..1180). Do not add
+  // prior-season counts onto an already-absolute episode number.
+  if (previousSeasonEpisodes > 0) {
+    if (
+      typeof lastSeasonEpisodeCount === "number" &&
+      lastEpisodeNumber > lastSeasonEpisodeCount
+    ) {
+      if (lastEpisodeNumber > previousSeasonEpisodes) {
+        return Math.min(
+          lastEpisodeNumber,
+          previousSeasonEpisodes + lastSeasonEpisodeCount
+        );
+      }
+      return previousSeasonEpisodes + lastSeasonEpisodeCount;
+    }
+
+    const declaredTotalEpisodes =
+      typeof details.number_of_episodes === "number" &&
+      details.number_of_episodes > 0
+        ? Math.floor(details.number_of_episodes)
+        : undefined;
+    if (
+      typeof lastSeasonEpisodeCount !== "number" &&
+      typeof declaredTotalEpisodes === "number" &&
+      lastEpisodeNumber > previousSeasonEpisodes &&
+      previousSeasonEpisodes + lastEpisodeNumber > declaredTotalEpisodes
+    ) {
+      return Math.min(lastEpisodeNumber, declaredTotalEpisodes);
+    }
+  }
 
   return previousSeasonEpisodes + lastEpisodeNumber;
 }
