@@ -19,7 +19,8 @@ const headTags = `
     <meta name="apple-mobile-web-app-title" content="ShowTracker" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="apple-touch-icon" href="/assets/icon.png" />`;
+    <link rel="apple-touch-icon" href="/assets/icon.png" />
+    <link rel="preconnect" href="https://90xxcvtdx6yhbfed.public.blob.vercel-storage.com" crossorigin />`;
 
 const manifest = {
   name: "ShowTracker",
@@ -56,6 +57,7 @@ for (const pattern of [
   /\s*<meta name="apple-mobile-web-app-status-bar-style"[^>]*>/g,
   /\s*<link rel="manifest"[^>]*>/g,
   /\s*<link rel="apple-touch-icon"[^>]*>/g,
+  /\s*<link rel="preconnect" href="https:\/\/90xxcvtdx6yhbfed\.public\.blob\.vercel-storage\.com"[^>]*>/g,
 ]) {
   html = html.replace(pattern, "");
 }

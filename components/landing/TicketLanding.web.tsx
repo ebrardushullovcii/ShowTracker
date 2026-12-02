@@ -4,8 +4,21 @@ import { useRouter } from "expo-router";
 import { ticketLandingCss } from "./ticketLandingStyles";
 
 // Web-only marketing page. It renders plain DOM so the ticket, perforation and marquee lights
-// can use CSS that React Native styles cannot express. Assets live in `public/landing/`.
+// can use CSS that React Native styles cannot express. Still images live in `public/landing/`;
+// optimized videos are served from Vercel Blob CDN.
 const ASSETS = "/landing";
+const VIDEO_CDN = "https://90xxcvtdx6yhbfed.public.blob.vercel-storage.com";
+const VIDEOS = {
+  "product.mp4": `${VIDEO_CDN}/st-product.0dca0ece.mp4`,
+  "desktop-loop.mp4": `${VIDEO_CDN}/st-desktop-loop.cf2a3ff7.mp4`,
+  "reel-discover.mp4": `${VIDEO_CDN}/st-reel-discover.a8c55891.mp4`,
+  "reel-watchlist.mp4": `${VIDEO_CDN}/st-reel-watchlist.8e9f7558.mp4`,
+  "reel-tracking.mp4": `${VIDEO_CDN}/st-reel-tracking.2944e5d4.mp4`,
+  "reel-schedule.mp4": `${VIDEO_CDN}/st-reel-schedule.4e177a6f.mp4`,
+  "reel-together.mp4": `${VIDEO_CDN}/st-reel-together.39e9eed3.mp4`,
+  "reel-stats.mp4": `${VIDEO_CDN}/st-reel-stats.ec794ef6.mp4`,
+} as const;
+type VideoKey = keyof typeof VIDEOS;
 const GITHUB_URL = "https://github.com/ebrardushullovcii/ShowTracker";
 
 const TRAILER_CHAPTERS = [
@@ -24,22 +37,126 @@ function formatTime(seconds: number) {
   return `0:${String(Math.floor(seconds)).padStart(2, "0")}`;
 }
 
-/** Plays a muted looping video only while it is on screen. */
-function useVisibleAutoplay(ref: RefObject<HTMLVideoElement | null>) {
+/** Preloads near the viewport, plays while visible, recovers from stalls, and nudges playback on hover. */
+function useVisibleAutoplay(ref: RefObject<HTMLVideoElement | null>, lazySrc?: string) {
   useEffect(() => {
     const video = ref.current;
     if (!video || prefersReducedMotion() || typeof IntersectionObserver === "undefined") return;
     video.muted = true;
+    let wantPlay = false;
+    let userPaused = false;
+    let retries = 0;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearStall = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+
+    const warm = () => {
+      if (lazySrc && !video.getAttribute("src")) {
+        video.src = lazySrc;
+        video.preload = "auto";
+        video.load();
+      } else if (video.preload === "none") {
+        video.preload = "auto";
+        if (video.readyState === 0) video.load();
+      }
+    };
+
+    const startPlay = () => {
+      wantPlay = true;
+      warm();
+      void video.play().catch(() => undefined);
+    };
+
+    const reveal = () => {
+      if (video.readyState >= 2) video.dataset.playing = "true";
+    };
+
+    const onPlaying = () => {
+      clearStall();
+      retries = 0;
+      userPaused = false;
+      reveal();
+    };
+    const onTimeUpdate = () => {
+      if (video.currentTime > 0.02) {
+        clearStall();
+        reveal();
+      }
+    };
+    const onReady = () => {
+      if (wantPlay && video.paused && !userPaused) {
+        void video.play().catch(() => undefined);
+      }
+    };
+    const onPause = () => {
+      if (wantPlay && video.controls && video.readyState >= 2) userPaused = true;
+    };
+    const onStalled = () => {
+      if (!wantPlay || retries >= 2 || stallTimer) return;
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (!wantPlay || video.readyState >= 3) return;
+        retries += 1;
+        const at = video.currentTime;
+        video.load();
+        if (at > 0) video.currentTime = at;
+        void video.play().catch(() => undefined);
+      }, 2500);
+    };
+    const onPointerEnter = () => {
+      if (video.paused && !userPaused) startPlay();
+    };
+
+    video.addEventListener("playing", onPlaying);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("loadeddata", onReady);
+    video.addEventListener("canplay", onReady);
+    video.addEventListener("pause", onPause);
+    video.addEventListener("stalled", onStalled);
+    const hoverTarget = video.parentElement ?? video;
+    hoverTarget.addEventListener("pointerenter", onPointerEnter);
+
+    const preloader = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        warm();
+        preloader.disconnect();
+      },
+      { rootMargin: "700px 0px", threshold: 0.01 },
+    );
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) void video.play().catch(() => undefined);
-        else video.pause();
+        if (entry.isIntersecting) {
+          if (!userPaused) startPlay();
+        } else {
+          wantPlay = false;
+          clearStall();
+          video.pause();
+        }
       },
-      { threshold: 0.3 },
+      { rootMargin: "80px 0px", threshold: 0.15 },
     );
+    preloader.observe(video);
     observer.observe(video);
-    return () => observer.disconnect();
-  }, [ref]);
+
+    return () => {
+      clearStall();
+      preloader.disconnect();
+      observer.disconnect();
+      video.removeEventListener("playing", onPlaying);
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("loadeddata", onReady);
+      video.removeEventListener("canplay", onReady);
+      video.removeEventListener("pause", onPause);
+      video.removeEventListener("stalled", onStalled);
+      hoverTarget.removeEventListener("pointerenter", onPointerEnter);
+    };
+  }, [ref, lazySrc]);
 }
 
 function AppLink({ href, className, children }: { href: "/login" | "/register"; className?: string; children: ReactNode }) {
@@ -68,26 +185,28 @@ function Phone({ finish, width, children }: { finish: "obsidian" | "titanium" | 
   );
 }
 
-/** Plays a live iOS recording only while visible; falls back to its poster for reduced motion. */
-function ReelVideo({ file, poster, alt }: { file: string; poster: string; alt: string }) {
+/** Plays a live iOS recording over its matching still; fades in only once real frames play. */
+function ReelVideo({ file, poster, alt }: { file: VideoKey; poster: string; alt: string }) {
   const ref = useRef<HTMLVideoElement>(null);
-  useVisibleAutoplay(ref);
+  useVisibleAutoplay(ref, VIDEOS[file]);
 
   if (prefersReducedMotion()) {
     return <img src={`${ASSETS}/${poster}`} alt={alt} loading="lazy" />;
   }
 
   return (
-    <video
-      ref={ref}
-      src={`${ASSETS}/${file}`}
-      poster={`${ASSETS}/${poster}`}
-      aria-label={alt}
-      muted
-      loop
-      playsInline
-      preload="metadata"
-    />
+    <>
+      <img className="tk-reel-still" src={`${ASSETS}/${poster}`} alt={alt} loading="lazy" decoding="async" />
+      <video
+        ref={ref}
+        className="tk-reel-vid"
+        aria-hidden="true"
+        muted
+        loop
+        playsInline
+        preload="none"
+      />
+    </>
   );
 }
 
@@ -343,13 +462,13 @@ export function TicketLanding() {
           <div className="tk-marquee">
             <video
               ref={trailerRef}
-              src={`${ASSETS}/product.mp4`}
+              src={VIDEOS["product.mp4"]}
               poster={`${ASSETS}/product-poster.jpg`}
               muted
               loop
               playsInline
               controls
-              preload="metadata"
+              preload="auto"
               onTimeUpdate={onTrailerTime}
               onVolumeChange={onTrailerVolumeChange}
             />
@@ -411,13 +530,13 @@ export function TicketLanding() {
               <div className="tk-browser-bar"><i /><i /><i /><span>showtrackerapp.netlify.app</span></div>
               <video
                 ref={desktopRef}
-                src={`${ASSETS}/desktop-loop.mp4`}
+                src={VIDEOS["desktop-loop.mp4"]}
                 poster={`${ASSETS}/desktop-loop-poster.jpg`}
                 muted
                 loop
                 playsInline
                 controls
-                preload="metadata"
+                preload="none"
                 onVolumeChange={onDesktopVolumeChange}
               />
             </div>
