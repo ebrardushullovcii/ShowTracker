@@ -113,6 +113,7 @@ export function FilterBar<T extends string>({
                 onPress={() => onValueChange?.(option.value)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isActive }}
+                aria-pressed={isActive}
                 className={`${compact ? "min-h-10 px-3.5 py-2" : "min-h-11 px-4 py-2"} flex-row items-center gap-2 rounded-full border ${
                   isActive
                     ? "border-primary/70 bg-primary/15"

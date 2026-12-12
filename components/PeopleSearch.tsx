@@ -8,10 +8,13 @@ import type { Person } from "@/lib/people";
 import { PersonPhoto } from "./PersonPhoto";
 
 function PersonRow({ person, compact }: { person: Person; compact: boolean }) {
+  const source = person.id.startsWith("tmdb") ? "TMDB" : "AniList";
+  const context = source === "TMDB" ? "Film & TV" : "Anime";
   return (
     <Link push href={{ pathname: "/person/[id]", params: { id: person.id } }} asChild>
       <Pressable
         accessibilityRole="link"
+        accessibilityLabel={[person.name, context, source, person.detail, person.known, "Open profile"].filter(Boolean).join(", ")}
         className="min-h-20 flex-row items-center gap-3 rounded-xl border border-border-default bg-bg-surface p-2.5 hover:border-primary/60 active:opacity-75"
         style={compact ? { width: 276 } : undefined}
       >
@@ -21,7 +24,7 @@ function PersonRow({ person, compact }: { person: Person; compact: boolean }) {
             {person.name}
           </Text>
           <Text className="text-xs text-text-secondary" numberOfLines={1}>
-            {[person.id.startsWith("tmdb") ? "TMDB" : "AniList", person.detail].filter(Boolean).join(" · ")}
+            {[compact ? context : person.detail, source].filter(Boolean).join(" · ")}
           </Text>
           {person.known ? (
             <Text className="text-xs text-text-secondary" numberOfLines={1}>

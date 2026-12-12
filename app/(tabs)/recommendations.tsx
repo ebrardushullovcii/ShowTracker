@@ -1026,6 +1026,7 @@ export function RecommendationsScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Refresh recommendations"
                     accessibilityState={{ disabled: !canRefresh, busy: refreshing }}
+                    aria-busy={refreshing}
                     disabled={!canRefresh}
                     onPress={refresh}
                     className="min-h-11 flex-row items-center gap-2 rounded-full border border-border-bright bg-bg-base px-4 active:bg-bg-elevated"

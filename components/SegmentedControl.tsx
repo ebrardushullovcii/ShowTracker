@@ -43,6 +43,7 @@ export function SegmentedControl<T extends string>({
             onPress={() => onValueChange(opt.value)}
             accessibilityRole="button"
             accessibilityState={{ selected: isActive }}
+            aria-pressed={isActive}
             className={`flex-1 items-center justify-center rounded-md ${compact ? "py-2" : "py-2.5"} ${
               isActive ? "border border-primary/40 bg-primary/15" : ""
             }`}
