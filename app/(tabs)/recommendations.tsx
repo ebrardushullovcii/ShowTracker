@@ -1,7 +1,12 @@
+import { Ionicons } from "@expo/vector-icons";
+import { Link } from "expo-router";
+import { deviceStorage } from "@/lib/auth/token-storage";
+import { freshFirst, readRecent, rememberBatch, rotate, type RecTab } from "@/lib/recommendation-rotation";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
+  Pressable,
   Text,
   View,
   useWindowDimensions,
@@ -30,8 +35,6 @@ import {
 import { getAniListRecommendations } from "@/lib/api/anilist";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
-
-type RecTab = "all" | "tv" | "anime" | "movie";
 
 type TrackedDisplayState = {
   status: string;
@@ -261,11 +264,14 @@ function getRecommendationBucket(item: NormalizedShow) {
 function selectSeeds(
   activeTab: RecTab,
   seedPool: RecommendationSeed[],
-  animeCooldownActive: boolean
+  animeCooldownActive: boolean,
+  turn: number
 ) {
-  const availableTvSeeds = seedPool.filter((seed) => seed.mediaType === "tv");
-  const availableAnimeSeeds = seedPool.filter((seed) => seed.mediaType === "anime");
-  const availableMovieSeeds = seedPool.filter((seed) => seed.mediaType === "movie");
+  const pool = (type: RecommendationSeed["mediaType"]) =>
+    rotate(seedPool.filter(seed => seed.mediaType === type), turn * (type === "anime" ? 2 : 3));
+  const availableTvSeeds = pool("tv");
+  const availableAnimeSeeds = pool("anime");
+  const availableMovieSeeds = pool("movie");
 
   if (activeTab === "all") {
     const tvSeeds = availableTvSeeds.slice(0, MAX_TMDB_SEEDS_PER_CATEGORY);
@@ -290,9 +296,7 @@ function selectSeeds(
     };
   }
 
-  const availableForActiveTab = seedPool.filter(
-    (seed) => seed.mediaType === activeTab
-  );
+  const availableForActiveTab = pool(activeTab);
   const maxSeeds =
     activeTab === "anime"
       ? MAX_ANIME_SEEDS_PER_CATEGORY
@@ -403,6 +407,9 @@ export function RecommendationsScreen() {
   const [movieRecommendations, setMovieRecommendations] = useState<NormalizedShow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const showRecommendationsLoading = useDelayedLoading(isLoading);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState("");
+  const history = useRef(new Map<RecTab, { turn: number; batches: string[][] }>());
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -420,7 +427,7 @@ export function RecommendationsScreen() {
   const movieRecommendationsRef = useRef<NormalizedShow[]>([]);
   const currentPageRef = useRef(1);
   const fetchRecommendationsRef = useRef<
-    ((page?: number, isLoadMore?: boolean) => Promise<void>) | null
+    ((page?: number, isLoadMore?: boolean, refresh?: boolean) => Promise<void>) | null
   >(null);
 
   useEffect(() => {
@@ -429,6 +436,7 @@ export function RecommendationsScreen() {
 
   // Reset page and hasMore when switching tabs
   useEffect(() => {
+    setRefreshNote("");
     setCurrentPage(1);
     setHasMoreTv(true);
     setHasMoreAnime(true);
@@ -538,7 +546,11 @@ export function RecommendationsScreen() {
   useEffect(() => {
     const controller = new AbortController();
 
-    const fetchRecommendations = async (page: number = 1, isLoadMore: boolean = false) => {
+    let pending = false;
+    setRefreshing(false);
+    setIsLoadingMore(false);
+    const fetchRecommendations = async (page = 1, isLoadMore = false, refresh = false) => {
+      if (pending) return;
       const { signal } = controller;
 
       if (isTrackedLibraryLoading) {
@@ -577,7 +589,23 @@ export function RecommendationsScreen() {
         return;
       }
 
-      if (isLoadMore) {
+      pending = true;
+      // Persist only a position per device and tab, never library or suggestion IDs.
+      const storageKey = `showtracker.forYou.rotation.${activeTab}`;
+      if (!history.current.has(activeTab)) {
+        const position = Number(await deviceStorage.getItem(storageKey));
+        if (signal.aborted) return;
+        history.current.set(activeTab, {
+          turn: Number.isSafeInteger(position) && position > 0 ? position : 0,
+          batches: isWeb ? readRecent(activeTab) : [],
+        });
+      }
+      const previous = history.current.get(activeTab)!;
+      const turn = previous.turn + (refresh ? 1 : 0);
+      if (refresh) {
+        setRefreshing(true);
+        setRefreshNote("Refreshing recommendations…");
+      } else if (isLoadMore) {
         setIsLoadingMore(true);
       } else {
         setIsLoading(true);
@@ -610,7 +638,8 @@ export function RecommendationsScreen() {
         const seedSelection = selectSeeds(
           activeTab,
           currentSeedShows as RecommendationSeed[],
-          animeCooldownActive
+          animeCooldownActive,
+          turn
         );
 
         logRecommendationsDebug("seed-selection", {
@@ -629,6 +658,7 @@ export function RecommendationsScreen() {
             : {}),
         });
 
+        let failedSeeds = 0;
         const seedResults: SeedResultItem[][] = await Promise.all(
           seedSelection.relevantSeeds.map(async (seed): Promise<SeedResultItem[]> => {
             if (signal.aborted) {
@@ -657,6 +687,7 @@ export function RecommendationsScreen() {
                   if (signal.aborted) return [];
                   return recs.items.map((item) => ({ item, seedMediaType: "anime" as const }));
                 } catch (e) {
+                  failedSeeds++;
                   if (isRateLimitError(e) && !signal.aborted) {
                     setIsAnimeRateLimited(true);
                     setHasMoreAnime(false);
@@ -689,6 +720,7 @@ export function RecommendationsScreen() {
                     ...similar.filter((s) => !recs.some((r) => r.id === s.id && r.mediaType === s.mediaType)),
                   ].map((item) => ({ item, seedMediaType: "movie" as const }));
                 } catch (e) {
+                  failedSeeds++;
                   console.warn("Movie API failed for", seed.title, e);
                   return [];
                 }
@@ -706,6 +738,7 @@ export function RecommendationsScreen() {
                     ...similar.filter((s) => !recs.some((r) => r.id === s.id && r.mediaType === s.mediaType)),
                   ].map((item) => ({ item, seedMediaType: "tv" as const }));
                 } catch (e) {
+                  failedSeeds++;
                   console.warn("TV API failed for", seed.title, e);
                   return [];
                 }
@@ -732,9 +765,30 @@ export function RecommendationsScreen() {
           initialSeenMovie,
         });
         const hiddenTrackedItems = trackedStateByKeyRef.current;
-        const visibleTvRecs = filterTrackedRecommendations(tvRecs, hiddenTrackedItems);
-        const visibleAnimeRecs = filterTrackedRecommendations(animeRecs, hiddenTrackedItems);
-        const visibleMovieRecs = filterTrackedRecommendations(movieRecs, hiddenTrackedItems);
+        const eligible = (items: NormalizedShow[]) => {
+          const filtered = filterTrackedRecommendations(items, hiddenTrackedItems);
+          if (!isLoadMore && previous.batches.length) return freshFirst(filtered, previous.batches, getRecommendationItemKey, turn);
+          return isLoadMore ? filtered : rotate(filtered, turn);
+        };
+        const visibleTvRecs = eligible(tvRecs);
+        const visibleAnimeRecs = eligible(animeRecs);
+        const visibleMovieRecs = eligible(movieRecs);
+        const batch = interleaveItems(visibleTvRecs, visibleAnimeRecs, visibleMovieRecs);
+        if (refresh && !batch.length) {
+          setRefreshNote(failedSeeds ? "Couldn’t refresh. Please try again later." : "No other picks available right now.");
+          return;
+        }
+        if (refresh) {
+          tvEmptyStreakRef.current = animeEmptyStreakRef.current = movieEmptyStreakRef.current = 0;
+          void deviceStorage.setItem(storageKey, String(turn));
+          setRefreshNote(failedSeeds ? "Some sources were unavailable. Showing the picks we found." : "Refreshed from your watch history.");
+        }
+        if (!isLoadMore && batch.length) {
+          history.current.set(activeTab, {
+            turn,
+            batches: rememberBatch(activeTab, previous.batches, batch.slice(0, 48).map(getRecommendationItemKey)),
+          });
+        }
 
         if (!signal.aborted) {
           logRecommendationsDebug("recommendation-results", {
@@ -784,7 +838,7 @@ export function RecommendationsScreen() {
               return next;
             });
           } else {
-            setAllRecommendations(interleaveItems(visibleTvRecs, visibleAnimeRecs, visibleMovieRecs));
+            setAllRecommendations(batch);
             // Replace with new items
             tvRecommendationsRef.current = visibleTvRecs;
             animeRecommendationsRef.current = visibleAnimeRecs;
@@ -821,11 +875,14 @@ export function RecommendationsScreen() {
         }
       } catch (err) {
         if (!signal.aborted && !isAbortError(err)) {
+          setRefreshNote("");
           setError("Failed to load recommendations. Please try again.");
           console.error(err);
         }
       } finally {
+        pending = false;
         if (!signal.aborted) {
+          setRefreshing(false);
           setIsLoading(false);
           setIsLoadingMore(false);
         }
@@ -844,6 +901,7 @@ export function RecommendationsScreen() {
   }, [
     activeTab,
     isTrackedLibraryLoading,
+    isWeb,
     seedShowsEmpty,
     seedShowsReady,
   ]);
@@ -860,6 +918,12 @@ export function RecommendationsScreen() {
       setRecommendations(movieRecommendations);
     }
   }, [activeTab, allRecommendations, tvRecommendations, animeRecommendations, movieRecommendations]);
+
+  const canRefresh = !!seedShows?.length && !isLoading && !refreshing && !isLoadingMore &&
+    !(activeTab === "anime" && isAnimeRateLimited);
+  const refresh = () => {
+    if (canRefresh) void fetchRecommendationsRef.current?.(1, false, true);
+  };
 
   const loadMore = useCallback(() => {
     if (isLoading || isLoadingMore) return;
@@ -944,6 +1008,8 @@ export function RecommendationsScreen() {
       <View className="flex-1" onLayout={onGridLayout}>
         <FlashList
           data={recommendations}
+          refreshing={refreshing}
+          onRefresh={!isWeb && seedShows?.length ? refresh : undefined}
           key={`rec-grid-${columns}`}
           numColumns={columns}
           keyExtractor={getRecommendationItemKey}
@@ -952,15 +1018,26 @@ export function RecommendationsScreen() {
           ListHeaderComponent={
             <View className="pb-2">
               <PageIntro
-                title={headerTitle}
+                title={isCompactLayout ? "For You" : headerTitle}
+                keepRightSlotOnCompact
+                rightSlot={
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Refresh recommendations"
+                    accessibilityState={{ disabled: !canRefresh, busy: refreshing }}
+                    aria-busy={refreshing}
+                    disabled={!canRefresh}
+                    onPress={refresh}
+                    className="min-h-11 flex-row items-center gap-2 rounded-full border border-border-bright bg-bg-base px-4 active:bg-bg-elevated"
+                    style={{ opacity: canRefresh ? 1 : 0.55 }}
+                  >
+                    <Ionicons name="refresh" size={17} color="#ef4444" />
+                    <Text className="text-xs font-bold text-text-primary">{refreshing ? "Refreshing…" : "Refresh"}</Text>
+                  </Pressable>
+                }
                 subtitle={headerSubtitle}
                 eyebrow="Personalized"
                 icon="sparkles-outline"
-                rightLabel={
-                  !isLoading && recommendations.length > 0
-                    ? `${recommendations.length} suggestions`
-                    : undefined
-                }
                 className="mb-4"
                 compact={isCompactLayout}
               />
@@ -974,6 +1051,7 @@ export function RecommendationsScreen() {
                 compact={isCompactLayout}
               />
 
+              {refreshNote ? <Text accessibilityLiveRegion="polite" className="mb-3 text-center text-xs text-text-secondary">{refreshNote}</Text> : null}
               {showRecommendationsLoading && (
                 <View className="mb-4 items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
                   <BrandLoader compact />
@@ -1005,8 +1083,8 @@ export function RecommendationsScreen() {
                   </Text>
                   <Text className="mt-2 text-sm text-text-secondary">
                     We'll analyze your watch history and suggest shows based on what you like.
-                    Try searching for shows or browsing the Discover page.
                   </Text>
+                  <Link href="/discover" className="py-3 font-bold text-primary">Explore Discover</Link>
                 </View>
               )}
 

@@ -20,6 +20,7 @@ import { ScreenWrapper } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { SearchInput } from "@/components/SearchInput";
 import { SegmentedControl } from "@/components/SegmentedControl";
+import { PeopleSearch } from "./PeopleSearch";
 import { PageIntro } from "@/components/PageIntro";
 import { getMainContentWidth } from "@/constants/navigation";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -27,6 +28,7 @@ import { searchAniList, type AniListFilterParams } from "@/lib/api/anilist";
 import { searchJikan } from "@/lib/api/jikan";
 import { normalizeStatus } from "@/lib/metadata-utils";
 import { searchTmdb, discoverTmdb, type TmdbFilterParams } from "@/lib/api/tmdb";
+import type { Person } from "@/lib/people";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
 import { getFiltersForMediaType } from "@/lib/filters";
@@ -35,6 +37,7 @@ type SearchFilter = "all" | "tv" | "anime" | "movie";
 
 const filterOptions = [
   { value: "all" as const, label: "All" },
+  { value: "people" as const, label: "People" },
   { value: "tv" as const, label: "TV Shows" },
   { value: "anime" as const, label: "Anime" },
   { value: "movie" as const, label: "Movies" },
@@ -177,6 +180,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
   const contentWidth = getMainContentWidth(width, isWeb, false);
+  const [people, setPeople] = useState(false);
   const [filter, setFilter] = useState<SearchFilter>("all");
 
   // Individual filter states
@@ -187,6 +191,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
 
   const debouncedQuery = useDebouncedValue(query, 350);
+  const [preview, setPreview] = useState<Person[]>([]);
   const [results, setResults] = useState<NormalizedShow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -234,6 +239,9 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
 
   useEffect(() => {
     const normalizedQuery = debouncedQuery.trim();
+    const currentRequestId = ++requestIdRef.current;
+    setPreview([]);
+    if (people) return;
 
     if (!normalizedQuery && !hasActiveFilters) {
       setResults([]);
@@ -242,8 +250,6 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       return;
     }
 
-    const currentRequestId = requestIdRef.current + 1;
-    requestIdRef.current = currentRequestId;
     setIsLoading(true);
     setError(null);
 
@@ -306,9 +312,10 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
               tmdbType,
               1,
               tmdbFilters
-            ).then((r) =>
-              r.items
-            )
+            ).then((r) => {
+              if (currentRequestId === requestIdRef.current) setPreview(r.people ?? []);
+              return r.items;
+            })
           );
         }
       }
@@ -358,6 +365,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
     });
   }, [
     debouncedQuery,
+    people,
     filter,
     selectedGenres,
     selectedYear,
@@ -369,8 +377,8 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const resultLabel = useMemo(() => {
     if (!debouncedQuery.trim() && !hasActiveFilters) return "";
     if (isLoading) return "Searching...";
-    if (!results.length) return "No results found";
-    return `${results.length} result${results.length === 1 ? "" : "s"}`;
+    if (!results.length) return "";
+    return `${results.length} title${results.length === 1 ? "" : "s"}`;
   }, [debouncedQuery, isLoading, results.length, hasActiveFilters]);
 
   const columns = getPosterGridColumnCount(contentWidth, isWeb);
@@ -389,12 +397,12 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       <View className="pb-2">
         <PageIntro
           title="Search"
-          subtitle="Find shows, anime, and movies"
+          subtitle="Find shows, anime, movies and the people behind them"
           eyebrow="Universal search"
           icon="search-outline"
           rightLabel={
-            (debouncedQuery.trim() || hasActiveFilters) && !isLoading
-              ? `${results.length} found`
+            !people && results.length > 0 && !isLoading
+              ? `${results.length} titles`
               : undefined
           }
           className="mb-4"
@@ -402,6 +410,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
         />
 
         <SearchInput
+          placeholder={people ? "Search actors, directors, voice actors…" : "Search titles or people…"}
           value={query}
           onChangeText={setQuery}
           className="mb-3"
@@ -409,16 +418,20 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
         />
 
         <SegmentedControl
-          options={filterOptions}
-          value={filter}
+          options={isCompactLayout ? filterOptions.map(o => o.value === "tv" ? { ...o, label: "TV" } : o) : filterOptions}
+          value={people ? "people" : filter}
           onValueChange={(newFilter) => {
+            setOpenDropdown(null);
+            setPeople(newFilter === "people");
+            if (newFilter === "people") return;
+            if (newFilter !== filter) clearFilters();
             setFilter(newFilter);
-            clearFilters();
           }}
           className="mb-3"
           compact={isCompactLayout}
         />
 
+        {!people && <>
         {/* Filter Buttons */}
         <ScrollView
           horizontal
@@ -656,7 +669,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
           </View>
         )}
 
-        {resultLabel ? (
+        {resultLabel && (isLoading || isCompactLayout) ? (
           <View className="mb-3 flex-row items-center justify-between">
             <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
             {isLoading ? <BrandLoader compact /> : null}
@@ -668,11 +681,14 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
             <Text className="text-sm text-warning">{error}</Text>
           </View>
         ) : null}
+        </>}
       </View>
 
-      {/* Results Grid */}
+      {people ? <PeopleSearch query={debouncedQuery.trim()} /> : (
       <FlashList
         data={results}
+        ListHeaderComponent={filter === "all" && !hasActiveFilters && debouncedQuery.trim().length >= 2
+          ? <PeopleSearch preview={preview} query={debouncedQuery.trim()} seeAll={() => setPeople(true)} /> : null}
         key={`search-grid-${columns}`}
         numColumns={columns}
         keyExtractor={(item) => `${item.id}-${item.mediaType}`}
@@ -694,7 +710,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
           </View>
         )}
         ListEmptyComponent={
-          !isLoading ? (
+          !isLoading && !error && !preview.length ? (
             !debouncedQuery.trim() && !hasActiveFilters ? (
               <View className="mt-2 items-center rounded-xl border-2 border-border-default bg-bg-surface px-4 py-8">
                 <Text className="text-base font-semibold text-text-primary">
@@ -708,15 +724,16 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
                 </Text>
               </View>
             ) : (
-              <View className="mt-2 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
+              <View className="mt-2 px-1 py-3">
                 <Text className="text-sm text-text-secondary">
-                  Try a broader keyword or adjust your filters.
+                  No matching titles.
                 </Text>
               </View>
             )
           ) : null
         }
       />
+      )}
     </ScreenWrapper>
   );
 }

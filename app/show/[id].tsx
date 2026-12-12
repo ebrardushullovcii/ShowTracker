@@ -23,7 +23,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { Link, useLocalSearchParams, useRouter } from "expo-router";
+import { Link, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
@@ -874,7 +874,10 @@ export function ShowDetailScreen() {
   const { width } = useWindowDimensions();
   const { isAuthenticated } = useConvexAuth();
   const isDesktop = Platform.OS === "web" && width >= 1024;
-  const isOverlayDetailRoute = router.canDismiss();
+  // Freeze this screen's presentation. Pushing a person must not reparent the
+  // existing title and discard its selected tab and scroll position.
+  const navigation = useNavigation();
+  const [isOverlayDetailRoute] = useState(() => (navigation.getState()?.index ?? 0) > 0);
   const pendingNextSeasonRouteRef = useRef<string | null>(null);
   // The season prompt waits until the catch-up drawer has fully gone, so two native modals never overlap.
   const [isCatchUpSheetMounted, setIsCatchUpSheetMounted] = useState(false);
@@ -2026,6 +2029,14 @@ export function ShowDetailScreen() {
             throw new Error("Anime not found. AniList may be unavailable.");
           }
 
+          // Episode metadata is optional. Show the title and cast even if Jikan is slow.
+          setShow(normalized);
+          loadCreditsInBackground(() => getAniListCredits(parsedId.externalId));
+          if (normalized.totalEpisodes) {
+            setSeasons(createAnimeSeason(normalized.totalEpisodes, [], normalized.backdropUrl ?? normalized.posterUrl));
+          }
+          setIsLoading(false);
+
           let animeEpisodes: NormalizedEpisode[] = [];
           let animePage1HasNext = false;
           if (typeof normalized.malId === "number") {
@@ -2041,15 +2052,10 @@ export function ShowDetailScreen() {
             }
           }
 
-          setShow(normalized);
-          loadCreditsInBackground(() => getAniListCredits(parsedId.externalId));
-          setSeasons(
-            createAnimeSeason(
-              normalized.totalEpisodes,
-              animeEpisodes,
-              normalized.backdropUrl ?? normalized.posterUrl
-            )
-          );
+          if (isCancelled) return;
+          if (animeEpisodes.length || !normalized.totalEpisodes) {
+            setSeasons(createAnimeSeason(normalized.totalEpisodes, animeEpisodes, normalized.backdropUrl ?? normalized.posterUrl));
+          }
 
           if (
             typeof normalized.malId === "number" &&

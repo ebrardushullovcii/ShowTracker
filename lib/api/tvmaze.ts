@@ -60,7 +60,7 @@ export type TvMazeSearchResult = {
   show: TvMazeShow;
 };
 
-async function request<T>(path: string, params?: Record<string, string>) {
+async function request<T>(path: string, params?: Record<string, string>, signal?: AbortSignal) {
   const url = new URL(path, tvmazeBaseUrl);
   if (params) {
     Object.entries(params).forEach(([key, value]) => {
@@ -84,7 +84,7 @@ async function request<T>(path: string, params?: Record<string, string>) {
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const response = await fetch(url.toString());
+    const response = await fetch(url.toString(), { signal });
     if (response.ok) {
       return (await response.json()) as T;
     }
@@ -265,3 +265,5 @@ export async function searchTvMazeShows(query: string) {
 export async function getTvMazeEpisode(id: number) {
   return request<TvMazeEpisode>(`/episodes/${id}`);
 }
+
+export { request as requestTvMaze };

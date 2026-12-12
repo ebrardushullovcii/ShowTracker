@@ -27,6 +27,7 @@ type FilterBarProps<T extends string> = {
   align?: "start" | "center";
   compact?: boolean;
   showScrollAffordance?: boolean;
+  wrap?: boolean;
 };
 
 type DropdownFilterChipProps = {
@@ -57,6 +58,7 @@ export function FilterBar<T extends string>({
   align = "start",
   compact = false,
   showScrollAffordance = false,
+  wrap = false,
 }: FilterBarProps<T>) {
   const [viewportWidth, setViewportWidth] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
@@ -93,6 +95,7 @@ export function FilterBar<T extends string>({
           style={{
             flexGrow: 1,
             flexShrink: 0,
+            ...(wrap && viewportWidth > 6 ? { width: viewportWidth - 6, flexWrap: "wrap" as const } : {}),
             justifyContent: align === "center" ? "center" : "flex-start",
           }}
         >
@@ -110,6 +113,7 @@ export function FilterBar<T extends string>({
                 onPress={() => onValueChange?.(option.value)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isActive }}
+                aria-pressed={isActive}
                 className={`${compact ? "min-h-10 px-3.5 py-2" : "min-h-11 px-4 py-2"} flex-row items-center gap-2 rounded-full border ${
                   isActive
                     ? "border-primary/70 bg-primary/15"

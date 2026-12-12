@@ -1,6 +1,8 @@
 import { toHttpsImageUrl } from "../image-url";
 
 export type ShowCastMember = {
+  /** AniList uses the character as the card key and the staff ID for navigation. */
+  voiceActorId?: string;
   id: string;
   name: string;
   character?: string;
@@ -254,6 +256,7 @@ export function normalizeAniListCredits(media: AniListCreditsMedia): ShowCredits
       : voiceActor?.languageV2 ?? undefined;
     cast.push({
       id: `anilist:character:${character.id}`,
+      voiceActorId: voiceActor?.id ? `anilist:staff:${voiceActor.id}` : undefined,
       name: voiceActor?.name?.full ?? "",
       character: character.name.full,
       photoUrl: anilistImageUrl(voiceActor?.image?.large),

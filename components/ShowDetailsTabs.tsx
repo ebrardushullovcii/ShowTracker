@@ -1,5 +1,9 @@
+import { Link, useLocalSearchParams, useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { parsePersonId } from "@/lib/people";
+import { PersonPhoto } from "./PersonPhoto";
 import { useEffect, useState, type ReactNode } from "react";
-import { Image, Pressable, Text, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
+import { Image, Platform, Pressable, Text, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import { BrandLoader } from "@/components/BrandLoader";
 import type { ShowCastMember, ShowCredits, ShowCrewMember } from "@/lib/api/credits";
 
@@ -65,50 +69,17 @@ function creditLine(crew: ShowCrewMember[]) {
     crew.filter((member) => member.job.split(", ").some((job) => pattern.test(job)));
   const creators = withJob(/^Creator$/);
   if (creators.length > 0) {
-    return { label: "Created by", names: creators.map((member) => member.name) };
+    return { label: "Created by", members: creators };
   }
   const directors = withJob(/^Director$/);
   if (directors.length > 0) {
-    return { label: "Directed by", names: directors.map((member) => member.name) };
+    return { label: "Directed by", members: directors };
   }
   return null;
 }
 
-function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join("");
-}
-
-function CreditPhoto({
-  uri,
-  fallbackName,
-  width,
-  height,
-}: {
-  uri?: string;
-  fallbackName: string;
-  width: number;
-  height: number;
-}) {
-  return (
-    <View
-      className="items-center justify-center overflow-hidden rounded-lg bg-bg-elevated"
-      style={{ width, height }}
-    >
-      {uri ? (
-        <Image source={{ uri }} style={{ width, height }} resizeMode="cover" />
-      ) : (
-        <Text className="text-sm font-black text-text-muted">{initials(fallbackName)}</Text>
-      )}
-    </View>
-  );
-}
-
 function CreditCard({
+  personId,
   title,
   subtitle,
   imageUri,
@@ -116,6 +87,7 @@ function CreditCard({
   tags,
   isSingleColumn,
 }: {
+  personId?: string;
   title: string;
   subtitle?: string;
   imageUri?: string;
@@ -126,10 +98,11 @@ function CreditCard({
   const photoWidth = isSingleColumn ? 52 : 60;
   const photoHeight = isSingleColumn ? 70 : 80;
 
-  return (
-    <View className="flex-1 flex-row items-start gap-3 rounded-[10px] border border-border-default bg-bg-base p-2">
+  const linked = personId && parsePersonId(personId);
+  const content = (
+    <View className="flex-row items-start gap-3 p-2">
       <View style={{ width: photoWidth, height: photoHeight }}>
-        <CreditPhoto
+        <PersonPhoto
           uri={imageUri}
           fallbackName={title}
           width={photoWidth}
@@ -173,7 +146,22 @@ function CreditCard({
           </View>
         ) : null}
       </View>
+      {linked ? <Ionicons name="chevron-forward" size={15} color="#a1a1aa" style={{ alignSelf: "center" }} /> : null}
     </View>
+  );
+  const box = "flex-1 rounded-[10px] border border-border-default bg-bg-base";
+  if (!linked || !personId) return <View className={box}>{content}</View>;
+  return (
+    <Link push href={{ pathname: "/person/[id]", params: { id: personId } }} asChild>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={[title, personId.startsWith("anilist:staff:") && tags.length ? `Voiced by ${subtitle}` : subtitle, ...tags.map(t => t.label), "Open profile"].filter(Boolean).join(", ")}
+        className={`${box} hover:border-primary/60 active:bg-bg-elevated`}
+        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+      >
+        {content}
+      </Pressable>
+    </Link>
   );
 }
 
@@ -230,7 +218,11 @@ function CreditGrid<T>({
 }
 
 export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: ShowDetailsTabsProps) {
-  const [activeTab, setActiveTab] = useState<DetailsTab>("overview");
+  const router = useRouter();
+  const { creditsTab } = useLocalSearchParams<{ creditsTab?: string }>();
+  const [activeTab, setActiveTab] = useState<DetailsTab>(
+    creditsTab === "cast" || creditsTab === "crew" ? creditsTab : "overview"
+  );
   const cast = credits?.cast ?? [];
   const crew = credits?.crew ?? [];
   const hasCastTab = isLoadingCredits || cast.length > 0;
@@ -269,7 +261,11 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
           return (
             <Pressable
               key={tab.id}
-              onPress={() => setActiveTab(tab.id)}
+              onPress={() => {
+                setActiveTab(tab.id);
+                // Browser Back can reconstruct the initial deep link from its URL.
+                if (Platform.OS === "web") router.setParams({ creditsTab: tab.id });
+              }}
               role="tab"
               aria-selected={isActive}
               className={`-mb-px flex-row items-baseline gap-1 border-b-2 px-3 pb-2.5 pt-1.5 ${
@@ -300,10 +296,16 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
         ) : (
           <View>
             {credit ? (
-              <Text className="mb-3 text-[13px] leading-5 text-text-secondary">
-                {credit.label}{" "}
-                <Text className="font-bold text-text-primary">{credit.names.join(", ")}</Text>
-              </Text>
+              <View className="mb-1 flex-row flex-wrap items-center gap-x-2">
+                <Text className="text-[13px] text-text-secondary">{credit.label}</Text>
+                {credit.members.map(member => parsePersonId(member.id) ? (
+                  <Link push key={member.id} href={{ pathname: "/person/[id]", params: { id: member.id } }} asChild>
+                    <Pressable accessibilityRole="link" className="min-h-11 min-w-11 justify-center">
+                      <Text className="text-[13px] font-bold text-text-primary underline">{member.name}</Text>
+                    </Pressable>
+                  </Link>
+                ) : <Text key={member.id} className="text-text-primary">{member.name}</Text>)}
+              </View>
             ) : null}
             <CreditGrid
               items={cast}
@@ -312,6 +314,7 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
                 const isCharacter = isCharacterCredit(member);
                 return (
                   <CreditCard
+                    personId={isCharacter ? member.voiceActorId : member.id}
                     title={(isCharacter ? member.character : member.name) ?? member.name}
                     subtitle={isCharacter ? member.name || undefined : member.character}
                     imageUri={isCharacter ? member.characterImageUrl : member.photoUrl}
@@ -335,6 +338,7 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
             keyOf={(member) => member.id}
             renderItem={(member, isSingleColumn) => (
               <CreditCard
+                personId={member.id}
                 title={member.name}
                 subtitle={member.job}
                 imageUri={member.photoUrl}

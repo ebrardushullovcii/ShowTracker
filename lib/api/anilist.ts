@@ -746,3 +746,5 @@ export async function getAniListRecommendations(
   setCached(cacheKey, result, cacheTtlMs);
   return result;
 }
+
+export { request as requestAniList };

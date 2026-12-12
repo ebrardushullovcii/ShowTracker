@@ -1,3 +1,4 @@
+import { plainBio, type Person } from "../people";
 import { getCached, setCached } from "./cache";
 import type { TmdbCreditsPayload } from "./credits";
 import { normalizeTmdbEpisode, normalizeTmdbMedia } from "./normalize";
@@ -48,6 +49,29 @@ const tmdbReadAccessToken = sanitizeCredential(
 
 const cacheTtlMs = 15 * 60 * 1000;
 
+export type MoviePerson = {
+  id: number;
+  name: string;
+  profile_path?: string;
+  known_for_department?: string;
+  known_for?: TmdbMedia[];
+  biography?: string;
+  birthday?: string;
+  place_of_birth?: string;
+  adult?: boolean;
+};
+
+export function moviePerson(p: MoviePerson): Person {
+  return {
+    id: `tmdb:person:${p.id}`, name: p.name,
+    photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : undefined,
+    detail: p.known_for_department,
+    known: p.known_for?.map(m => m.title || m.name).filter(Boolean).slice(0, 2).join(" · "),
+    bio: plainBio(p.biography),
+    born: [p.birthday?.slice(0, 4), p.place_of_birth].filter(Boolean).join(" · "),
+  };
+}
+
 export type TmdbSearchResult = {
   page: number;
   results: TmdbMedia[];
@@ -59,6 +83,7 @@ export type TmdbNormalizedResult = {
   page: number;
   totalPages: number;
   totalResults: number;
+  people?: Person[];
   items: NormalizedShow[];
 };
 
@@ -67,6 +92,10 @@ function normalizeTmdbSearchResult(data: TmdbSearchResult): TmdbNormalizedResult
     page: data.page,
     totalPages: data.total_pages,
     totalResults: data.total_results,
+    people: data.results
+      .filter((item): item is TmdbMedia & MoviePerson => item.media_type === "person" && !!item.name && !!item.id)
+      .filter(person => !person.adult)
+      .map(moviePerson),
     items: data.results
       .filter((item) => item.media_type !== "person")
       .map((item) => normalizeTmdbMedia(item)),
@@ -657,3 +686,5 @@ export async function getSimilarTv(
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;
 }
+
+export { request as requestTmdb };

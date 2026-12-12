@@ -1,10 +1,12 @@
 import type { PropsWithChildren } from "react";
 import { useEffect } from "react";
-import { usePathname, useRouter } from "expo-router";
+import { useGlobalSearchParams, usePathname, useRouter } from "expo-router";
 import { useConvexAuth, useQuery } from "convex/react";
 import { Platform } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { useSignOut } from "@/components/SignOutProvider";
+import { clearRecent } from "@/lib/recommendation-rotation";
+import { parsePersonId } from "@/lib/people";
 import { AccountApprovalScreen } from "./AccountApprovalScreen";
 
 export function AuthGate({ children }: PropsWithChildren) {
@@ -12,6 +14,7 @@ export function AuthGate({ children }: PropsWithChildren) {
   const { isSigningOut } = useSignOut();
   const pathname = usePathname();
   const router = useRouter();
+  const { person } = useGlobalSearchParams<{ person?: string }>();
   const access = useQuery(api.access.current, isAuthenticated && !isSigningOut ? {} : "skip");
   const isAuthRoute = pathname === "/login" || pathname === "/register";
   const isLandingRoute = pathname === "/" || pathname === "/lp" || pathname === "/lp/landing";
@@ -19,6 +22,7 @@ export function AuthGate({ children }: PropsWithChildren) {
   const isPublicRoute = isAuthRoute || isShareRoute || pathname === "/admin" || (Platform.OS === "web" && isLandingRoute);
 
   useEffect(() => {
+    if (Platform.OS === "web" && (isSigningOut || (!isLoading && !isAuthenticated))) clearRecent();
     if (isLoading || isSigningOut) {
       return;
     }
@@ -28,7 +32,9 @@ export function AuthGate({ children }: PropsWithChildren) {
     const unauthenticatedRedirect = isNative ? "/login" : "/";
 
     if (!isAuthenticated && !isPublicRoute) {
-      router.replace(unauthenticatedRedirect);
+      const target = pathname.startsWith("/person/") ? pathname.slice("/person/".length) : "";
+      if (parsePersonId(target)) router.replace({ pathname: "/login", params: { person: target } });
+      else router.replace(unauthenticatedRedirect);
       return;
     }
 
@@ -38,9 +44,10 @@ export function AuthGate({ children }: PropsWithChildren) {
     }
 
     if (isAuthenticated && isAuthRoute) {
-      router.replace("/home");
+      if (person && parsePersonId(person)) router.replace({ pathname: "/person/[id]", params: { id: person } });
+      else router.replace("/home");
     }
-  }, [isAuthenticated, isLoading, isAuthRoute, isLandingRoute, isPublicRoute, isSigningOut, router]);
+  }, [isAuthenticated, isLoading, isAuthRoute, isLandingRoute, isPublicRoute, isSigningOut, router, pathname, person]);
 
   if (isSigningOut || isLoading || (!isAuthenticated && !isPublicRoute) || (isAuthenticated && access === undefined && !isShareRoute)) {
     return <></>;

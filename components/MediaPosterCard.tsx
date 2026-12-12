@@ -20,6 +20,7 @@ import { createShowRouteId } from "@/lib/show-route";
 interface MediaPosterCardProps {
   show: NormalizedShow;
   href: Href;
+  push?: boolean;
   rank?: number;
   className?: string;
   posterClassName?: string;
@@ -39,6 +40,7 @@ const mediaTypeLabel: Record<NormalizedShow["mediaType"], string> = {
 export function MediaPosterCard({
   show,
   href,
+  push,
   rank,
   className,
   posterClassName,
@@ -52,7 +54,7 @@ export function MediaPosterCard({
   const year = show.firstAired?.slice(0, 4) ?? "TBA";
 
   const card = (
-    <Link href={href} asChild>
+    <Link href={href} push={push} asChild>
       <Pressable
         accessibilityRole="link"
         accessibilityLabel={[
