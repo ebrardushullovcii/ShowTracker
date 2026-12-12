@@ -1,33 +1,33 @@
 import { useCallback } from "react";
 import { Link } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { usePeoplePages } from "@/hooks/use-people-pages";
 import { searchPeople, type PeopleSource } from "@/lib/api/people";
 import type { Person } from "@/lib/people";
 import { PersonPhoto } from "./PersonPhoto";
 
-function PersonRow({ person, compact }: { person: Person; compact: boolean }) {
+function PersonRow({ person, compact, onOpen }: { person: Person; compact: boolean; onOpen: () => void }) {
   const source = person.id.startsWith("tmdb") ? "TMDB" : "AniList";
   const context = source === "TMDB" ? "Film & TV" : "Anime";
   return (
     <Link push href={{ pathname: "/person/[id]", params: { id: person.id } }} asChild>
       <Pressable
+        onPress={onOpen}
         accessibilityRole="link"
         accessibilityLabel={[person.name, context, source, person.detail, person.known, "Open profile"].filter(Boolean).join(", ")}
-        className="min-h-20 flex-row items-center gap-3 rounded-xl border border-border-default bg-bg-surface p-2.5 hover:border-primary/60 active:opacity-75"
-        style={compact ? { width: 276 } : undefined}
+        className={`min-h-20 flex-row items-center gap-3 rounded-2xl bg-bg-surface p-3 hover:bg-bg-elevated active:opacity-75 ${compact ? "w-[276px] web:lg:w-[352px]" : ""}`}
       >
         <PersonPhoto uri={person.photo} fallbackName={person.name} width={46} height={62} />
         <View className="min-w-0 flex-1 gap-1">
-          <Text className="text-[15px] font-bold text-text-primary" numberOfLines={1}>
+          <Text className="text-base font-title text-text-primary" numberOfLines={1}>
             {person.name}
           </Text>
-          <Text className="text-xs text-text-secondary" numberOfLines={1}>
+          <Text className="text-[13px] text-text-secondary" numberOfLines={1}>
             {[compact ? context : person.detail, source].filter(Boolean).join(" · ")}
           </Text>
           {person.known ? (
-            <Text className="text-xs text-text-secondary" numberOfLines={1}>
+            <Text className="text-[13px] text-text-secondary" numberOfLines={1}>
               {person.known}
             </Text>
           ) : null}
@@ -38,7 +38,7 @@ function PersonRow({ person, compact }: { person: Person; compact: boolean }) {
   );
 }
 
-function Group({ source, query }: { source: PeopleSource; query: string }) {
+function Group({ source, query, onOpen }: { source: PeopleSource; query: string; onOpen: () => void }) {
   const load = useCallback(
     (n: number, signal: AbortSignal) => searchPeople(source, query, n, signal),
     [source, query],
@@ -46,12 +46,12 @@ function Group({ source, query }: { source: PeopleSource; query: string }) {
   const { pages, loading, more, failed, fetchPage } = usePeoplePages(load);
   const people = [...new Map(pages.flatMap((page) => page.items).map((p) => [p.id, p])).values()];
   return (
-    <View className="mb-5 gap-2">
-      <Text accessibilityRole="header" className="mb-1 text-sm font-black text-text-primary">
+    <View className="mb-5 gap-2 web:lg:min-w-0 web:lg:flex-1">
+      <Text accessibilityRole="header" className="mb-1 text-base font-title text-text-primary">
         {source === "TMDB" ? "Film & TV" : "Anime voice & staff"} · {source}
       </Text>
       {people.map((p) => (
-        <PersonRow key={p.id} person={p} compact={false} />
+        <PersonRow onOpen={onOpen} key={p.id} person={p} compact={false} />
       ))}
       <Text accessibilityLiveRegion="polite" className="text-xs text-text-secondary">
         {loading
@@ -77,7 +77,12 @@ function Group({ source, query }: { source: PeopleSource; query: string }) {
   );
 }
 
-function Preview({ query, people, seeAll }: { query: string; people: Person[]; seeAll: () => void }) {
+function Preview({ query, people, seeAll, onOpen }: {
+  query: string;
+  people: Person[];
+  seeAll: () => void;
+  onOpen: () => void;
+}) {
   const load = useCallback(
     (page: number, signal: AbortSignal) => searchPeople("AniList", query, page, signal),
     [query],
@@ -91,35 +96,43 @@ function Preview({ query, people, seeAll }: { query: string; people: Person[]; s
         onPress={seeAll}
         accessibilityRole="button"
         accessibilityLabel="See all people"
-        className="min-h-11 flex-row items-center justify-between"
+        className="min-h-11 flex-row items-center justify-between web:lg:justify-start web:lg:gap-5"
       >
-        <Text className="text-base font-black text-text-primary">People</Text>
-        <Text className="text-xs font-bold text-primary">See all ›</Text>
+        <Text className="text-lg font-title text-text-primary">People</Text>
+        <Text className="text-sm font-title text-red-400">See all ›</Text>
       </Pressable>
-      <ScrollView
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 10 }}
-      >
-        {items.map((p) => (
-          <PersonRow key={p.id} person={p} compact />
-        ))}
-      </ScrollView>
+      {items.length === 1 ? (
+        <View className="max-w-[660px]">
+          <PersonRow onOpen={onOpen} person={items[0]} compact={false} />
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10 }}
+        >
+          {items.map((p) => (
+            <PersonRow onOpen={onOpen} key={p.id} person={p} compact />
+          ))}
+        </ScrollView>
+      )}
     </View>
   );
 }
 
 export function PeopleSearch({
   query,
+  onOpen,
   seeAll,
   preview,
 }: {
   query: string;
+  onOpen: () => void;
   seeAll?: () => void;
   preview?: Person[];
 }) {
-  if (seeAll) return <Preview key={query} query={query} people={preview ?? []} seeAll={seeAll} />;
+  if (seeAll) return <Preview onOpen={onOpen} key={query} query={query} people={preview ?? []} seeAll={seeAll} />;
   if (!query)
     return (
       <View className="items-center gap-2 py-8">
@@ -131,9 +144,17 @@ export function PeopleSearch({
       </View>
     );
   return (
-    <ScrollView key={query} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 32 }}>
-      <Group source="TMDB" query={query} />
-      <Group source="AniList" query={query} />
+    <ScrollView
+      key={query}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={{ paddingBottom: 32 }}
+    >
+      <View className="w-full max-w-[1180px] web:lg:flex-row web:lg:gap-5">
+        <Group onOpen={onOpen} source="TMDB" query={query} />
+        <Group onOpen={onOpen} source="AniList" query={query} />
+      </View>
     </ScrollView>
   );
 }

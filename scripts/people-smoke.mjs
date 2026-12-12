@@ -33,23 +33,28 @@ try {
   for (const width of [1360, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/show/tmdb:tv:100088");
-    const cast = role("tab", /^Cast/i);
+    const crew = role("tab", /^Crew, \d+ members?$/i);
+    await crew.press("Space");
+    await expect(crew).toHaveAttribute("aria-selected", "true");
+    const cast = role("tab", /^Cast, \d+ members?$/i);
     await cast.click();
     const actor = role("link", /Pedro Pascal.*Open profile/);
     await visible(actor);
     assert.ok((await actor.boundingBox()).height >= 44);
     await actor.focus();
     await page.keyboard.press("Enter");
-    const voice = role("button", /^Voice/i);
+    const roles = role("button", /^Filter by role,/i);
+    await roles.click();
+    const voice = role("radio", /^Voice/i);
     await voice.focus();
     await page.keyboard.press("Space");
-    await expect(voice).toHaveAttribute("aria-pressed", "true");
+    await expect(roles).toHaveAccessibleName("Filter by role, Voice");
     await visible(text("Fink (voice)"));
     await role("link", /^The Wild Robot,/).click();
     await page.waitForURL(/\/show\/tmdb(:|%3A)movie(:|%3A)1184918/);
     await visible(role("tab", /^Overview/i));
     await page.goBack();
-    await expect(voice).toHaveAttribute("aria-pressed", "true");
+    await expect(roles).toHaveAccessibleName("Filter by role, Voice");
     await visible(text("Fink (voice)"));
     await page.goBack();
     await expect(cast).toHaveAttribute("aria-selected", "true");
@@ -85,7 +90,7 @@ try {
   await visible(role("link", /Kana Hanazawa, Anime, AniList/));
   await role("link", /Kana Hanazawa, Anime, AniList/).click();
   await visible(text("Load more credits"));
-  const counts = page.getByText(/titles.*Filters and sort/).last();
+  const counts = page.getByText(/^\d+ titles(?: · \d+ in library)?$/).last();
   const initial = Number.parseInt(await counts.innerText(), 10);
   await text("Load more credits").click();
   await expect

@@ -4,6 +4,7 @@ import { parsePersonId } from "@/lib/people";
 import { PersonPhoto } from "./PersonPhoto";
 import { useEffect, useState, type ReactNode } from "react";
 import { Image, Platform, Pressable, Text, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
+import { SegmentedControl, type SegmentOption } from "@/components/SegmentedControl";
 import { BrandLoader } from "@/components/BrandLoader";
 import type { ShowCastMember, ShowCredits, ShowCrewMember } from "@/lib/api/credits";
 
@@ -38,7 +39,7 @@ function columnsForWidth(width: number) {
 // Before the grid measures itself, guess its width from the window so the
 // first paint already has cards (desktop adds the sidebar and page padding).
 function estimateGridWidth(windowWidth: number) {
-  return windowWidth >= 1024 ? Math.min(windowWidth - 180, 860) : windowWidth - 40;
+  return windowWidth >= 1024 ? Math.min(windowWidth - 180, 860) : windowWidth - 32;
 }
 
 function isCharacterCredit(member: ShowCastMember) {
@@ -119,7 +120,7 @@ function CreditCard({
       </View>
       <View className="min-w-0 flex-1 pt-0.5">
         <Text
-          className={`${isSingleColumn ? "text-sm" : "text-[13px]"} font-bold leading-snug text-text-primary`}
+          className={`${isSingleColumn ? "text-sm" : "text-[13px]"} font-title leading-snug text-text-primary`}
           numberOfLines={2}
         >
           {title}
@@ -238,12 +239,28 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
     return <>{renderOverview(false)}</>;
   }
 
-  const castLabel = cast.some(isCharacterCredit) ? "Characters" : "Cast";
-  const tabs: { id: DetailsTab; label: string; count?: number }[] = [
-    { id: "overview", label: "Overview" },
-    ...(hasCastTab ? [{ id: "cast" as const, label: castLabel, count: cast.length || undefined }] : []),
-    ...(hasCrewTab ? [{ id: "crew" as const, label: "Crew", count: crew.length || undefined }] : []),
-  ];
+  const characters = cast.some(isCharacterCredit);
+  const tabs: SegmentOption<DetailsTab>[] = [{ value: "overview", label: "Overview" }];
+  if (hasCastTab) {
+    tabs.push({
+      value: "cast",
+      label: characters ? "Characters" : "Cast",
+      count: cast.length || undefined,
+      accessibilityLabel: !cast.length
+        ? undefined
+        : characters
+          ? `Characters, ${cast.length} listed`
+          : `Cast, ${cast.length} member${cast.length === 1 ? "" : "s"}`,
+    });
+  }
+  if (hasCrewTab) {
+    tabs.push({
+      value: "crew",
+      label: "Crew",
+      count: crew.length || undefined,
+      accessibilityLabel: crew.length ? `Crew, ${crew.length} member${crew.length === 1 ? "" : "s"}` : undefined,
+    });
+  }
   const credit = creditLine(crew);
 
   const loadingState = (
@@ -254,39 +271,18 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
   );
 
   return (
-    <View className="mb-6 rounded-xl border-2 border-border-default bg-bg-surface p-4">
-      <View role="tablist" className="-mx-1 -mt-1 mb-4 flex-row border-b border-border-default">
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTab;
-          return (
-            <Pressable
-              key={tab.id}
-              onPress={() => {
-                setActiveTab(tab.id);
-                // Browser Back can reconstruct the initial deep link from its URL.
-                if (Platform.OS === "web") router.setParams({ creditsTab: tab.id });
-              }}
-              role="tab"
-              aria-selected={isActive}
-              className={`-mb-px flex-row items-baseline gap-1 border-b-2 px-3 pb-2.5 pt-1.5 ${
-                isActive ? "border-primary" : "border-transparent"
-              }`}
-              style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-            >
-              <Text
-                className={`text-xs font-black uppercase tracking-[1px] ${
-                  isActive ? "text-text-primary" : "text-text-muted"
-                }`}
-              >
-                {tab.label}
-              </Text>
-              {tab.count ? (
-                <Text className="text-[10px] font-bold text-text-muted">{tab.count}</Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
-      </View>
+    <View className="mb-5">
+      <SegmentedControl
+        tabs
+        className="mb-4"
+        options={tabs}
+        value={activeTab}
+        onValueChange={(tab) => {
+          setActiveTab(tab);
+          // Browser Back can reconstruct the initial deep link from its URL.
+          if (Platform.OS === "web") router.setParams({ creditsTab: tab });
+        }}
+      />
 
       {activeTab === "overview" ? renderOverview(true) : null}
 
@@ -301,7 +297,7 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
                 {credit.members.map(member => parsePersonId(member.id) ? (
                   <Link push key={member.id} href={{ pathname: "/person/[id]", params: { id: member.id } }} asChild>
                     <Pressable accessibilityRole="link" className="min-h-11 min-w-11 justify-center">
-                      <Text className="text-[13px] font-bold text-text-primary underline">{member.name}</Text>
+                      <Text className="text-[13px] font-title text-text-primary underline">{member.name}</Text>
                     </Pressable>
                   </Link>
                 ) : <Text key={member.id} className="text-text-primary">{member.name}</Text>)}

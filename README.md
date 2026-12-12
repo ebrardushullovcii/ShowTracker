@@ -71,6 +71,10 @@ Merging into `main` starts the TestFlight workflow. To start it manually, open *
 
 Apple processes uploads before they appear in TestFlight. Public App Store release uses a separate review submission.
 
+Starting with 0.1.5, TestFlight builds check the `testflight` Expo Update channel on launch. A downloaded update takes effect on the next cold launch. For a compatible JavaScript or asset change, publish from the intended commit with `npx eas-cli@27.10.0 update --channel testflight --platform ios --environment production --message "Describe the change"`. Use `npx eas-cli@27.10.0 update:rollback` to select the TestFlight channel and return to a previous update or the embedded build.
+
+The app version is the update runtime. Bump it and build a new binary when changing native code, native dependencies or permissions. Build with the `production` profile for public releases so they use the separate `production` channel.
+
 ## Checks
 
 `npm run lint` and `npx tsc --noEmit --pretty false` run static checks. `npm run schedule-confidence:validate` checks deterministic schedule fixtures. Focused behavioural suites cover schedule timing, Convex I/O and TV Time import; their commands are in [package.json](package.json). These are distinct from live-provider validation and browser inspection.

@@ -5,8 +5,13 @@ module.exports = {
   darkMode: "class",
   theme: {
     extend: {
+      fontFamily: {
+        display: ["Manrope_800ExtraBold"],
+        title: ["Manrope_700Bold"],
+        label: ["Manrope_600SemiBold"],
+      },
       spacing: {
-        "page-gutter": "20px",
+        "page-gutter": "16px",
         "dialog-gutter": "16px",
       },
       maxWidth: {
@@ -31,7 +36,7 @@ module.exports = {
         // Text
         "text-primary": "#fafafa",
         "text-secondary": "#a1a1aa",
-        "text-muted": "#52525b",
+        "text-muted": "#a1a1aa",
       },
     },
   },

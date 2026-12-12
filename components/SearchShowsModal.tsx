@@ -1,9 +1,9 @@
+import { SearchInput } from "./SearchInput";
 import { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import {
   Image,
   Pressable,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
@@ -36,11 +36,14 @@ const ITEMS_PER_PAGE = 40;
 function ShowItemRow({
   show,
   isAlreadyInList,
+  first, last,
   isAdding,
   onPress,
 }: {
   show: WatchlistShow;
   isAlreadyInList: boolean;
+  first: boolean;
+  last: boolean;
   isAdding: boolean;
   onPress: () => void;
 }) {
@@ -54,11 +57,7 @@ function ShowItemRow({
           ? `${show.title} already in list`
           : `Add ${show.title} to list`
       }
-      className={`flex-row items-center gap-3 rounded-xl border p-3 mb-2 ${
-        isAlreadyInList
-          ? "border-success/30 bg-success/5"
-          : "border-border-default bg-bg-base"
-      }`}
+      className={`flex-row items-center gap-3 bg-bg-elevated px-4 py-3 ${first ? "rounded-t-[20px]" : "border-t border-white/10"} ${last ? "rounded-b-[20px]" : ""}`}
       style={({ pressed }) => ({
         opacity: pressed || isAlreadyInList ? 0.7 : 1,
       })}
@@ -81,14 +80,14 @@ function ShowItemRow({
       {/* Info */}
       <View className="flex-1 min-w-0">
         <Text
-          className={`font-semibold ${
+          className={`text-[15px] font-semibold ${
             isAlreadyInList ? "text-success" : "text-text-primary"
           }`}
           numberOfLines={1}
         >
           {show.title}
         </Text>
-        <Text className="mt-0.5 text-xs text-text-secondary">
+        <Text className="mt-0.5 text-[13px] text-text-secondary">
           {show.mediaType === "tv" ? "TV Show" : show.mediaType === "anime" ? "Anime" : "Movie"}
           {" · "}
           {show.status.replace(/_/g, " ").replace(/\b\w/g, (l: string) => l.toUpperCase())}
@@ -118,7 +117,7 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
   const isMomentumLatchRef = useRef(false);
   const debouncedQuery = useDebouncedValue(query, 350);
 
-  const watchlist = useQuery(api.shows.getUserWatchlistShows);
+  const watchlist = useQuery(api.shows.getUserWatchlistShows, visible ? {} : "skip");
   const addToList = useMutation(api.lists.addShowToList);
 
   const existingShowIdsSet = useMemo(() => new Set(existingShowIds), [existingShowIds]);
@@ -210,19 +209,21 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
     onClose();
   };
 
-  const renderItem = useCallback(({ item }: { item: WatchlistShow }) => {
+  const renderItem = useCallback(({ item, index }: { item: WatchlistShow; index: number }) => {
     const isAlreadyInList = existingShowIdsSet.has(item.id);
     const isAdding = addingShowId === item.id;
 
     return (
       <ShowItemRow
         show={item}
+        first={index === 0}
+        last={index === paginatedShows.length - 1}
         isAlreadyInList={isAlreadyInList}
         isAdding={isAdding}
         onPress={() => handleAddShow(item)}
       />
     );
-  }, [existingShowIdsSet, addingShowId, handleAddShow]);
+  }, [existingShowIdsSet, addingShowId, handleAddShow, paginatedShows.length]);
 
   const renderFooter = () => {
     if (!hasMore && !isLoadingMore) return null;
@@ -253,21 +254,7 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
         onClose={handleClose}
         closeLabel="Close show picker"
       >
-        <View className="flex-row items-center rounded-xl border border-border-default bg-bg-base px-3">
-          <Ionicons name="search" size={18} color="#71717a" />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search your watchlist..."
-            placeholderTextColor="#52525b"
-            className="flex-1 px-3 py-2.5 text-text-primary"
-          />
-          {query.length > 0 && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")}>
-              <Ionicons name="close-circle" size={18} color="#71717a" />
-            </Pressable>
-          )}
-        </View>
+        <SearchInput value={query} onChangeText={setQuery} placeholder="Search your watchlist…" />
 
         {addError && (
           <View className="rounded-xl bg-primary/10 p-3">
@@ -320,7 +307,7 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
       <View className="border-t border-border-default p-4">
         <Pressable
           onPress={handleClose}
-          className="items-center justify-center rounded-xl bg-bg-elevated py-3"
+          className="min-h-12 items-center justify-center rounded-full bg-bg-elevated py-3"
         >
           <Text className="font-semibold text-text-primary">Done</Text>
         </Pressable>

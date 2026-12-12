@@ -1,9 +1,11 @@
+import { Field, FieldGroup } from "@/components/Field";
+import { useRef } from "react";
 import { Link } from "expo-router";
 import {
   Platform,
   Pressable,
   Text,
-  TextInput,
+  type TextInput,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,10 +14,8 @@ import { AuthFormCard } from "@/components/auth/AuthFormCard";
 import { AuthTicket } from "@/components/auth/AuthTicket";
 import { useSignInForm } from "@/components/auth/useAuthForms";
 
-const fieldBase =
-  "flex-row items-center gap-2 rounded-lg border-2 border-border-default bg-bg-base/70 px-3 py-2.5";
-
 export function LoginScreen() {
+  const passwordInput = useRef<TextInput>(null);
   const {
     email,
     setEmail,
@@ -44,51 +44,20 @@ export function LoginScreen() {
         Continue your watch journey.
       </Text>
 
-      <View className="mt-5 gap-3">
-        <View className={fieldBase}>
-          <View className="h-8 w-8 items-center justify-center rounded-xl bg-bg-elevated/70">
-            <Ionicons name="mail-outline" size={16} color="#a1a1aa" />
-          </View>
-          <TextInput
-            value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            keyboardType="email-address"
-            placeholder="Email"
-            placeholderTextColor="#52525b"
-            className="min-h-8 min-w-0 flex-1 p-0 text-[16px] text-text-primary"
-            editable={!isPending}
+      <View className="mt-5">
+        <FieldGroup>
+          <Field
+            label="Email" value={email} onChangeText={setEmail} editable={!isPending}
+            keyboardType="email-address" autoComplete="email" autoCorrect={false} autoCapitalize="none"
+            returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => passwordInput.current?.focus()}
           />
-        </View>
-
-        <View className={fieldBase}>
-          <View className="h-8 w-8 items-center justify-center rounded-xl bg-bg-elevated/70">
-            <Ionicons name="lock-closed-outline" size={16} color="#a1a1aa" />
-          </View>
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            onSubmitEditing={() => {
-              void handleSignIn();
-            }}
-            secureTextEntry={!showPassword}
-            placeholder="Password"
-            placeholderTextColor="#52525b"
-            className="min-h-8 min-w-0 flex-1 p-0 text-[16px] text-text-primary"
-            editable={!isPending}
-            returnKeyType="go"
+          <Field
+            divider ref={passwordInput} label="Password" value={password}
+            onChangeText={setPassword} editable={!isPending} autoCapitalize="none" autoCorrect={false}
+            secureTextEntry={!showPassword} onReveal={() => setShowPassword(prev => !prev)}
+            autoComplete="current-password" returnKeyType="go" onSubmitEditing={handleSignIn}
           />
-          <Pressable
-            onPress={() => setShowPassword((prev) => !prev)}
-            className="h-8 w-8 items-center justify-center rounded-lg bg-bg-elevated/60"
-          >
-            <Ionicons
-              name={showPassword ? "eye-off-outline" : "eye-outline"}
-              size={15}
-              color="#a1a1aa"
-            />
-          </Pressable>
-        </View>
+        </FieldGroup>
       </View>
 
       {error ? (
@@ -108,7 +77,7 @@ export function LoginScreen() {
       <Pressable
         onPress={handleSignIn}
         disabled={isPending}
-        className="mt-4 items-center justify-center border-2 border-primary bg-primary py-3 active:opacity-90"
+        className="mt-4 min-h-12 items-center justify-center rounded-full bg-primary py-3 active:opacity-90"
       >
         {isPending ? (
           <BrandLoader compact onPrimary />
@@ -120,7 +89,7 @@ export function LoginScreen() {
       <View className="mt-4 flex-row items-center justify-center gap-1">
         <Text className="text-sm text-text-secondary">Need an account?</Text>
         <Link href="/register" asChild>
-          <Pressable>
+          <Pressable className="min-h-11 justify-center">
             <Text className="text-sm font-bold text-primary">Create one</Text>
           </Pressable>
         </Link>

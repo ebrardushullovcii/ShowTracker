@@ -15,16 +15,15 @@ import {
 import { FlashList } from "@shopify/flash-list";
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { FilterBar } from "@/components/FilterBar";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
-import { PageIntro } from "@/components/PageIntro";
 import {
   getPosterGridCellStyle,
   getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import {
   getMovieRecommendations,
@@ -392,7 +391,7 @@ export function RecommendationsScreen() {
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
   const [gridWidth, setGridWidth] = useState(0);
-  const effectiveWidth = gridWidth || Math.max(width - 40, 0);
+  const effectiveWidth = gridWidth || Math.max(width - 32, 0);
   const isCompactLayout = effectiveWidth < 640;
   const columns = getPosterGridColumnCount(effectiveWidth, isWeb);
 
@@ -525,11 +524,7 @@ export function RecommendationsScreen() {
     if (activeTab === "anime") return animeSeedShows;
     if (activeTab === "movie") return movieSeedShows;
 
-    if (
-      tvSeedShows === undefined ||
-      animeSeedShows === undefined ||
-      movieSeedShows === undefined
-    ) {
+    if (tvSeedShows === undefined || animeSeedShows === undefined || movieSeedShows === undefined) {
       return undefined;
     }
 
@@ -619,19 +614,13 @@ export function RecommendationsScreen() {
 
       try {
         const initialSeenTv = new Set<string>(
-          (isLoadMore ? tvRecommendationsRef.current : []).map((item) =>
-            toRecommendationKey(item)
-          )
+          (isLoadMore ? tvRecommendationsRef.current : []).map((item) => toRecommendationKey(item))
         );
         const initialSeenAnime = new Set<string>(
-          (isLoadMore ? animeRecommendationsRef.current : []).map((item) =>
-            toAnimeRecommendationKey(item)
-          )
+          (isLoadMore ? animeRecommendationsRef.current : []).map((item) => toAnimeRecommendationKey(item))
         );
         const initialSeenMovie = new Set<string>(
-          (isLoadMore ? movieRecommendationsRef.current : []).map((item) =>
-            toRecommendationKey(item)
-          )
+          (isLoadMore ? movieRecommendationsRef.current : []).map((item) => toRecommendationKey(item))
         );
 
         const animeCooldownActive = isAnimeRateLimitedRef.current;
@@ -651,9 +640,7 @@ export function RecommendationsScreen() {
           selectedSeedCounts: seedSelection.selectedCounts,
           ...(activeTab === "all"
             ? {
-                selectedMovieSeedTitles: seedSelection.selectedMovieSeeds.map(
-                  (seed) => seed.title
-                ),
+                selectedMovieSeedTitles: seedSelection.selectedMovieSeeds.map((seed) => seed.title),
               }
             : {}),
         });
@@ -767,7 +754,8 @@ export function RecommendationsScreen() {
         const hiddenTrackedItems = trackedStateByKeyRef.current;
         const eligible = (items: NormalizedShow[]) => {
           const filtered = filterTrackedRecommendations(items, hiddenTrackedItems);
-          if (!isLoadMore && previous.batches.length) return freshFirst(filtered, previous.batches, getRecommendationItemKey, turn);
+          if (!isLoadMore && previous.batches.length)
+            return freshFirst(filtered, previous.batches, getRecommendationItemKey, turn);
           return isLoadMore ? filtered : rotate(filtered, turn);
         };
         const visibleTvRecs = eligible(tvRecs);
@@ -775,18 +763,28 @@ export function RecommendationsScreen() {
         const visibleMovieRecs = eligible(movieRecs);
         const batch = interleaveItems(visibleTvRecs, visibleAnimeRecs, visibleMovieRecs);
         if (refresh && !batch.length) {
-          setRefreshNote(failedSeeds ? "Couldn’t refresh. Please try again later." : "No other picks available right now.");
+          setRefreshNote(
+            failedSeeds ? "Couldn’t refresh. Please try again later." : "No other picks available right now."
+          );
           return;
         }
         if (refresh) {
           tvEmptyStreakRef.current = animeEmptyStreakRef.current = movieEmptyStreakRef.current = 0;
           void deviceStorage.setItem(storageKey, String(turn));
-          setRefreshNote(failedSeeds ? "Some sources were unavailable. Showing the picks we found." : "Refreshed from your watch history.");
+          setRefreshNote(
+            failedSeeds
+              ? "Some sources were unavailable. Showing the picks we found."
+              : "Refreshed from your watch history."
+          );
         }
         if (!isLoadMore && batch.length) {
           history.current.set(activeTab, {
             turn,
-            batches: rememberBatch(activeTab, previous.batches, batch.slice(0, 48).map(getRecommendationItemKey)),
+            batches: rememberBatch(
+              activeTab,
+              previous.batches,
+              batch.slice(0, 48).map(getRecommendationItemKey)
+            ),
           });
         }
 
@@ -812,9 +810,7 @@ export function RecommendationsScreen() {
           ) {
             logRecommendationsDebug("movie-seeds-without-results", {
               page,
-              selectedMovieSeedTitles: seedSelection.selectedMovieSeeds.map(
-                (seed) => seed.title
-              ),
+              selectedMovieSeedTitles: seedSelection.selectedMovieSeeds.map((seed) => seed.title),
             });
           }
 
@@ -847,25 +843,22 @@ export function RecommendationsScreen() {
             setAnimeRecommendations(visibleAnimeRecs);
             setMovieRecommendations(visibleMovieRecs);
           }
-          
+
           // Update current page
           currentPageRef.current = page;
           setCurrentPage(page);
 
           // Update empty streak counters only for categories we actually queried.
           if (seedSelection.selectedCounts.tv > 0) {
-            tvEmptyStreakRef.current =
-              visibleTvRecs.length === 0 ? tvEmptyStreakRef.current + 1 : 0;
+            tvEmptyStreakRef.current = visibleTvRecs.length === 0 ? tvEmptyStreakRef.current + 1 : 0;
           }
           if (seedSelection.selectedCounts.anime > 0) {
-            animeEmptyStreakRef.current =
-              visibleAnimeRecs.length === 0 ? animeEmptyStreakRef.current + 1 : 0;
+            animeEmptyStreakRef.current = visibleAnimeRecs.length === 0 ? animeEmptyStreakRef.current + 1 : 0;
           }
           if (seedSelection.selectedCounts.movie > 0) {
-            movieEmptyStreakRef.current =
-              visibleMovieRecs.length === 0 ? movieEmptyStreakRef.current + 1 : 0;
+            movieEmptyStreakRef.current = visibleMovieRecs.length === 0 ? movieEmptyStreakRef.current + 1 : 0;
           }
-          
+
           const hasMoreTvRecs = tvEmptyStreakRef.current < EMPTY_STREAK_THRESHOLD;
           const hasMoreAnimeRecs = animeEmptyStreakRef.current < EMPTY_STREAK_THRESHOLD;
           const hasMoreMovieRecs = movieEmptyStreakRef.current < EMPTY_STREAK_THRESHOLD;
@@ -898,13 +891,7 @@ export function RecommendationsScreen() {
       controller.abort();
       fetchRecommendationsRef.current = null;
     };
-  }, [
-    activeTab,
-    isTrackedLibraryLoading,
-    isWeb,
-    seedShowsEmpty,
-    seedShowsReady,
-  ]);
+  }, [activeTab, isTrackedLibraryLoading, isWeb, seedShowsEmpty, seedShowsReady]);
 
   // Update displayed recommendations when TV, anime, or movie lists change
   useEffect(() => {
@@ -919,7 +906,11 @@ export function RecommendationsScreen() {
     }
   }, [activeTab, allRecommendations, tvRecommendations, animeRecommendations, movieRecommendations]);
 
-  const canRefresh = !!seedShows?.length && !isLoading && !refreshing && !isLoadingMore &&
+  const canRefresh =
+    !!seedShows?.length &&
+    !isLoading &&
+    !refreshing &&
+    !isLoadingMore &&
     !(activeTab === "anime" && isAnimeRateLimited);
   const refresh = () => {
     if (canRefresh) void fetchRecommendationsRef.current?.(1, false, true);
@@ -1004,10 +995,39 @@ export function RecommendationsScreen() {
   );
 
   return (
-    <ScreenWrapper>
+    <ScreenWrapper
+      header={{
+        title: isCompactLayout ? "For You" : headerTitle,
+        subtitle: headerSubtitle,
+        eyebrow: "Personalized",
+        icon: "sparkles-outline",
+        rightSlot: (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Refresh recommendations"
+            accessibilityState={{ disabled: !canRefresh, busy: refreshing }}
+            aria-busy={refreshing}
+            disabled={!canRefresh}
+            onPress={refresh}
+            className="min-h-11 min-w-11 flex-row items-center justify-center gap-2 rounded-full bg-bg-surface px-3 active:bg-bg-elevated"
+            style={{ opacity: canRefresh ? 1 : 0.55 }}
+          >
+            {refreshing ? <BrandLoader micro /> : <Ionicons name="refresh" size={20} color="#fafafa" />}
+            {!isCompactLayout && (
+              <Text className="text-sm font-semibold text-text-primary">
+                {refreshing ? "Refreshing…" : "Refresh"}
+              </Text>
+            )}
+          </Pressable>
+        ),
+        className: "mb-4",
+      }}
+    >
       <View className="flex-1" onLayout={onGridLayout}>
         <FlashList
+          {...pageListProps}
           data={recommendations}
+          maintainVisibleContentPosition={{ disabled: true }}
           refreshing={refreshing}
           onRefresh={!isWeb && seedShows?.length ? refresh : undefined}
           key={`rec-grid-${columns}`}
@@ -1017,47 +1037,25 @@ export function RecommendationsScreen() {
           ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
           ListHeaderComponent={
             <View className="pb-2">
-              <PageIntro
-                title={isCompactLayout ? "For You" : headerTitle}
-                keepRightSlotOnCompact
-                rightSlot={
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Refresh recommendations"
-                    accessibilityState={{ disabled: !canRefresh, busy: refreshing }}
-                    aria-busy={refreshing}
-                    disabled={!canRefresh}
-                    onPress={refresh}
-                    className="min-h-11 flex-row items-center gap-2 rounded-full border border-border-bright bg-bg-base px-4 active:bg-bg-elevated"
-                    style={{ opacity: canRefresh ? 1 : 0.55 }}
-                  >
-                    <Ionicons name="refresh" size={17} color="#ef4444" />
-                    <Text className="text-xs font-bold text-text-primary">{refreshing ? "Refreshing…" : "Refresh"}</Text>
-                  </Pressable>
-                }
-                subtitle={headerSubtitle}
-                eyebrow="Personalized"
-                icon="sparkles-outline"
-                className="mb-4"
-                compact={isCompactLayout}
-              />
+              <PageHeading />
 
-              <FilterBar
+              <SegmentedControl
                 options={tabOptions}
                 value={activeTab}
                 onValueChange={setActiveTab}
-                className="mb-4"
-                align="center"
+                className={effectiveWidth >= 860 ? "mb-4 w-[480px]" : "mb-4"}
                 compact={isCompactLayout}
               />
 
-              {refreshNote ? <Text accessibilityLiveRegion="polite" className="mb-3 text-center text-xs text-text-secondary">{refreshNote}</Text> : null}
+              {refreshNote ? (
+                <Text accessibilityLiveRegion="polite" className="mb-3 text-center text-xs text-text-secondary">
+                  {refreshNote}
+                </Text>
+              ) : null}
               {showRecommendationsLoading && (
                 <View className="mb-4 items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
                   <BrandLoader compact />
-                  <Text className="text-sm text-text-secondary">
-                    Finding shows you'll love...
-                  </Text>
+                  <Text className="text-sm text-text-secondary">Finding shows you'll love...</Text>
                 </View>
               )}
 
@@ -1070,8 +1068,8 @@ export function RecommendationsScreen() {
               {isAnimeRateLimited && (
                 <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-4">
                   <Text className="text-sm text-warning">
-                    Anime recommendations are temporarily rate-limited. TV and movie suggestions
-                    will keep loading.
+                    Anime recommendations are temporarily rate-limited. TV and movie suggestions will keep
+                    loading.
                   </Text>
                 </View>
               )}
@@ -1084,18 +1082,18 @@ export function RecommendationsScreen() {
                   <Text className="mt-2 text-sm text-text-secondary">
                     We'll analyze your watch history and suggest shows based on what you like.
                   </Text>
-                  <Link href="/discover" className="py-3 font-bold text-primary">Explore Discover</Link>
+                  <Link href="/discover" className="py-3 font-bold text-primary">
+                    Explore Discover
+                  </Link>
                 </View>
               )}
 
               {!isLoading && recommendations.length === 0 && seedShows && seedShows.length > 0 && (
                 <View className="mb-4 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-8">
-                  <Text className="text-lg font-bold text-text-primary">
-                    No Recommendations Found
-                  </Text>
+                  <Text className="text-lg font-bold text-text-primary">No Recommendations Found</Text>
                   <Text className="mt-2 text-sm text-text-secondary">
-                    We couldn't find recommendations for your current watch history.
-                    Try watching more shows or switching to a different tab.
+                    We couldn't find recommendations for your current watch history. Try watching more shows or
+                    switching to a different tab.
                   </Text>
                 </View>
               )}
@@ -1105,13 +1103,10 @@ export function RecommendationsScreen() {
             <View style={getPosterGridCellStyle(index, columns)}>
               <MediaPosterCard
                 show={item}
-                href={{
-                  pathname: "/show/[id]",
-                  params: { id: createShowRouteId(item) },
-                }}
+                routeId={createShowRouteId(item)}
                 stateLabel={getTrackedStateLabel(item)}
                 className="w-full"
-                posterClassName={isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
+                posterClassName={isWeb && effectiveWidth >= 860 ? "aspect-[2/3]" : isCompactLayout ? "h-56" : "h-64"}
               />
             </View>
           )}
@@ -1121,9 +1116,7 @@ export function RecommendationsScreen() {
             isLoadingMore ? (
               <View className="items-center py-4">
                 <BrandLoader compact />
-                <Text className="mt-2 text-sm text-text-secondary">
-                  Loading more...
-                </Text>
+                <Text className="mt-2 text-sm text-text-secondary">Loading more...</Text>
               </View>
             ) : null
           }

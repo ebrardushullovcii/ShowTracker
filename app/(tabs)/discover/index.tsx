@@ -13,19 +13,17 @@ import { FlashList } from "@shopify/flash-list";
 import { useQuery } from "convex/react";
 import { Link } from "expo-router";
 import { api } from "@/convex/_generated/api";
-import { Button } from "@/components/Button";
-import { FilterBar } from "@/components/FilterBar";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { FilterControls } from "@/components/FilterControls";
 import { HeroSection } from "@/components/HeroSection";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
-import { PageIntro } from "@/components/PageIntro";
 import {
   getPosterGridCellStyle,
   getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
@@ -166,24 +164,6 @@ function interleaveDiscoverItems(
   return result;
 }
 
-function SectionHeader({ title, count }: { title: string; count: number }) {
-  return (
-    <View className="mb-3 flex-row items-center justify-between">
-      <Text
-        className="text-lg text-text-primary"
-        style={{ fontFamily: "Courier New", fontWeight: "900" }}
-      >
-        {title}
-      </Text>
-      <View className="rounded-md border-2 border-border-bright bg-bg-surface px-3 py-1">
-        <Text className="text-[11px] font-black uppercase tracking-wide text-text-secondary">
-          {count} titles
-        </Text>
-      </View>
-    </View>
-  );
-}
-
 export function DiscoverScreen() {
   const [activeTab, setActiveTab] = useState<DiscoverTab>("all");
   const { width } = useWindowDimensions();
@@ -287,15 +267,12 @@ export function DiscoverScreen() {
     setGridWidth(e.nativeEvent.layout.width);
   }, []);
 
-  const effectiveWidth = gridWidth || Math.max(width - 40, 0);
+  const effectiveWidth = gridWidth || Math.max(width - 32, 0);
   const columns = getPosterGridColumnCount(effectiveWidth, isWeb);
   const isCompactLayout = effectiveWidth < 640;
 
   // Get filter options for current tab
-  const availableFilters = useMemo(
-    () => getFiltersForMediaType(activeTab),
-    [activeTab]
-  );
+  const availableFilters = useMemo(() => getFiltersForMediaType(activeTab), [activeTab]);
 
   const genreOptions = useMemo(
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
@@ -311,10 +288,7 @@ export function DiscoverScreen() {
   );
 
   const hasActiveFilters = useMemo(
-    () =>
-      selectedGenres.length > 0 ||
-      selectedYear !== "" ||
-      selectedRating !== "",
+    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "",
     [selectedGenres, selectedYear, selectedRating]
   );
 
@@ -325,9 +299,7 @@ export function DiscoverScreen() {
   };
 
   const toggleGenre = (genre: string) => {
-    setSelectedGenres((prev) =>
-      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]
-    );
+    setSelectedGenres((prev) => (prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]));
   };
 
   useEffect(() => {
@@ -491,13 +463,7 @@ export function DiscoverScreen() {
     return () => {
       isCancelled = true;
     };
-  }, [
-    hasActiveFilters,
-    isTrackedLibraryReady,
-    selectedGenres,
-    selectedRating,
-    selectedYear,
-  ]);
+  }, [hasActiveFilters, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
 
   useEffect(() => {
     loadMoreRequestRef.current += 1;
@@ -522,7 +488,10 @@ export function DiscoverScreen() {
       if (activeTab === "all") {
         // Fetch each category independently with error handling for partial success
         let tvResult: { items: NormalizedShow[]; page: number; totalPages: number } | null = null;
-        let animeResult: { items: NormalizedShow[]; pageInfo: { currentPage: number; lastPage: number } } | null = null;
+        let animeResult: {
+          items: NormalizedShow[];
+          pageInfo: { currentPage: number; lastPage: number };
+        } | null = null;
         let movieResult: { items: NormalizedShow[]; page: number; totalPages: number } | null = null;
 
         // Only fetch TV if hasMore is true
@@ -608,10 +577,7 @@ export function DiscoverScreen() {
         }
 
         setAllItems((prev) =>
-          appendUniqueItems(
-            prev,
-            interleaveDiscoverItems(newTvItems, newAnimeItems, newMovieItems)
-          )
+          appendUniqueItems(prev, interleaveDiscoverItems(newTvItems, newAnimeItems, newMovieItems))
         );
 
         setActiveState((prev) => ({
@@ -764,15 +730,15 @@ export function DiscoverScreen() {
       <View style={getPosterGridCellStyle(index, columns)}>
         <MediaPosterCard
           show={item}
-          href={{ pathname: "/show/[id]", params: { id: createShowRouteId(item) } }}
+          routeId={createShowRouteId(item)}
           rank={index < 3 ? index + 1 : undefined}
           stateLabel={getTrackedStateLabel(item)}
           className="w-full"
-          posterClassName={isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
+          posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout || isWeb ? "h-56" : "h-64"}
         />
       </View>
     ),
-    [columns, getTrackedStateLabel, isCompactLayout, isWeb]
+    [columns, getTrackedStateLabel, isCompactLayout, isDesktop, isWeb]
   );
 
   const renderFooter = useCallback(() => {
@@ -806,9 +772,7 @@ export function DiscoverScreen() {
 
     return (
       <View className="mt-5 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
-        <Text className="text-sm text-text-secondary">
-          No discovery data available right now.
-        </Text>
+        <Text className="text-sm text-text-secondary">No discovery data available right now.</Text>
       </View>
     );
   }, [activeState.isLoading, activeState.error, showDiscoverLoading]);
@@ -816,99 +780,84 @@ export function DiscoverScreen() {
   const ListHeader = useCallback(
     () => (
       <View>
-        <PageIntro
-          title="Discover"
-          subtitle={hasActiveFilters ? "Filtered results" : "Trending across TV, anime, and movies"}
-          eyebrow={hasActiveFilters ? "Filtered" : "Fresh picks"}
-          icon="compass-outline"
-          rightLabel={
-            typeof stableDiscoverCount === "number" && stableDiscoverCount > 0
-              ? `${stableDiscoverCount} live`
-              : undefined
-          }
-          className="mb-4"
-          compact={isCompactLayout}
-        />
+        <PageHeading />
 
         {!isDesktop ? (
           <Link href={Platform.OS === "ios" ? "/find" : "/search"} asChild>
-            <Pressable className="mb-4 flex-row items-center gap-3 rounded-xl border-2 border-border-default bg-bg-surface px-3 py-2.5">
-              <View className="h-8 w-8 items-center justify-center rounded-lg bg-bg-base/70">
-                <Feather name="search" size={15} color="#ef4444" />
-              </View>
-              <View className="flex-1">
-                <Text className="text-sm font-bold text-text-primary">Search</Text>
-                <Text className="text-xs text-text-secondary">Find shows, anime, and movies</Text>
-              </View>
-              <Feather name="chevron-right" size={16} color="#71717a" />
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Search titles and people"
+              className="mb-4 min-h-[50px] flex-row items-center gap-2.5 rounded-2xl bg-bg-surface px-4 py-2 active:bg-bg-elevated"
+            >
+              <Feather name="search" size={19} color="#a1a1aa" />
+              <Text className="flex-1 text-base text-zinc-400">Search titles and people</Text>
             </Pressable>
           </Link>
         ) : null}
 
         {heroShow && !hasActiveFilters ? (
-          <View className="mb-5 overflow-hidden rounded-xl border-2 border-border-default">
-            <HeroSection
-              imageUrl={heroShow.backdropUrl ?? heroShow.posterUrl}
-              title={heroShow.title}
-              subtitle={heroShow.overview ?? undefined}
-              mobileHeight={180}
+          <Link href={{ pathname: "/show/[id]", params: { id: createShowRouteId(heroShow) } }} asChild>
+            <Pressable
+              accessibilityLabel={"View details for " + heroShow.title}
+              className="mb-4 overflow-hidden rounded-[22px] active:opacity-90"
             >
-              <Link
-                href={{
-                  pathname: "/show/[id]",
-                  params: { id: createShowRouteId(heroShow) },
-                }}
-                asChild
+              <HeroSection
+                imageUrl={heroShow.backdropUrl ?? heroShow.posterUrl}
+                title={heroShow.title}
+                subtitle={heroShow.overview ?? undefined}
+                mobileHeight={254}
               >
-                <Button label="View Details" variant="primary" className="self-start" />
-              </Link>
-            </HeroSection>
-          </View>
+                <View className="min-h-12 self-start justify-center rounded-full bg-primary px-5 py-3">
+                  <Text className="text-[15px] font-title text-white">View details</Text>
+                </View>
+              </HeroSection>
+            </Pressable>
+          </Link>
         ) : null}
 
-        <FilterBar
+        <SegmentedControl
           options={tabOptions}
           value={activeTab}
           onValueChange={(newTab) => {
             setActiveTab(newTab);
             clearFilters();
           }}
-          className="mb-3"
-          align="center"
+          className={isDesktop ? "mb-2 w-[480px]" : "mb-3"}
           compact={isCompactLayout}
         />
 
-        <FilterControls
-          className="mb-3"
-          genres={genreOptions}
-          selectedGenres={selectedGenres}
-          onToggleGenre={toggleGenre}
-          onClearGenres={() => setSelectedGenres([])}
-          years={yearOptions}
-          selectedYear={selectedYear}
-          onSelectYear={setSelectedYear}
-          ratings={ratingOptions}
-          selectedRating={selectedRating}
-          onSelectRating={setSelectedRating}
-          hasActiveFilters={hasActiveFilters}
-          onClearAll={clearFilters}
-        />
-
-        {(activeState.items.length > 0 ||
-          (typeof stableDiscoverCount === "number" && stableDiscoverCount > 0)) ? (
-          <SectionHeader
-            title={hasActiveFilters ? "Filtered Results" : `Trending ${
-              activeTab === "anime"
-                ? "Anime"
-                : activeTab === "movie"
-                  ? "Movies"
-                  : activeTab === "tv"
-                    ? "TV Shows"
-                    : "Content"
-            }`}
-            count={stableDiscoverCount ?? activeState.items.length}
+        <View className={isDesktop ? "mb-4 flex-row flex-wrap items-center justify-between gap-3" : ""}>
+          {isDesktop ? (
+            <Text accessibilityRole="header" className="text-xl font-display tracking-tight text-white">
+              {hasActiveFilters ? "Filtered results" : "Trending"}
+              <Text className="text-sm font-normal text-text-secondary">
+                {"\u2002"}
+                {stableDiscoverCount ?? activeState.items.length} titles
+              </Text>
+            </Text>
+          ) : null}
+          <FilterControls
+            className={isDesktop ? "max-w-[75%]" : "mb-3"}
+            heading={isDesktop ? undefined : hasActiveFilters ? "Filtered results" : "Trending"}
+            resultLabel={
+              !isDesktop && stableDiscoverCount != null
+                ? stableDiscoverCount + (stableDiscoverCount === 1 ? " title" : " titles")
+                : undefined
+            }
+            genres={genreOptions}
+            selectedGenres={selectedGenres}
+            onToggleGenre={toggleGenre}
+            onClearGenres={() => setSelectedGenres([])}
+            years={yearOptions}
+            selectedYear={selectedYear}
+            onSelectYear={setSelectedYear}
+            ratings={ratingOptions}
+            selectedRating={selectedRating}
+            onSelectRating={setSelectedRating}
+            hasActiveFilters={hasActiveFilters}
+            onClearAll={clearFilters}
           />
-        ) : null}
+        </View>
       </View>
     ),
     [
@@ -929,9 +878,19 @@ export function DiscoverScreen() {
   );
 
   return (
-    <ScreenWrapper>
+    <ScreenWrapper
+      header={{
+        title: "Discover",
+        subtitle: hasActiveFilters ? "Filtered results" : "Trending across TV, anime, and movies",
+        eyebrow: hasActiveFilters ? "Filtered" : "Fresh picks",
+        icon: "compass-outline",
+        rightLabel: stableDiscoverCount ? stableDiscoverCount + " live" : undefined,
+        className: "mb-4",
+      }}
+    >
       <View className="flex-1" onLayout={onGridLayout}>
         <FlashList
+          {...pageListProps}
           data={activeState.items}
           renderItem={renderItem}
           keyExtractor={getMediaItemKey}
@@ -941,7 +900,7 @@ export function DiscoverScreen() {
           ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
           onEndReached={loadMoreItems}
           onEndReachedThreshold={LOAD_MORE_THRESHOLD}
-          ListHeaderComponent={ListHeader}
+          ListHeaderComponent={ListHeader()}
           ListFooterComponent={renderFooter}
           ListEmptyComponent={renderEmpty}
           contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}

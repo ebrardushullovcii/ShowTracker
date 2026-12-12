@@ -1,6 +1,7 @@
 import { DESKTOP_SIDEBAR_BREAKPOINT, SIDEBAR_WIDTH_COLLAPSED } from "@/constants/navigation";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { Link, usePathname } from "expo-router";
+import { useTabReselect } from "@/hooks/use-tab-reselect";
 import { Image, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 
 const navItems = [
@@ -16,6 +17,7 @@ const navItems = [
 
 export function Sidebar() {
   const pathname = usePathname();
+  const reselect = useTabReselect();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
 
@@ -36,7 +38,7 @@ export function Sidebar() {
         {/* Logo */}
         <View className="mb-6 items-center justify-center">
           <Link href="/home" asChild>
-            <Pressable className="h-10 w-10 items-center justify-center overflow-hidden">
+            <Pressable onPress={pathname === "/home" ? reselect : undefined} accessibilityLabel="ShowTracker home" className="h-10 w-10 items-center justify-center overflow-hidden">
               <Image
                 source={require("../assets/showtracker-mark.png")}
                 resizeMode="contain"
@@ -51,20 +53,19 @@ export function Sidebar() {
           {navItems.map((item) => {
             const isActive = pathname === item.href || (item.href !== "/home" && pathname.startsWith(item.href));
             return (
-              <Link key={item.href} href={item.href as any} asChild>
-                <Pressable
-                  className={`relative items-center justify-center rounded-lg px-2 py-2.5 ${isActive ? "bg-bg-elevated" : ""}`}
+              <Link key={item.href} href={item.href} asChild>
+                <Pressable onPress={pathname === item.href ? reselect : undefined}
+                  className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isActive ? "bg-primary/15" : ""}`}
                 >
-                  {isActive ? <View className="absolute right-0 h-6 w-1 rounded-l-full bg-primary" /> : null}
-                  <View className={`h-8 w-8 items-center justify-center rounded-md ${isActive ? "bg-primary/15" : ""}`}>
+                  <View className="h-8 w-8 items-center justify-center">
                     <Ionicons
                       name={(isActive ? item.icon : item.iconOutline) as keyof typeof Ionicons.glyphMap}
                       size={21}
-                      color={isActive ? "#ef4444" : "#a1a1aa"}
+                      color={isActive ? "#ff5959" : "#b7b7bf"}
                     />
                   </View>
                   <Text
-                    className={`mt-1 text-[10px] font-medium tracking-tight ${isActive ? "text-text-primary" : "text-text-secondary"}`}
+                    className={`mt-1 text-[12px] font-label tracking-tight ${isActive ? "text-text-primary" : "text-text-secondary"}`}
                     numberOfLines={1}
                   >
                     {item.label}
@@ -81,12 +82,11 @@ export function Sidebar() {
         <View className="border-t border-border-default pt-3">
           {/* Search */}
           <Link href="/search" asChild>
-            <Pressable className={`relative items-center justify-center rounded-lg px-2 py-2.5 ${pathname === "/search" ? "bg-bg-elevated" : ""}`}>
-              {pathname === "/search" ? <View className="absolute right-0 h-6 w-1 rounded-l-full bg-primary" /> : null}
-              <View className={`h-8 w-8 items-center justify-center rounded-md ${pathname === "/search" ? "bg-primary/15" : ""}`}>
-                <Feather name="search" size={20} color={pathname === "/search" ? "#ef4444" : "#a1a1aa"} />
+            <Pressable onPress={pathname === "/search" ? reselect : undefined} className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-primary/15" : ""}`}>
+              <View className="h-8 w-8 items-center justify-center">
+                <Feather name="search" size={20} color={pathname === "/search" ? "#ff5959" : "#b7b7bf"} />
               </View>
-              <Text className={`mt-1 text-[10px] font-medium tracking-tight ${pathname === "/search" ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
+              <Text className={`mt-1 text-[12px] font-label tracking-tight ${pathname === "/search" ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
                 Search
               </Text>
             </Pressable>
@@ -94,19 +94,18 @@ export function Sidebar() {
 
           {/* Library */}
           <Link href="/library" asChild>
-            <Pressable
-              className={`relative items-center justify-center rounded-lg px-2 py-2.5 ${isLibraryActive ? "bg-bg-elevated" : ""}`}
+            <Pressable onPress={pathname === "/library" ? reselect : undefined}
+              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isLibraryActive ? "bg-primary/15" : ""}`}
             >
-              {isLibraryActive ? <View className="absolute right-0 h-6 w-1 rounded-l-full bg-primary" /> : null}
-              <View className={`h-8 w-8 items-center justify-center rounded-md ${isLibraryActive ? "bg-primary/15" : ""}`}>
+              <View className="h-8 w-8 items-center justify-center">
                 <Ionicons
                   name={(isLibraryActive ? "albums" : "albums-outline") as keyof typeof Ionicons.glyphMap}
                   size={21}
-                  color={isLibraryActive ? "#ef4444" : "#a1a1aa"}
+                  color={isLibraryActive ? "#ff5959" : "#b7b7bf"}
                 />
               </View>
               <Text
-                className={`mt-1 text-[10px] font-medium tracking-tight ${isLibraryActive ? "text-text-primary" : "text-text-secondary"}`}
+                className={`mt-1 text-[12px] font-label tracking-tight ${isLibraryActive ? "text-text-primary" : "text-text-secondary"}`}
                 numberOfLines={1}
               >
                 Library
@@ -116,14 +115,13 @@ export function Sidebar() {
 
           {/* Profile */}
           <Link href="/profile" asChild>
-            <Pressable
-              className={`relative items-center justify-center rounded-lg px-2 py-2.5 ${isProfileActive ? "bg-bg-elevated" : ""}`}
+            <Pressable onPress={pathname === "/profile" ? reselect : undefined}
+              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isProfileActive ? "bg-primary/15" : ""}`}
             >
-              {isProfileActive ? <View className="absolute right-0 h-6 w-1 rounded-l-full bg-primary" /> : null}
-              <View className={`h-8 w-8 items-center justify-center rounded-md ${isProfileActive ? "bg-primary/15" : ""}`}>
-                <Ionicons name={isProfileActive ? "person" : "person-outline"} size={18} color={isProfileActive ? "#ef4444" : "#a1a1aa"} />
+              <View className="h-8 w-8 items-center justify-center">
+                <Ionicons name={isProfileActive ? "person" : "person-outline"} size={18} color={isProfileActive ? "#ff5959" : "#b7b7bf"} />
               </View>
-              <Text className={`mt-1 text-[10px] font-medium tracking-tight ${isProfileActive ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
+              <Text className={`mt-1 text-[12px] font-label tracking-tight ${isProfileActive ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
                 Profile
               </Text>
             </Pressable>

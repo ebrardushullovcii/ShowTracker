@@ -52,7 +52,7 @@ export function AccountApprovalScreen({ email, unavailable = false, guest = fals
               <Text style={styles.text}>This permanently deletes your account and saved data. Removal normally completes within 24 hours. Type DELETE to confirm.</Text>
               <TextInput style={styles.input} value={confirmation} onChangeText={setConfirmation}
                 autoCapitalize="characters" autoCorrect={false} editable={!busy}
-                placeholder="DELETE" placeholderTextColor="#777" accessibilityLabel="Type DELETE to confirm account deletion" />
+                keyboardAppearance="dark" selectionColor="#f87171" placeholder="DELETE" placeholderTextColor="#aaa" accessibilityLabel="Type DELETE to confirm account deletion" />
               <Pressable style={[styles.button, { opacity: confirmation === "DELETE" && !busy ? 1 : 0.5 }]}
                 disabled={confirmation !== "DELETE" || busy} onPress={() => void leave(true)} accessibilityRole="button">
                 <Text style={styles.buttonText}>Delete account permanently</Text>
@@ -76,7 +76,7 @@ const styles = StyleSheet.create({
   title: { color: "#fafafa", fontSize: 30, fontWeight: "700" },
   text: { color: "#b7b7c0", fontSize: 16, lineHeight: 24 },
   error: { color: "#fca5a5", fontSize: 16 },
-  button: { minHeight: 48, padding: 12, backgroundColor: "#b91c1c", borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 48, padding: 12, backgroundColor: "#b91c1c", borderRadius: 14, alignItems: "center", justifyContent: "center" },
   buttonText: { color: "white", fontSize: 16, fontWeight: "600" },
   secondary: { minHeight: 48, alignItems: "center", justifyContent: "center" },
   deleteBox: { gap: 16, borderTopWidth: 1, borderColor: "#333", paddingTop: 18 },

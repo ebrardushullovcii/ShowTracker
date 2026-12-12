@@ -1,8 +1,16 @@
-import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
+import { CountBadge } from "@/components/CountBadge";
+import { SelectionFill } from "@/components/SelectionFill";
+import { selectionFeedback } from "@/lib/feedback";
+import { selectionKeys } from "@/lib/selection-keys";
 
 export interface SegmentOption<T extends string = string> {
   value: T;
   label: string;
+  count?: number;
+  accessibilityLabel?: string;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -11,6 +19,8 @@ interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   className?: string;
   compact?: boolean;
+  tabs?: boolean;
+  disabled?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -18,59 +28,117 @@ export function SegmentedControl<T extends string>({
   value,
   onValueChange,
   className,
-  compact = false,
+  compact,
+  tabs,
+  disabled,
 }: SegmentedControlProps<T>) {
-  const { width } = useWindowDimensions();
-  const isSmallPhone = width < 390;
-  const isFabricEnabled =
-    "NativeFabricUIManager" in globalThis || "__turboModuleProxy" in globalThis;
-  const labelFitProps = isFabricEnabled
-    ? {}
-    : {
-        adjustsFontSizeToFit: true,
-        minimumFontScale: 0.8,
-      };
+  const [width, setWidth] = useState(0);
+  const { fontScale } = useWindowDimensions();
+  const reduce = useReducedMotion();
+  const index = options.findIndex((o) => o.value === value);
+  const slot = width / Math.max(options.length, 1);
+  const stack = width > 0 && (fontScale > 1.5 || slot / fontScale < 51);
+  // Keep all counts on the same baseline when a longer label needs a second row.
+  const longLabel = options.some((option) => option.count != null && option.label.length > 7);
+  const countsBelow = !stack && slot / fontScale < (longLabel ? 128 : 90);
+  const startIndex = useRef(0);
+  const startX = useRef(0);
+  const drag = useSharedValue<number | null>(null);
+  const select = useCallback((i: number) => {
+    if (disabled || i === index || !options[i]) return;
+    selectionFeedback();
+    onValueChange(options[i].value);
+  }, [disabled, index, onValueChange, options]);
 
+  // Claim deliberate horizontal drags before Home's page swipe. Vertical
+  // motion stays with the list, and browsing through choices fires no queries.
+  const responder = useMemo(() => {
+    if (stack || disabled || !slot || options.length < 2) return;
+    const position = (x: number) =>
+      Math.max(0, Math.min(options.length - 1, startIndex.current + (x - startX.current) / slot));
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: (event) => {
+        startX.current = event.nativeEvent.pageX;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: (_, { dx, dy }) =>
+        Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.5,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (event) => {
+        drag.value = position(event.nativeEvent.pageX);
+      },
+      onPanResponderRelease: (event) => {
+        drag.value = null;
+        select(Math.round(position(event.nativeEvent.pageX)));
+      },
+      onPanResponderTerminate: () => {
+        drag.value = null;
+      },
+    });
+  }, [disabled, drag, options.length, select, slot, stack]);
+  const motion = useAnimatedStyle(() => {
+    const target = (drag.value ?? Math.max(0, index)) * slot;
+    const translateX = reduce || drag.value !== null
+      ? target
+      : withSpring(target, { mass: 0.7, stiffness: 390, damping: 24 });
+    return { transform: [{ translateX }] };
+  });
   return (
     <View
-      className={`flex-row rounded-lg border border-border-default bg-bg-surface/85 ${compact ? "p-1" : "p-1.5"} ${className ?? ""}`.trim()}
+      className={`rounded-[20px] bg-bg-surface p-1 ${className ?? ""}`}
+      style={{ opacity: disabled ? 0.5 : 1 }}
     >
-      {options.map((opt) => {
-        const isActive = opt.value === value;
-        return (
-          <Pressable
-            key={opt.value}
-            onPress={() => onValueChange(opt.value)}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isActive }}
-            aria-pressed={isActive}
-            className={`flex-1 items-center justify-center rounded-md ${compact ? "py-2" : "py-2.5"} ${
-              isActive ? "border border-primary/40 bg-primary/15" : ""
-            }`}
-            style={({ pressed }) =>
-              pressed && !isActive ? { opacity: 0.8 } : undefined
-            }
+      <View
+        {...responder?.panHandlers}
+        onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+        accessibilityRole={tabs ? "tablist" : undefined}
+        style={{
+          flexDirection: stack ? "column" : "row",
+          // Let the browser scroll vertically and zoom, but keep a horizontal
+          // drag on the control from navigating back through page history.
+          ...(responder && Platform.OS === "web" ? { touchAction: "pan-y pinch-zoom" } : {}),
+        }}
+      >
+        {!stack && slot > 0 && index >= 0 ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              { position: "absolute", top: 0, left: 0, bottom: 0, width: slot },
+              motion,
+            ]}
           >
+            <SelectionFill />
+          </Animated.View>
+        ) : null}
+        {options.map((option, i) => (
+          <Pressable
+            key={option.value}
+            disabled={disabled}
+            accessibilityRole={tabs ? "tab" : "button"}
+            {...(tabs ? selectionKeys : undefined)}
+            accessibilityLabel={option.accessibilityLabel}
+            accessibilityState={{ selected: i === index, disabled }}
+            aria-selected={tabs ? i === index : undefined}
+            aria-pressed={tabs ? undefined : i === index}
+            onStartShouldSetResponderCapture={() => {
+              startIndex.current = i;
+              return false;
+            }}
+            onPress={() => select(i)}
+            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"}`}
+            style={{ minHeight: Platform.OS === "android" ? 48 : 44, borderCurve: "continuous" }}
+          >
+            {stack && i === index ? <SelectionFill /> : null}
             <Text
-              className={`${compact && isSmallPhone ? "text-[10px]" : "text-xs"} uppercase tracking-wide ${
-                isActive
-                  ? "font-black text-text-primary"
-                  : "font-bold text-text-secondary"
-              }`}
-              numberOfLines={1}
-              ellipsizeMode="tail"
-              style={
-                isFabricEnabled
-                  ? { fontSize: compact && isSmallPhone ? 10 : 12, lineHeight: 16 }
-                  : undefined
-              }
-              {...labelFitProps}
+              className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
+              style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}
             >
-              {opt.label}
+              {option.label}
             </Text>
+            {option.count != null ? <CountBadge count={option.count} selected={i === index} compact /> : null}
           </Pressable>
-        );
-      })}
+        ))}
+      </View>
     </View>
   );
 }

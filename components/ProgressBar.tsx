@@ -26,7 +26,7 @@ export function ProgressBar({
   return (
     <View
       className={`overflow-hidden bg-bg-hover/50 ${className ?? ""}`.trim()}
-      style={{ height }}
+      style={{ height, borderRadius: height / 2 }}
     >
       <View
         className="h-full"

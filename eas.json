@@ -7,6 +7,7 @@
     "production": {
       "distribution": "store",
       "environment": "production",
+      "channel": "production",
       "ios": {
         "autoIncrement": true,
         "credentialsSource": "local",
@@ -15,12 +16,14 @@
     },
     "testflight": {
       "extends": "production",
+      "channel": "testflight",
       "ios": {
         "credentialsSource": "remote"
       }
     },
     "simulator": {
       "extends": "production",
+      "channel": "simulator",
       "ios": {
         "autoIncrement": false,
         "simulator": true

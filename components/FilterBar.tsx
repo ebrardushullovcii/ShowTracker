@@ -1,3 +1,4 @@
+import { selectionFeedback } from "@/lib/feedback";
 import { useState } from "react";
 import {
   Pressable,
@@ -87,7 +88,7 @@ export function FilterBar<T extends string>({
         scrollEventThrottle={32}
         contentContainerStyle={{
           flexGrow: 1,
-          paddingRight: align === "center" ? 0 : 6,
+          paddingRight: showScrollAffordance ? 12 : align === "center" ? 0 : 6,
         }}
       >
         <View
@@ -110,21 +111,21 @@ export function FilterBar<T extends string>({
             return (
               <Pressable
                 key={option.value}
-                onPress={() => onValueChange?.(option.value)}
+                onPress={() => { if (!isActive) selectionFeedback(); onValueChange?.(option.value); }}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isActive }}
                 aria-pressed={isActive}
-                className={`${compact ? "min-h-10 px-3.5 py-2" : "min-h-11 px-4 py-2"} flex-row items-center gap-2 rounded-full border ${
+                className={`${compact ? "min-h-11 min-w-16 px-3 py-2" : "min-h-11 px-3.5 py-2"} flex-row items-center gap-2 rounded-full border ${
                   isActive
-                    ? "border-primary/70 bg-primary/15"
-                    : "border-border-default bg-bg-surface"
+                    ? "border-primary/50 bg-primary/15"
+                    : "border-transparent bg-bg-surface"
                 }`}
                 style={({ pressed }) =>
                   pressed && !isActive ? { opacity: 0.82 } : undefined
                 }
               >
                 <Text
-                  className={`${compact ? "text-[11px]" : "text-xs"} font-black uppercase tracking-wide ${
+                  className={`${compact ? "text-[13px]" : "text-sm"} font-semibold ${
                     isActive ? "text-text-primary" : "text-text-secondary"
                   }`}
                 >
@@ -139,8 +140,8 @@ export function FilterBar<T extends string>({
                     }`}
                   >
                     <Text
-                      className={`text-[11px] font-black ${
-                        isActive ? "text-primary" : "text-text-secondary"
+                      className={`text-xs font-semibold ${
+                        isActive ? "text-red-300" : "text-text-secondary"
                       }`}
                     >
                       {option.count}
@@ -159,11 +160,10 @@ export function FilterBar<T extends string>({
           start={{ x: 0, y: 0.5 }}
           end={{ x: 1, y: 0.5 }}
           style={{
-            position: "absolute", top: 0, bottom: 0, left: 0, width: 28,
+            position: "absolute", top: 0, bottom: 0, left: 0, width: 24,
             justifyContent: "center", paddingLeft: 2,
           }}
         >
-          <Ionicons name="chevron-back" size={16} color="#d4d4d8" />
         </LinearGradient>
       ) : null}
       {showRightCue ? (
@@ -173,11 +173,10 @@ export function FilterBar<T extends string>({
           start={{ x: 0, y: 0.5 }}
           end={{ x: 1, y: 0.5 }}
           style={{
-            position: "absolute", top: 0, bottom: 0, right: 0, width: 28,
+            position: "absolute", top: 0, bottom: 0, right: 0, width: 24,
             justifyContent: "center", alignItems: "flex-end", paddingRight: 2,
           }}
         >
-          <Ionicons name="chevron-forward" size={16} color="#d4d4d8" />
         </LinearGradient>
       ) : null}
     </View>
@@ -198,7 +197,7 @@ export function DropdownFilterChip({
   return (
     <View
       className={`min-h-11 flex-row items-center rounded-full border ${
-        active ? "border-primary/70 bg-primary/15" : "border-border-default bg-bg-surface"
+        active ? "border-primary/50 bg-primary/15" : "border-transparent bg-bg-surface"
       } ${className ?? ""}`.trim()}
     >
       <Pressable
@@ -211,7 +210,7 @@ export function DropdownFilterChip({
       >
         <Text
           numberOfLines={1}
-          className={`max-w-[140px] shrink text-xs font-black uppercase tracking-wide ${
+          className={`max-w-[140px] shrink text-[13px] font-semibold ${
             active ? "text-text-primary" : "text-text-secondary"
           }`}
         >
@@ -245,11 +244,11 @@ export function ClearFilterChip({ label = "Clear", onPress }: ClearFilterChipPro
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      className="min-h-11 flex-row items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-4 py-2"
+      className="min-h-11 flex-row items-center gap-1.5 rounded-full border border-transparent bg-bg-surface px-4 py-2"
       style={({ pressed }) => (pressed ? { opacity: 0.84 } : undefined)}
     >
       <Ionicons name="close" size={16} color="#a1a1aa" />
-      <Text className="text-xs font-black uppercase tracking-wide text-text-secondary">
+      <Text className="text-[13px] font-semibold text-text-secondary">
         {label}
       </Text>
     </Pressable>

@@ -13,7 +13,7 @@ export function getSectionQueryLimit(visibleCount: number, pageSize: number) {
   return Math.max(visibleCount + pageSize * 2, pageSize * 4);
 }
 
-export function hasMoreSectionRows({
+export function getSectionPagination({
   visibleCount,
   sectionLength,
   loadedFeedLength,
@@ -24,7 +24,13 @@ export function hasMoreSectionRows({
   loadedFeedLength: number;
   queryLimit: number;
 }) {
-  return visibleCount < sectionLength || loadedFeedLength >= queryLimit;
+  // A collapsed group can already have an exact total. Only a full query
+  // leaves open the possibility that more titles exist beyond that total.
+  const limited = loadedFeedLength >= queryLimit;
+  return {
+    hasMore: visibleCount < sectionLength || limited,
+    count: `${sectionLength}${limited ? "+" : ""}`,
+  };
 }
 
 export function getScrollAutoLoadDistance(viewportLength: number) {

@@ -5,6 +5,11 @@ function metadata(s,o=state) { return [o.years?s.year:null,s.kind,o.genres?s.gen
 function fullText(c,list,o=state) {
  const heading=o.title.trim()||'Shared shows';const opener=o.note.trim();const prefix=[heading,opener,\`\${list.length} \${list.length===1?'show':'shows'} · \${o.context??'Not started'}\${o.name.trim()?\` · From \${o.name.trim()}\`:''}\`].filter(Boolean).join('\\n');
  const label=s=>\`\${s.title}\${o.years&&s.year?\` (\${s.year})\`:''}\${o.genres&&s.genres.length?\` — \${s.genres.slice(0,2).join(', ')}\`:''}\`;
+ if(o.single && list.length===1 && c.layout==='plain'){
+   const show=list[0];
+   const customTitle=o.title.trim()!==show.title?o.title.trim():'';
+   return [customTitle,label(show),opener,o.name.trim()?'From '+o.name.trim():''].filter(Boolean).join('\\n');
+ }
  let body;
  if(c.layout==='grouped'){const groups=new Map();list.forEach(s=>{const g=s.genres[0]||'Other';if(!groups.has(g))groups.set(g,[]);groups.get(g).push(s);});body=[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([g,items])=>\`\${g.toUpperCase()}\\n\${items.map(s=>'• '+label(s)).join('\\n')}\`).join('\\n\\n');}
  else if(c.layout==='links')body=list.map(s=>[label(s),s.url].filter(Boolean).join('\\n')).join('\\n\\n');

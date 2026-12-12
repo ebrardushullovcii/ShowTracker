@@ -4,6 +4,7 @@ import { Drawer } from "vaul";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { DialogBackdrop, TallDialog } from "@/components/DialogBackdrop";
+import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
 import {
   SHEET_CORNER_RADIUS,
   SheetDepthContext,
@@ -19,7 +20,7 @@ export type { SheetProps, SheetRouteFrameProps, SheetSize } from "@/components/s
 // vaul already lets a scrolled element keep the drag until it reaches its top edge, and content in an
 // iframe (the share composer) never reaches vaul, so `contentDraggable` needs no web handling.
 export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function SheetScrollView(props, ref) {
-  return <ScrollView ref={ref} {...props} />;
+  return <ScrollView ref={ref} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" {...props} />;
 });
 
 const SheetDismissContext = createContext<(() => void) | null>(null);
@@ -54,14 +55,15 @@ const srOnly: CSSProperties = {
   border: 0,
 };
 
-function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => void }) {
-  const bar = <div aria-hidden style={{ width: 40, height: 5, borderRadius: 999, background: "rgba(255,255,255,0.25)" }} />;
+function Grabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; compactTitle?: ReactNode; onClose: () => void }) {
+  const bar = <div aria-hidden style={{ zIndex: 1, width: 40, height: 5, borderRadius: 999, background: "rgba(255,255,255,0.25)" }} />;
   if (!closeLabel) {
-    return <div style={{ display: "flex", justifyContent: "center", padding: "8px 0 6px", flexShrink: 0 }}>{bar}</div>;
+    return <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 4px", flexShrink: 0 }}>{bar}</div>;
   }
   // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <div style={{ position: "relative", height: 44, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+    <div style={{ position: "relative", zIndex: 1, height: 56, paddingTop: 10, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
+      {compactTitle}
       {bar}
       <button
         type="button"
@@ -69,9 +71,9 @@ function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => 
         onClick={onClose}
         style={{
           position: "absolute",
-          right: 12,
-          width: 32,
-          height: 32,
+          right: 12, top: 8,
+          width: 44,
+          height: 44,
           borderRadius: 999,
           border: "none",
           background: "rgba(255,255,255,0.1)",
@@ -82,7 +84,7 @@ function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => 
           justifyContent: "center",
         }}
       >
-        <Ionicons name="close" size={18} color="#e4e4e7" />
+        <Ionicons name="close" size={22} color="#e4e4e7" />
       </button>
     </div>
   );
@@ -96,6 +98,7 @@ type MobileDrawerProps = {
   size: SheetSize;
   dismissible: boolean;
   background: string;
+  compactTitle?: ReactNode;
   closeLabel?: string;
   /** Route content already pads its own bottom safe area. */
   padBottom?: boolean;
@@ -112,6 +115,7 @@ function MobileDrawer({
   dismissible,
   background,
   closeLabel,
+  compactTitle,
   padBottom = true,
   hidden = false,
   children,
@@ -201,14 +205,13 @@ function MobileDrawer({
             background,
             borderTopLeftRadius: SHEET_CORNER_RADIUS,
             borderTopRightRadius: SHEET_CORNER_RADIUS,
-            border: "1px solid rgba(255,255,255,0.12)",
-            borderBottom: "none",
+            borderTop: "1px solid rgba(255,255,255,0.12)",
             overflow: "hidden",
             outline: "none",
           }}
         >
           <Drawer.Title style={srOnly}>{label}</Drawer.Title>
-          <Grabber closeLabel={closeLabel} onClose={requestClose} />
+          <Grabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
           <div style={{ display: "flex", flexDirection: "column", flexGrow: size === "tall" ? 1 : 0, flexShrink: 1, minHeight: 0 }}>
             <SheetDepthContext.Provider value={depth + 1}>
               <SheetDismissContext.Provider value={requestClose}>{children}</SheetDismissContext.Provider>
@@ -221,15 +224,15 @@ function MobileDrawer({
 }
 
 /** Corner close button for the centered desktop dialog, which has no grabber row. */
-function DesktopCloseButton({ label, onPress }: { label: string; onPress: () => void }) {
+function DesktopCloseButton({ label, onPress, side = "right" }: { label: string; onPress: () => void; side?: "left" | "right" }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      className="absolute right-3 top-3 h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+      className={`absolute ${side === "left" ? "left-4" : "right-3"} top-3 z-10 h-11 w-11 items-center justify-center rounded-full bg-zinc-800/90 hover:bg-zinc-700 active:opacity-80`}
     >
-      <Ionicons name="close" size={18} color="#e4e4e7" />
+      <Ionicons name="close" size={21} color="#fafafa" />
     </Pressable>
   );
 }
@@ -277,7 +280,7 @@ export function Sheet({
             accessibilityViewIsModal
             accessibilityLabel={label}
             className="dialog-panel"
-            style={{ maxWidth, height: size === "tall" ? "85%" : undefined }}
+            style={{ maxWidth, height: size === "tall" ? "85%" : undefined, ...(surface === "base" ? { backgroundColor: "#09090b" } : {}) }}
           >
             {/* Stands in for the phone grabber row above the drawer header. */}
             <View className="h-3" />
@@ -318,7 +321,7 @@ function useRouteFocused() {
   return focused;
 }
 
-export function SheetRouteFrame({ children, onClose, label, maxWidth = 1024, alignEnd, closeLabel }: SheetRouteFrameProps) {
+export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWidth = 1024, alignEnd, closeLabel, desktopCloseSide }: SheetRouteFrameProps) {
   const { isDesktop } = useSheetMetrics();
   const [open, setOpen] = useState(true);
   const focused = useRouteFocused();
@@ -326,9 +329,14 @@ export function SheetRouteFrame({ children, onClose, label, maxWidth = 1024, ali
   if (isDesktop) {
     return (
       <TallDialog onClose={onClose} alignEnd={alignEnd} maxWidth={maxWidth}>
-        {closeLabel ? <View className="h-3" /> : null}
+        {closeLabel && desktopCloseSide !== "left" ? <View className="h-3" /> : null}
         {children}
-        {closeLabel ? <DesktopCloseButton label={closeLabel} onPress={onClose} /> : null}
+        {compactTitle ? (
+          <View pointerEvents="none" className="absolute inset-x-0 top-0" style={{ height: TITLE_BAR_HEIGHT }}>
+            {compactTitle}
+          </View>
+        ) : null}
+        {closeLabel ? <DesktopCloseButton label={closeLabel} side={desktopCloseSide} onPress={onClose} /> : null}
       </TallDialog>
     );
   }
@@ -346,6 +354,7 @@ export function SheetRouteFrame({ children, onClose, label, maxWidth = 1024, ali
       dismissible
       background="#09090b"
       closeLabel={closeLabel}
+      compactTitle={compactTitle}
       padBottom={false}
     >
       {children}

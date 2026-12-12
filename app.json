@@ -4,7 +4,13 @@
     "description": "Track shows, anime, and movies across web and mobile.",
     "slug": "showtracker",
     "scheme": "showtracker",
-    "version": "0.1.4",
+    "version": "0.1.5",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/8d74bf40-0314-4de1-96b3-4f45054eaf1a"
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "backgroundColor": "#0b0f1a",

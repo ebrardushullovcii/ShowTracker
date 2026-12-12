@@ -138,6 +138,8 @@ export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
   const scrollView = (
     <ScrollView
       ref={scrollRef}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
       {...props}
       onLayout={handleLayout}
       bounces={sheet ? false : props.bounces}
@@ -177,26 +179,27 @@ export function SheetDragHandle({ children }: { children: ReactNode }) {
   );
 }
 
-function SheetGrabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => void }) {
+function SheetGrabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; compactTitle?: ReactNode; onClose: () => void }) {
   if (!closeLabel) {
     return (
-      <View className="items-center pb-1.5 pt-2" accessible={false} importantForAccessibility="no-hide-descendants">
+      <View className="items-center pb-1 pt-2.5" accessible={false} importantForAccessibility="no-hide-descendants">
         <View className="h-[5px] w-10 rounded-full bg-white/25" />
       </View>
     );
   }
   // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <View className="h-11 flex-row items-center justify-center">
+    <View className="z-10 h-14 flex-row items-start justify-center pt-2.5">
+      {compactTitle}
       <View className="h-[5px] w-10 rounded-full bg-white/25" accessible={false} />
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={closeLabel}
         onPress={onClose}
         hitSlop={8}
-        className="absolute right-3 h-8 w-8 items-center justify-center rounded-full bg-white/10 active:bg-white/20"
+        className="absolute right-3 top-2 h-11 w-11 items-center justify-center rounded-full bg-white/10 active:bg-white/20"
       >
-        <Ionicons name="close" size={18} color="#e4e4e7" />
+        <Ionicons name="close" size={22} color="#e4e4e7" />
       </Pressable>
     </View>
   );
@@ -216,6 +219,7 @@ type SheetBodyProps = {
   padBottom: boolean;
   surfaceColor: string;
   contentDraggable: boolean;
+  compactTitle?: ReactNode;
   closeLabel?: string;
   handlesBack?: boolean;
 };
@@ -234,6 +238,7 @@ function SheetBody({
   surfaceColor,
   contentDraggable,
   closeLabel,
+  compactTitle,
   handlesBack = false,
 }: SheetBodyProps) {
   const { height, insets, topGap, depth } = useSheetMetrics();
@@ -427,11 +432,11 @@ function SheetBody({
       {/* Starts at the surface's top edge, so pan coordinates and measured scroll frames agree. */}
       <View ref={frameRef} collapsable={false} style={[styles.content, { flexGrow: size === "tall" ? 1 : 0 }]}>
         {contentDraggable ? (
-          <SheetGrabber closeLabel={closeLabel} onClose={requestClose} />
+          <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
         ) : (
           <GestureDetector gesture={pan}>
-            <View>
-              <SheetGrabber closeLabel={closeLabel} onClose={requestClose} />
+            <View className="z-10">
+              <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
             </View>
           </GestureDetector>
         )}
@@ -551,7 +556,7 @@ export function useRouteFocused() {
 }
 
 /** Frame for a route presented as a drawer over the page that opened it. */
-export function SheetRouteFrame({ children, onClose, label, closeLabel }: SheetRouteFrameProps) {
+export function SheetRouteFrame({ children, compactTitle, onClose, label, closeLabel }: SheetRouteFrameProps) {
   const focused = useRouteFocused();
   return (
     <SheetBody
@@ -566,6 +571,7 @@ export function SheetRouteFrame({ children, onClose, label, closeLabel }: SheetR
       surfaceColor="#09090b"
       contentDraggable
       closeLabel={closeLabel}
+      compactTitle={compactTitle}
       handlesBack={focused}
     >
       {children}
@@ -584,8 +590,8 @@ const styles = StyleSheet.create({
     minHeight: 0,
     borderTopLeftRadius: SHEET_CORNER_RADIUS,
     borderTopRightRadius: SHEET_CORNER_RADIUS,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderCurve: "continuous",
     borderColor: "rgba(255,255,255,0.12)",
   },
   content: { flexShrink: 1, minHeight: 0 },

@@ -1,3 +1,8 @@
+import { TrackedPosterCard, TrackedPosterSkeleton } from "@/components/TrackedPosterCard";
+import { CountBadge } from "@/components/CountBadge";
+import { SelectionFill } from "@/components/SelectionFill";
+import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
+import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
@@ -20,13 +25,9 @@ import { Link } from "expo-router";
 import { useAction, useQuery } from "convex/react";
 import { FlashList, type ListRenderItem } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
-import { FilterBar } from "@/components/FilterBar";
-import { HomeModeSwitch } from "@/components/HomeModeSwitch";
-import { PageIntro } from "@/components/PageIntro";
-import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
-import { PosterCardTitle } from "@/components/PosterCardTitle";
-import { PosterQuickActions } from "@/components/PosterQuickActions";
+import { SegmentedControl } from "@/components/SegmentedControl";
+import { getPosterGridCellStyle, getPosterGridColumnCount, getTrackedCardHeight, PAGE_SCROLL_CONTENT_STYLE, POSTER_GRID_GAP } from "@/constants/layout";
+import { ScreenWrapper, PageHeading, PageScrollView, pageListProps } from "@/components/ScreenWrapper";
 import { WatchlistWidgetSnapshot } from "@/components/WatchlistWidgetSnapshot";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useHorizontalSectionSwipe } from "@/hooks/use-horizontal-section-swipe";
@@ -48,7 +49,7 @@ import {
 } from "@/lib/tracking/home-watchlist-visibility";
 import {
   getSectionQueryLimit,
-  hasMoreSectionRows,
+  getSectionPagination,
   isNearScrollEnd,
 } from "@/lib/tracking/home-section-pagination";
 import { getScheduleDayDistance } from "@/lib/tracking/schedule-day-distance";
@@ -105,7 +106,6 @@ type UpcomingGroup = {
 };
 
 const DAY_IN_MS = 1000 * 60 * 60 * 24;
-const GRID_GAP = 12;
 const WATCHLIST_FUTURE_LOOKAHEAD_DAYS = 90;
 const WATCHLIST_SCHEDULE_SIGNAL_LOOKBACK_DAYS = 7;
 const HOME_SCHEDULE_SIGNAL_SYNC_INTERVAL_MS = 1000 * 60 * 30;
@@ -199,16 +199,6 @@ function formatPausedSinceLabel(timestamp?: number | null) {
   return `Paused ${Math.floor(diffDays / 30)}mo ago`;
 }
 
-function getColumnCount(width: number, isWeb: boolean) {
-  if (isWeb) {
-    if (width >= 1600) return 6;
-    if (width >= 1300) return 5;
-    if (width >= 1050) return 4;
-    if (width >= 800) return 3;
-    return 2;
-  }
-  return width >= 500 ? 3 : 2;
-}
 
 function chunkItems<T>(items: T[], chunkSize: number) {
   if (chunkSize <= 0) {
@@ -341,15 +331,14 @@ function getWatchlistWidgetShow(item: WatchlistItem) {
 
 function WatchlistCard({
   item,
-  isCompact,
+  minHeight,
   scheduleAttentionCount = 0,
 }: {
   item: WatchlistItem;
-  isCompact: boolean;
+  minHeight: number;
   scheduleAttentionCount?: number;
 }) {
   const routeId = getWatchlistRouteId(item);
-  const posterHeight = isCompact ? 206 : 268;
   const safeWatchedEpisodes =
     item.totalEpisodes !== null
       ? Math.min(item.watchedEpisodes, item.totalEpisodes)
@@ -360,7 +349,7 @@ function WatchlistCard({
     0,
     Math.floor(scheduleAttentionCount)
   );
-  const cornerLabel = hasRemainingEpisodes
+  const remainingLabel = hasRemainingEpisodes
     ? `${item.remainingEpisodes} left`
     : scheduledAttentionEpisodes > 0
       ? `${scheduledAttentionEpisodes} left`
@@ -393,116 +382,118 @@ function WatchlistCard({
       ? "Watching with others"
       : statusLabel;
 
-  const card = (
-    <View className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
-      <View className="relative overflow-hidden" style={{ height: posterHeight }}>
-        {item.posterUrl ? (
-          <Image
-            source={{ uri: toHttpsImageUrl(item.posterUrl) }}
-            className="absolute inset-0"
-            resizeMode="cover"
-          />
-        ) : (
-          <View className="flex-1 items-center justify-center bg-zinc-800 px-3">
-            <PosterCardTitle title={item.title} className="text-center font-semibold text-zinc-400" />
-          </View>
-        )}
-        <LinearGradient
-          pointerEvents="none"
-          colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.5)", "rgba(0,0,0,0.9)"]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: isCompact ? 88 : 112 }}
-        />
-        <View className="absolute right-2 top-2 rounded-md border border-white/20 bg-black/80 px-2 py-1">
-          <Text className="text-[10px] font-black uppercase tracking-wide text-white">
-            {cornerLabel}
+  const progress = item.totalEpisodes ? safeWatchedEpisodes / item.totalEpisodes : 0;
+  const companions = item.watchingWithOthers ? item.watchingWithNames?.join(", ") : undefined;
+  const detail = [
+    (isAutoPaused || item.status === "dropped" || item.status === "completed") && metadataLabel,
+    companions,
+    item.isAutoTracked && "Auto",
+  ].filter(Boolean).join(" · ");
+  return (
+    <TrackedPosterCard
+      minHeight={minHeight}
+      title={item.title}
+      routeId={routeId}
+      posterUrl={item.posterUrl}
+      caption={item.totalEpisodes === null ? progressLabel : `${safeWatchedEpisodes} / ${item.totalEpisodes}`}
+      progress={progress}
+      remainingLabel={remainingLabel}
+      accessibilityLabel={[item.title, remainingLabel, progressLabel, metadataLabel, companions].filter(Boolean).join(", ")}
+    >
+      {detail ? (
+        <View className="mt-1.5 flex-row items-center gap-1">
+          {companions ? <Ionicons name="people" size={14} color="#a1a1aa" /> : null}
+          <Text className="flex-1 text-[13px] text-zinc-400" numberOfLines={2}>
+            {detail}
           </Text>
         </View>
-        <View
-          className="absolute inset-x-0 bottom-0 justify-end border-t border-white/10 bg-black/45 px-2.5 pb-2 pt-1.5"
-          style={{ minHeight: isCompact ? 62 : 78 }}
-        >
-          <PosterCardTitle title={item.title} className="mb-0.5 font-bold text-white" />
-          <Text className="text-[11px] text-zinc-300" numberOfLines={1}>
-            {progressLabel}
-          </Text>
-          <View className="mt-1 flex-row items-center gap-1.5">
-            <Text className="text-[9px] uppercase tracking-wide text-zinc-300" numberOfLines={1}>
-              {metadataLabel}
-            </Text>
-            {item.isAutoTracked ? (
-              <Text className="rounded-sm border border-red-400/40 bg-red-500/20 px-1 py-0.5 text-[8px] font-black uppercase tracking-wide text-red-100">
-                Auto
-              </Text>
-            ) : null}
-            {isAutoPaused ? (
-              <Text className="rounded-sm border border-amber-300/30 bg-amber-400/15 px-1 py-0.5 text-[8px] font-black uppercase tracking-wide text-amber-100">
-                Snoozed
-              </Text>
-            ) : null}
-          </View>
-          {item.watchingWithOthers && item.watchingWithNames?.length ? (
-            <View className="mt-1 flex-row flex-wrap gap-1">
-              {item.watchingWithNames.map((name) => (
-                <Text
-                  key={`${item.id}-with-${name}`}
-                  className="rounded-sm border border-violet-300/35 bg-violet-400/20 px-1.5 py-0.5 text-[8px] font-black text-violet-100"
-                  accessibilityLabel={`Watching with ${name}`}
-                >
-                  {name}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-        </View>
-      </View>
-    </View>
+      ) : null}
+    </TrackedPosterCard>
   );
-
-  if (!routeId) {
-    return card;
-  }
-
-  const link = (
-    <Link href={{ pathname: "/show/[id]", params: { id: routeId } }} asChild>
-      <Pressable
-        accessibilityRole="link"
-        style={({ pressed }) =>
-          pressed ? { opacity: 0.95, transform: [{ scale: 0.98 }] } : undefined
-        }
-      >
-        {card}
-      </Pressable>
-    </Link>
-  );
-  return <PosterQuickActions routeId={routeId} tracked>{link}</PosterQuickActions>;
 }
 
-function WatchlistCardSkeleton({ isCompact }: { isCompact: boolean }) {
-  const posterHeight = isCompact ? 206 : 268;
+const groupStyles = {
+  shared: { icon: "people", accent: "#cfbaff", top: "#34284c", surface: "#1d182a" },
+  paused: { icon: "pause-circle", accent: "#ffd293", top: "#3c2b1d", surface: "#251d18" },
+  queued: { icon: "bookmark", accent: "#9edaff", top: "#183649", surface: "#111e29" },
+} as const;
 
+function WatchlistGroup({
+  kind,
+  title,
+  count,
+  hasMore,
+  loading,
+  rows,
+  width,
+  columns,
+  onShowMore,
+}: {
+  kind: keyof typeof groupStyles;
+  title: string;
+  count: string;
+  hasMore: boolean;
+  loading?: boolean;
+  rows: WatchlistItem[][];
+  width: number;
+  columns: number;
+  onShowMore?: () => void;
+}) {
+  const { icon, accent, top, surface } = groupStyles[kind];
+  const inset = width < 340 ? 9 : width < 640 ? 12 : 16;
+  const minHeight = getTrackedCardHeight(width - inset * 2, columns);
   return (
-    <View className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
-      <View className="relative overflow-hidden" style={{ height: posterHeight }}>
-        <LinearGradient
-          colors={["#18181b", "#111113"]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ position: "absolute", inset: 0 }}
-        />
-        <View className="absolute right-2 top-2 rounded-md border border-white/10 bg-white/5 px-2 py-1">
-          <View className="h-2.5 w-12 rounded-full bg-white/10" />
-        </View>
-        <View className="absolute bottom-0 left-0 right-0 px-2.5 pb-2">
-          <View className="h-3.5 w-3/4 rounded-full bg-white/15" />
-          <View className="mt-1.5 h-2.5 w-1/2 rounded-full bg-white/10" />
-          <View className="mt-1.5 flex-row items-center gap-2">
-            <View className="h-2 w-14 rounded-full bg-white/10" />
-            <View className="h-4 w-8 rounded-full bg-red-500/20" />
-          </View>
-        </View>
+    <View
+      className="mt-6 overflow-hidden"
+      style={{ backgroundColor: surface, padding: inset, borderRadius: 20 + inset, borderCurve: "continuous" }}
+    >
+      {/* Keep the tint concentrated at the heading even when the backlog grows. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={[top, surface]}
+        style={{ position: "absolute", left: 0, right: 0, top: 0, height: 200 }}
+      />
+      <View className="mb-3 mt-1 flex-row items-center gap-2 px-1">
+        <Ionicons name={icon} size={20} color={accent} />
+        <Text
+          accessibilityRole="header"
+          className="shrink font-display tracking-tight text-white"
+          style={{ fontSize: width < 340 ? 18 : 20 }}
+        >
+          {title}
+        </Text>
+        <CountBadge count={count} accent={accent} />
       </View>
+      <View className="gap-3">
+        {rows.map((row, rowIndex) => (
+          <View key={rowIndex} className="flex-row gap-3">
+            {row.map((item) => (
+              <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 }}>
+                <WatchlistCard item={item} minHeight={minHeight} />
+              </View>
+            ))}
+            {Array.from({ length: columns - row.length }, (_, index) => (
+              <View key={index} style={{ flex: 1 }} />
+            ))}
+          </View>
+        ))}
+      </View>
+      {hasMore && onShowMore ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={kind === "shared" ? "Show more shows watched together" : "Show more paused shows"}
+          className="mt-3 min-h-11 flex-row items-center justify-center gap-1 rounded-2xl active:opacity-70"
+          style={{ backgroundColor: `${accent}14` }}
+          onPress={onShowMore}
+        >
+          <Text className="text-[15px] font-title" style={{ color: accent }}>Show more</Text>
+          <Ionicons name="chevron-down" size={16} color={accent} />
+        </Pressable>
+      ) : hasMore || loading ? (
+        <View className="items-center pt-4">
+          <BrandLoader compact />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -522,82 +513,29 @@ function UpcomingEpisodeListItem({
     episode.episode.name && episode.episode.name !== episode.showTitle
       ? episode.episode.name
       : `Episode ${episode.episode.episodeNumber}`;
-  const accentClass =
-    daysUntil === 0
-      ? "border-primary/40 bg-primary/15"
-      : daysUntil < 0
-        ? "border-amber-400/30 bg-amber-500/10"
-        : "border-[#3b272b] bg-[#1a1316]";
-  const accentTextClass =
-    daysUntil === 0
-      ? "text-primary-glow"
-      : daysUntil < 0
-        ? "text-amber-100"
-        : "text-zinc-100";
-
   const content = (
-    <View
-      className={`flex-row items-center gap-3 rounded-2xl border px-3 py-3 ${
-        isWeb ? "min-h-[84px]" : "min-h-[78px]"
-      } ${
-        episode.routeId ? "bg-[#161114]" : "bg-[#110d10] opacity-70"
-      } border-[#342126]`}
-    >
-      <View className="h-14 w-14 overflow-hidden rounded-2xl border border-[#3c2529] bg-zinc-900">
-        {episode.posterUrl ? (
-          <Image
-            source={{ uri: toHttpsImageUrl(episode.posterUrl) }}
-            className="h-full w-full"
-            resizeMode="cover"
-          />
-        ) : (
-          <View className="h-full w-full items-center justify-center bg-zinc-800 px-2">
-            <Text className="text-center text-[10px] font-black uppercase tracking-[1.2px] text-zinc-400">
-              {episode.showTitle.slice(0, 2)}
-            </Text>
-          </View>
-        )}
+    <View className="min-h-[96px] flex-row items-center gap-3 px-4 py-3.5">
+      {episode.posterUrl ? (
+        <Image
+          source={{ uri: toHttpsImageUrl(episode.posterUrl) }}
+          className="h-[76px] w-[52px] rounded-[10px] bg-bg-elevated"
+          resizeMode="cover"
+        />
+      ) : null}
+      <View className="flex-1 gap-1">
+        <Text className="text-base font-title text-white" numberOfLines={2}>
+          {episode.showTitle}
+        </Text>
+        <Text className="text-[14px] text-zinc-300" numberOfLines={2}>
+          {episodeTitle}
+        </Text>
+        <Text className="text-[13px] text-zinc-400">
+          {getEpisodeCodeLabel(episode.episode)} · {episode.mediaType === "anime" ? "Anime" : "TV"}
+          {airtimeLabel ? " · " + airtimeLabel : ""}
+          {isWeb ? " · " + distanceLabel : ""}
+        </Text>
       </View>
-
-      <View className="flex-1">
-        <View className="flex-row items-start justify-between gap-3">
-          <View className="flex-1">
-            <Text className="text-sm font-bold text-white" numberOfLines={1}>
-              {episode.showTitle}
-            </Text>
-            <Text className="mt-0.5 text-sm text-zinc-200" numberOfLines={1}>
-              {episodeTitle}
-            </Text>
-        </View>
-
-        <View className={`rounded-full border px-2.5 py-1 ${accentClass}`}>
-          <Text className={`text-[10px] font-black uppercase tracking-[1.1px] ${accentTextClass}`}>
-            {distanceLabel}
-          </Text>
-        </View>
-      </View>
-
-        <View className="mt-2 flex-row flex-wrap items-center gap-2">
-          <Text className="text-[10px] font-black uppercase tracking-[1.2px] text-zinc-400">
-            {getEpisodeCodeLabel(episode.episode)}
-          </Text>
-          {airtimeLabel ? (
-            <View className="rounded-full border border-[#5a3139] bg-[#241419] px-2 py-1">
-              <Text className="text-[10px] font-black uppercase tracking-[1.1px] text-[#ffae9f]">
-                {airtimeLabel}
-              </Text>
-            </View>
-          ) : null}
-          <View className="rounded-full border border-[#342126] bg-[#1a1316] px-2 py-1">
-            <Text className="text-[10px] font-black uppercase tracking-[1.1px] text-zinc-300">
-              {episode.mediaType === "anime" ? "Anime" : "TV"}
-            </Text>
-          </View>
-          <Text className="text-xs text-zinc-500" numberOfLines={1}>
-            {episode.routeId ? "Open show" : "Missing show link"}
-          </Text>
-        </View>
-      </View>
+      {episode.routeId ? <Ionicons name="chevron-forward" size={18} color="#a1a1aa" /> : null}
     </View>
   );
 
@@ -609,9 +547,7 @@ function UpcomingEpisodeListItem({
     <Link href={{ pathname: "/show/[id]", params: { id: episode.routeId } }} asChild>
       <Pressable
         accessibilityRole="link"
-        style={({ pressed }) =>
-          pressed ? { opacity: 0.9, transform: [{ scale: 0.99 }] } : undefined
-        }
+        style={({ pressed }) => (pressed ? { opacity: 0.9, transform: [{ scale: 0.99 }] } : undefined)}
       >
         {content}
       </Pressable>
@@ -638,141 +574,44 @@ function UpcomingAgendaPanel({
   // Server daysUntil counts from the UTC day; count from the viewer's local day instead.
   const localDaysUntil = getScheduleDayDistance(todayKey, dateKey);
 
-  return (
-    <View
-      className={`overflow-hidden rounded-[28px] border border-[#5a3a44] bg-[#161014] ${
-        isWeb ? "min-h-0 flex-1" : ""
-      }`}
-    >
-      <View className="border-b border-[#2b1c22] px-5 py-4">
-        <View className="flex-row items-start justify-between gap-4">
-          <View className="flex-1">
-            <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-zinc-500">
-              Selected Day
-            </Text>
-            <Text className="mt-2 text-2xl font-black text-white">
-              {date.toLocaleDateString("en-US", { weekday: "long" })}
-            </Text>
-            <Text className="mt-1 text-sm text-zinc-400">
-              {date.toLocaleDateString("en-US", {
-                month: "long",
-                day: "numeric",
-                year: "numeric",
-              })}
-            </Text>
-          </View>
-
-          <View
-            className={`rounded-full border px-3 py-1.5 ${
-              isToday
-                ? "border-[#ff6a56]/50 bg-[#35181d]"
-                : "border-[#3b2a31] bg-[#1b1418]"
-            }`}
-          >
-            <Text
-              className={`text-[10px] font-black uppercase tracking-[1.2px] ${
-                isToday ? "text-[#ffb0a4]" : "text-zinc-200"
-              }`}
-            >
-              {isLoading ? (showLoading ? "Loading" : "Schedule") : isToday ? "Current" : `${episodes.length} releases`}
-            </Text>
-          </View>
+  const agenda = (
+    <View className="overflow-hidden rounded-[20px] bg-bg-surface">
+      {isLoading ? (
+        <View className="min-h-24 items-center justify-center">
+          {showLoading ? <BrandLoader compact /> : null}
         </View>
-      </View>
-
-      {isWeb ? (
-        <ScrollView
-          className="min-h-0 flex-1"
-          contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 16 }}
-          showsVerticalScrollIndicator
-        >
-          {isLoading ? showLoading && (
-            <View className="gap-3">
-              {Array.from({ length: 4 }, (_, index) => (
-                <View
-                  key={`agenda-loading-${index}`}
-                  className="overflow-hidden rounded-[24px] border border-[#2e2026] bg-[#140f12] px-4 py-4"
-                >
-                  <View className="flex-row gap-4">
-                    <View className="h-[88px] w-[62px] rounded-[18px] bg-[#24191e]" />
-                    <View className="flex-1 justify-between">
-                      <View className="h-3 w-24 rounded-full bg-[#24191e]" />
-                      <View className="h-5 w-4/5 rounded-full bg-[#2b1d22]" />
-                      <View className="h-3 w-2/3 rounded-full bg-[#24191e]" />
-                      <View className="flex-row gap-2">
-                        <View className="h-6 w-16 rounded-full bg-[#24191e]" />
-                        <View className="h-6 w-20 rounded-full bg-[#1d1519]" />
-                      </View>
-                    </View>
-                  </View>
-                </View>
-              ))}
-            </View>
-          ) : episodes.length === 0 ? (
-            <View className="items-center justify-center px-6 py-12">
-              <Text className="text-base font-semibold text-white">Nothing scheduled</Text>
-              <Text className="mt-2 max-w-[280px] text-center text-sm leading-6 text-zinc-400">
-                Pick another day to see what is landing next.
-              </Text>
-            </View>
-          ) : (
-            <View className="gap-3">
-              {episodes.map((episode, index) => (
-                <UpcomingEpisodeListItem
-                  key={`${dateKey}:${episode.routeId ?? episode.showTitle}:${episode.episode.seasonNumber}:${episode.episode.episodeNumber}:${index}`}
-                  episode={episode}
-                  isWeb={isWeb}
-                  daysUntil={localDaysUntil ?? episode.daysUntil}
-                />
-              ))}
-            </View>
-          )}
-        </ScrollView>
+      ) : episodes.length === 0 ? (
+        <View className="items-center justify-center gap-1 px-6 py-10">
+          <Text className="text-base font-title text-white">Nothing scheduled</Text>
+          <Text className="text-center text-sm text-zinc-400">Choose another day to see what’s coming up.</Text>
+        </View>
       ) : (
-        <>
-          {isLoading ? showLoading && (
-            <View className="gap-3 px-4 py-4">
-              {Array.from({ length: 3 }, (_, index) => (
-                <View
-                  key={`agenda-loading-${index}`}
-                  className="overflow-hidden rounded-[24px] border border-[#2e2026] bg-[#140f12] px-4 py-4"
-                >
-                  <View className="flex-row gap-4">
-                    <View className="h-[88px] w-[62px] rounded-[18px] bg-[#24191e]" />
-                    <View className="flex-1 justify-between">
-                      <View className="h-3 w-24 rounded-full bg-[#24191e]" />
-                      <View className="h-5 w-4/5 rounded-full bg-[#2b1d22]" />
-                      <View className="h-3 w-2/3 rounded-full bg-[#24191e]" />
-                      <View className="flex-row gap-2">
-                        <View className="h-6 w-16 rounded-full bg-[#24191e]" />
-                        <View className="h-6 w-20 rounded-full bg-[#1d1519]" />
-                      </View>
-                    </View>
-                  </View>
-                </View>
-              ))}
-            </View>
-          ) : episodes.length === 0 ? (
-            <View className="items-center justify-center px-6 py-12">
-              <Text className="text-base font-semibold text-white">Nothing scheduled</Text>
-              <Text className="mt-2 max-w-[280px] text-center text-sm leading-6 text-zinc-400">
-                Pick another day to see what is landing next.
-              </Text>
-            </View>
-          ) : (
-            <View className="gap-3 px-4 py-4">
-              {episodes.map((episode, index) => (
-                <UpcomingEpisodeListItem
-                  key={`${dateKey}:${episode.routeId ?? episode.showTitle}:${episode.episode.seasonNumber}:${episode.episode.episodeNumber}:${index}`}
-                  episode={episode}
-                  isWeb={isWeb}
-                  daysUntil={localDaysUntil ?? episode.daysUntil}
-                />
-              ))}
-            </View>
-          )}
-        </>
+        episodes.map((episode, index) => (
+          <View
+            key={`${dateKey}:${episode.routeId ?? episode.showTitle}:${episode.episode.seasonNumber}:${episode.episode.episodeNumber}:${index}`}
+            className={index ? "border-t border-white/10" : ""}
+          >
+            <UpcomingEpisodeListItem
+              episode={episode}
+              isWeb={isWeb}
+              daysUntil={localDaysUntil ?? episode.daysUntil}
+            />
+          </View>
+        ))
       )}
+    </View>
+  );
+  return (
+    <View className={isWeb ? "min-h-0 flex-1" : ""}>
+      <View className="mb-3 flex-row flex-wrap items-baseline justify-between gap-2">
+        <Text accessibilityRole="header" className="text-xl font-display tracking-tight text-white">
+          {isToday ? "Today" : date.toLocaleDateString("en-US", { weekday: "long" })}
+        </Text>
+        <Text className="text-sm text-zinc-400">
+          {date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
+        </Text>
+      </View>
+      {isWeb ? <ScrollView className="min-h-0 flex-1" showsVerticalScrollIndicator={false}>{agenda}</ScrollView> : agenda}
     </View>
   );
 }
@@ -797,7 +636,11 @@ function MonthPickerModal({
   onGoToCurrentMonth: () => void;
 }) {
   const monthRows = useMemo(
-    () => chunkItems(Array.from({ length: 12 }, (_, monthIndex) => monthIndex), 3),
+    () =>
+      chunkItems(
+        Array.from({ length: 12 }, (_, monthIndex) => monthIndex),
+        3
+      ),
     []
   );
 
@@ -819,16 +662,12 @@ function MonthPickerModal({
             accessibilityRole="button"
             className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
           >
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-              Prev Year
-            </Text>
+            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">Prev Year</Text>
           </Pressable>
 
           <View className="items-center">
-            <Text className="text-[10px] font-black uppercase tracking-[1.6px] text-zinc-500">
-              Browse Year
-            </Text>
-            <Text className="mt-1 text-3xl font-black text-white">{pickerYear}</Text>
+            <Text className="text-[10px] font-black uppercase tracking-[1.6px] text-zinc-500">Browse Year</Text>
+            <Text className="mt-1 text-3xl font-display text-white">{pickerYear}</Text>
           </View>
 
           <Pressable
@@ -836,9 +675,7 @@ function MonthPickerModal({
             accessibilityRole="button"
             className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
           >
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-              Next Year
-            </Text>
+            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">Next Year</Text>
           </Pressable>
         </View>
 
@@ -847,11 +684,9 @@ function MonthPickerModal({
             <View key={`month-row-${rowIndex}`} className="flex-row gap-3">
               {row.map((monthIndex) => {
                 const isSelected =
-                  selectedMonthDate.getFullYear() === pickerYear &&
-                  selectedMonthDate.getMonth() === monthIndex;
+                  selectedMonthDate.getFullYear() === pickerYear && selectedMonthDate.getMonth() === monthIndex;
                 const isCurrent =
-                  currentMonthDate.getFullYear() === pickerYear &&
-                  currentMonthDate.getMonth() === monthIndex;
+                  currentMonthDate.getFullYear() === pickerYear && currentMonthDate.getMonth() === monthIndex;
 
                 return (
                   <Pressable
@@ -876,16 +711,10 @@ function MonthPickerModal({
                     >
                       {String(monthIndex + 1).padStart(2, "0")}
                     </Text>
-                    <Text className="mt-2 text-lg font-black text-white">
-                      {getMonthShortLabel(monthIndex)}
-                    </Text>
+                    <Text className="mt-2 text-lg font-title text-white">{getMonthShortLabel(monthIndex)}</Text>
                     <Text
                       className={`mt-2 text-[11px] font-bold ${
-                        isSelected
-                          ? "text-[#ffcabf]"
-                          : isCurrent
-                            ? "text-zinc-200"
-                            : "text-zinc-500"
+                        isSelected ? "text-[#ffcabf]" : isCurrent ? "text-zinc-200" : "text-zinc-500"
                       }`}
                     >
                       {isSelected ? "Selected month" : isCurrent ? "Current month" : "Open month"}
@@ -899,9 +728,7 @@ function MonthPickerModal({
 
         <View className="mt-5 flex-row items-center justify-between gap-3 rounded-[24px] border border-[#2d1c22] bg-[#171114] px-4 py-3">
           <View className="flex-1">
-            <Text className="text-[10px] font-black uppercase tracking-[1.4px] text-zinc-500">
-              Quick Reset
-            </Text>
+            <Text className="text-[10px] font-black uppercase tracking-[1.4px] text-zinc-500">Quick Reset</Text>
             <Text className="mt-1 text-sm text-zinc-300">{getMonthTitle(currentMonthDate)}</Text>
           </View>
 
@@ -910,9 +737,7 @@ function MonthPickerModal({
             accessibilityRole="button"
             className="rounded-full border border-[#ff6a56]/45 bg-[#35181d] px-4 py-2.5"
           >
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-[#ffb0a4]">
-              Current
-            </Text>
+            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-[#ffb0a4]">Current</Text>
           </Pressable>
         </View>
       </SheetScrollView>
@@ -927,6 +752,7 @@ function WebCalendarCell({
   selectedDateKey,
   episodes,
   onSelectDate,
+  showArtwork,
 }: {
   date: Date;
   monthDate: Date;
@@ -934,76 +760,46 @@ function WebCalendarCell({
   selectedDateKey: string;
   episodes: UpcomingEpisode[];
   onSelectDate: (dateKey: string) => void;
+  showArtwork: boolean;
 }) {
   const dateKey = formatDateForApi(date);
   const isSelected = dateKey === selectedDateKey;
   const isToday = dateKey === todayKey;
-  const isCurrentMonth = isSameCalendarMonth(date, monthDate);
-  const previewEpisodes = episodes.slice(0, 3);
+  const preview = episodes.slice(0, 2);
+  const label = date.toLocaleDateString("en-US", { dateStyle: "full" });
 
   return (
     <Pressable
       onPress={() => onSelectDate(dateKey)}
       accessibilityRole="button"
-      className={`h-full min-h-[132px] rounded-[24px] border px-3 py-3 ${
-        isSelected
-          ? "border-[#ff745f] bg-[#2a151a]"
-          : isToday
-            ? "border-[#87505a] bg-[#1d1318]"
-            : "border-[#34252c] bg-[#141014]"
-      } ${isCurrentMonth ? "" : "opacity-45"}`}
-      style={({ pressed }) => ({
-        transform: [{ scale: pressed ? 0.99 : 1 }],
-      })}
+      accessibilityState={{ selected: isSelected }}
+      accessibilityLabel={`${label}, ${episodes.length} ${episodes.length === 1 ? "episode" : "episodes"}`}
+      className={`min-h-[104px] flex-1 rounded-[16px] p-2 active:opacity-75 ${
+        isSelected ? "bg-primary/15" : "bg-bg-surface hover:bg-bg-elevated"
+      } ${isSameCalendarMonth(date, monthDate) ? "" : "opacity-50"}`}
     >
-      <View className="flex-row items-start justify-between gap-2">
-        <View>
-          <Text className="text-[10px] font-black uppercase tracking-[1.5px] text-zinc-500">
-            {getShortWeekdayLabel(date)}
-          </Text>
-          <Text className="mt-2 text-2xl font-black text-white">{date.getDate()}</Text>
+      <View className="mb-1 flex-row items-center justify-between">
+        <View className="h-7 min-w-7 items-center justify-center">
+          {isToday ? <SelectionFill radius={14} /> : null}
+          <Text className="text-[15px] font-title text-white">{date.getDate()}</Text>
         </View>
-        {episodes.length > 0 ? (
-          <View className="rounded-full border border-[#5a3139] bg-[#241419] px-2.5 py-1">
-            <Text className="text-[10px] font-black uppercase tracking-[1.1px] text-[#ffae9f]">
-              {episodes.length}
-            </Text>
-          </View>
+        {episodes.length ? (
+          <Text className="pr-1 text-[13px] font-title text-red-300">{episodes.length}</Text>
         ) : null}
       </View>
-
-      <View className="mt-3 gap-1.5">
-        {previewEpisodes.map((episode, index) => (
-          <View
-            key={`${dateKey}:${episode.routeId ?? episode.showTitle}:${index}`}
-            className="flex-row items-center gap-2 rounded-2xl border border-[#32232a] bg-[#1b1418] px-2 py-1.5"
-          >
-            <View className="h-7 w-7 overflow-hidden rounded-xl bg-zinc-800">
-              {episode.posterUrl ? (
-                <Image
-                  source={{ uri: toHttpsImageUrl(episode.posterUrl) }}
-                  className="h-full w-full"
-                  resizeMode="cover"
-                />
-              ) : null}
-            </View>
-            <Text className="flex-1 text-xs font-semibold text-zinc-100" numberOfLines={1}>
-              {episode.showTitle}
-            </Text>
-          </View>
-        ))}
-        {episodes.length === 0 ? (
-          <View className="flex-row items-center gap-2 px-1 pt-1">
-            <View className="h-2 w-2 rounded-full bg-white/20" />
-            <Text className="text-[11px] font-semibold text-zinc-500">Quiet day</Text>
-          </View>
-        ) : null}
-        {episodes.length > previewEpisodes.length ? (
-          <Text className="px-1 text-[11px] font-semibold text-zinc-500">
-            +{episodes.length - previewEpisodes.length} more
+      {preview.map((episode, index) => (
+        <View key={`${episode.routeId ?? episode.showTitle}:${index}`} className="min-h-7 flex-row items-center gap-1.5">
+          {showArtwork && episode.posterUrl ? (
+            <Image source={{ uri: toHttpsImageUrl(episode.posterUrl) }} className="h-6 w-5 rounded-md" resizeMode="cover" />
+          ) : null}
+          <Text className="min-w-0 flex-1 text-[13px] font-label text-zinc-200" numberOfLines={1}>
+            {episode.showTitle}
           </Text>
-        ) : null}
-      </View>
+        </View>
+      ))}
+      {episodes.length > preview.length ? (
+        <Text className="mt-0.5 text-xs font-label text-zinc-400">+{episodes.length - preview.length} more</Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -1046,138 +842,114 @@ function WebUpcomingCalendar({
   );
 
   return (
-    <View className={`min-h-0 flex-1 gap-4 ${isWide ? "flex-row" : ""}`}>
-      <View
-        className="min-h-0 overflow-hidden rounded-[30px] border border-[#563841] bg-[#0d090c]"
-        style={isWide ? { flex: 1.85 } : undefined}
-      >
-        <View className="border-b border-[#2c1c22] px-5 py-4">
-          <View className="flex-row items-center justify-between gap-4">
-            <View className="flex-1">
-              <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-zinc-500">
-                Month View
-              </Text>
-              <Pressable
-                onPress={onOpenMonthPicker}
-                accessibilityRole="button"
-                className="mt-2 self-start rounded-full border border-[#5d3942] bg-[#181115] px-4 py-2"
-                style={({ pressed }) => ({
-                  opacity: pressed ? 0.92 : 1,
-                })}
-              >
-                <View className="flex-row items-center gap-2">
-                  <Text className="text-3xl font-black text-white">{getMonthTitle(monthDate)}</Text>
-                  <Ionicons name="chevron-down" size={18} color="#ffb0a4" />
-                </View>
-              </Pressable>
-            </View>
-
-            <View className="flex-row items-center gap-2">
-              <Pressable
-                onPress={onGoToPreviousMonth}
-                accessibilityRole="button"
-                className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
-              >
-                <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-                  Prev
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={onGoToToday}
-                accessibilityRole="button"
-                className="rounded-full border border-[#ff6a56]/45 bg-[#35181d] px-3 py-2"
-              >
-                <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-[#ffb0a4]">
-                  Current
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={onGoToNextMonth}
-                accessibilityRole="button"
-                className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
-              >
-                <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-                  Next
-                </Text>
-              </Pressable>
-            </View>
+    <View className="min-h-0 flex-1 flex-row gap-5 pb-4">
+      <View className="min-h-0 flex-1">
+        <View className="mb-2 flex-row items-center justify-between gap-4">
+          <Pressable
+            onPress={onOpenMonthPicker}
+            accessibilityRole="button"
+            accessibilityLabel={`Choose month, ${getMonthTitle(monthDate)}`}
+            className="min-h-11 flex-row items-center gap-2 active:opacity-70"
+          >
+            <Text className="text-2xl font-display tracking-tight text-white">{getMonthTitle(monthDate)}</Text>
+            <Ionicons name="chevron-down" size={18} color="#f87171" />
+          </Pressable>
+          <View className="flex-row items-center">
+            <Pressable
+              onPress={onGoToPreviousMonth}
+              accessibilityRole="button"
+              accessibilityLabel="Previous month"
+              className="h-11 w-11 items-center justify-center rounded-full hover:bg-bg-surface active:opacity-70"
+            >
+              <Ionicons name="chevron-back" size={20} color="#e4e4e7" />
+            </Pressable>
+            <Pressable onPress={onGoToToday} accessibilityRole="button" className="min-h-11 justify-center px-3 active:opacity-70">
+              <Text className="text-[15px] font-title text-red-400">Today</Text>
+            </Pressable>
+            <Pressable
+              onPress={onGoToNextMonth}
+              accessibilityRole="button"
+              accessibilityLabel="Next month"
+              className="h-11 w-11 items-center justify-center rounded-full hover:bg-bg-surface active:opacity-70"
+            >
+              <Ionicons name="chevron-forward" size={20} color="#e4e4e7" />
+            </Pressable>
           </View>
         </View>
-
-        <ScrollView
-          className="min-h-0 flex-1"
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16 }}
-          showsVerticalScrollIndicator
-        >
-          <View className="mb-3 flex-row">
-            {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
-              <View key={label} className="flex-1 px-1">
-                <Text className="text-center text-[10px] font-black uppercase tracking-[1.6px] text-zinc-500">
-                  {label}
-                </Text>
+        <View className="mb-2 flex-row gap-2">
+          {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
+            <Text key={label} className="flex-1 pl-3 text-[13px] font-title text-zinc-400">{label}</Text>
+          ))}
+        </View>
+        <ScrollView className="min-h-0 flex-1" showsVerticalScrollIndicator={false}>
+          <View className="gap-2">
+            {calendarWeeks.map((weekDates, weekIndex) => (
+              <View key={weekIndex} className="flex-row items-stretch gap-2">
+                {weekDates.map((date) => {
+                  const dateKey = formatDateForApi(date);
+                  return showCalendarLoading ? (
+                    <View key={dateKey} className="h-[104px] flex-1 rounded-[16px] bg-bg-surface" />
+                  ) : (
+                    <WebCalendarCell
+                      key={dateKey}
+                      date={date}
+                      monthDate={monthDate}
+                      todayKey={todayKey}
+                      selectedDateKey={selectedDateKey}
+                      episodes={episodesByDate.get(dateKey) ?? []}
+                      onSelectDate={onSelectDate}
+                      showArtwork={isWide}
+                    />
+                  );
+                })}
               </View>
             ))}
           </View>
-
-          <View className="gap-0.5">
-            {showCalendarLoading
-              ? Array.from({ length: 6 }, (_, weekIndex) => (
-                  <View key={`week-loading-${weekIndex}`} className="flex-row items-stretch">
-                    {Array.from({ length: 7 }, (_, dayIndex) => (
-                      <View key={`day-loading-${weekIndex}-${dayIndex}`} className="flex-1 p-1">
-                        <View className="min-h-[132px] rounded-[24px] border border-[#2b1d22] bg-[#120d10] px-3 py-3">
-                          <View className="flex-row items-start justify-between gap-2">
-                            <View>
-                              <View className="h-3 w-8 rounded-full bg-[#24191e]" />
-                              <View className="mt-2 h-8 w-10 rounded-[14px] bg-[#2b1d22]" />
-                            </View>
-                            <View className="h-6 w-8 rounded-full bg-[#24191e]" />
-                          </View>
-
-                          <View className="mt-3 gap-1.5">
-                            {Array.from({ length: 3 }, (_, previewIndex) => (
-                              <View
-                                key={`preview-loading-${weekIndex}-${dayIndex}-${previewIndex}`}
-                                className="h-[42px] rounded-2xl border border-[#24191e] bg-[#1a1316]"
-                              />
-                            ))}
-                          </View>
-                        </View>
-                      </View>
-                    ))}
-                  </View>
-                ))
-              : calendarWeeks.map((weekDates, weekIndex) => (
-                  <View key={`week-${weekIndex}`} className="flex-row items-stretch">
-                    {weekDates.map((date) => {
-                      const dateKey = formatDateForApi(date);
-                      return (
-                        <View key={dateKey} className="flex-1 p-1">
-                          <WebCalendarCell
-                            date={date}
-                            monthDate={monthDate}
-                            todayKey={todayKey}
-                            selectedDateKey={selectedDateKey}
-                            episodes={episodesByDate.get(dateKey) ?? []}
-                            onSelectDate={onSelectDate}
-                          />
-                        </View>
-                      );
-                    })}
-                  </View>
-                ))}
-          </View>
         </ScrollView>
       </View>
-
-      <UpcomingAgendaPanel
-        dateKey={selectedDateKey}
-        episodes={selectedEpisodes}
-        todayKey={todayKey}
-        isWeb
-        isLoading={isLoading}
-      />
+      <View className="max-w-[420px] pt-2" style={{ width: "30%" }}>
+        <UpcomingAgendaPanel
+          dateKey={selectedDateKey}
+          episodes={selectedEpisodes}
+          todayKey={todayKey}
+          isWeb
+          isLoading={isLoading}
+        />
+      </View>
     </View>
+  );
+}
+
+function ScheduleDay({ date, selected, today, count, onPress }: {
+  date: Date; selected: boolean; today: boolean; count: number; onPress: () => void;
+}) {
+  const reduce = useReducedMotion();
+  const selection = useAnimatedStyle(() => ({
+    transform: [{ scale: reduce ? 1 : withSpring(selected ? 1 : 0.86, { damping: 13, stiffness: 300, mass: 0.65 }) }],
+    opacity: selected ? 1 : 0,
+  }));
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}, ${count} releases`}
+      accessibilityState={{ selected }}
+      className="min-w-0 flex-1 items-center gap-1.5 py-3 active:opacity-70"
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", top: 0, bottom: 0, left: 1, right: 1 }, selection]}
+      >
+        <SelectionFill radius={18} />
+      </Animated.View>
+      <Text maxFontSizeMultiplier={1.25} className={`text-xs font-semibold ${selected ? "text-white" : "text-zinc-400"}`}>
+        {getShortWeekdayLabel(date)}
+      </Text>
+      <Text maxFontSizeMultiplier={1.25} className={`text-lg font-title ${today && !selected ? "text-red-400" : "text-white"}`}>
+        {date.getDate()}
+      </Text>
+      <View className={`h-1.5 w-1.5 rounded-full ${count ? selected ? "bg-white" : "bg-red-400" : "bg-transparent"}`} />
+    </Pressable>
   );
 }
 
@@ -1203,120 +975,61 @@ function MobileUpcomingCalendar({
   isLoading?: boolean;
 }) {
   const selectedEpisodes = episodesByDate.get(selectedDateKey) ?? [];
-  const showCalendarLoading = useDelayedLoading(Boolean(isLoading));
   const weekDates = useMemo(
     () => Array.from({ length: 7 }, (_, index) => addDaysToDate(weekStart, index)),
     [weekStart]
   );
-  // Seven day pills leave ~28px of text width on 320px phones.
-  const isNarrowPhone = useWindowDimensions().width < 360;
-
+  const narrow = useWindowDimensions().width < 360;
   return (
-    <View className="gap-4">
-      <View
-        className={`overflow-hidden rounded-[28px] border border-[#563841] bg-[#0d090c] py-4 ${
-          isNarrowPhone ? "px-3" : "px-4"
-        }`}
-      >
-        <View className="mb-4 gap-3">
-          <View>
-            <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-zinc-500">
-              Week View
-            </Text>
-            <Text className="mt-2 text-2xl font-black text-white" numberOfLines={1}>
-              {getWeekRangeLabel(weekStart)}
-            </Text>
-          </View>
-
-          <View className="flex-row items-center gap-2">
+    <View className="gap-6">
+      <View className="gap-2">
+        <View className="flex-row flex-wrap items-center justify-between">
+          <Text className="shrink text-lg font-display tracking-tight text-white">
+            {getWeekRangeLabel(weekStart)}
+          </Text>
+          <View className="flex-row items-center">
             <Pressable
               onPress={onGoToPreviousWeek}
               accessibilityRole="button"
-              className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
+              accessibilityLabel="Previous week"
+              className="h-11 w-11 items-center justify-center active:opacity-60"
             >
-              <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-                Prev
-              </Text>
+              <Ionicons name="chevron-back" size={21} color="#d4d4d8" />
             </Pressable>
             <Pressable
               onPress={onGoToToday}
               accessibilityRole="button"
-              className="rounded-full border border-[#ff6a56]/45 bg-[#35181d] px-3 py-2"
+              className="min-h-11 justify-center px-1 active:opacity-60"
             >
-              <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-[#ffb0a4]">
-                Current
-              </Text>
+              <Text className="text-[15px] font-title text-red-400">Today</Text>
             </Pressable>
             <Pressable
               onPress={onGoToNextWeek}
               accessibilityRole="button"
-              className="rounded-full border border-white/10 bg-white/5 px-3 py-2"
+              accessibilityLabel="Next week"
+              className="h-11 w-11 items-center justify-center active:opacity-60"
             >
-              <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-                Next
-              </Text>
+              <Ionicons name="chevron-forward" size={21} color="#d4d4d8" />
             </Pressable>
           </View>
         </View>
-
-        <View className="flex-row gap-1">
-          {showCalendarLoading
-            ? Array.from({ length: 7 }, (_, index) => (
-                <View
-                  key={`mobile-day-loading-${index}`}
-                  className="min-w-0 flex-1 rounded-[20px] border border-[#2b1d22] bg-[#120d10] px-0.5 py-3"
-                >
-                  <View className="mx-auto h-3 w-7 rounded-full bg-[#24191e]" />
-                  <View className="mx-auto mt-2 h-8 w-8 rounded-[14px] bg-[#2b1d22]" />
-                  <View className="mt-2 h-3 items-center justify-center">
-                    <View className="h-2 w-2 rounded-full bg-[#24191e]" />
-                  </View>
-                </View>
-              ))
-            : weekDates.map((date) => {
-                const dateKey = formatDateForApi(date);
-                const isSelected = dateKey === selectedDateKey;
-                const isToday = dateKey === todayKey;
-                const hasEpisodes = (episodesByDate.get(dateKey)?.length ?? 0) > 0;
-
-                return (
-                  <Pressable
-                    key={dateKey}
-                    onPress={() => onSelectDate(dateKey)}
-                    accessibilityRole="button"
-                    className={`min-w-0 flex-1 rounded-[20px] border px-0.5 py-3 ${
-                      isSelected
-                        ? "border-[#ff745f] bg-[#2a151a]"
-                        : isToday
-                          ? "border-[#87505a] bg-[#1d1318]"
-                          : "border-[#34252c] bg-[#141014]"
-                    }`}
-                    style={({ pressed }) => ({
-                      transform: [{ scale: pressed ? 0.985 : 1 }],
-                    })}
-                  >
-                    <Text
-                      className={`text-center text-[9px] font-black uppercase tracking-[0.6px] ${
-                        isSelected ? "text-[#ffb0a4]" : "text-zinc-500"
-                      }`}
-                      numberOfLines={1}
-                    >
-                      {getShortWeekdayLabel(date)}
-                    </Text>
-                    <Text
-                      className={`mt-2 text-center font-black text-white ${
-                        isNarrowPhone ? "text-lg" : "text-xl"
-                      }`}
-                      numberOfLines={1}
-                    >
-                      {date.getDate()}
-                    </Text>
-                    <View className="mt-2 h-3 items-center justify-center">
-                      {hasEpisodes ? <View className="h-2 w-2 rounded-full bg-[#ff9d8e]" /> : null}
-                    </View>
-                  </Pressable>
-                );
-              })}
+        <View className={`flex-row rounded-[22px] bg-bg-surface p-1 ${narrow ? "-mx-4" : ""}`}>
+          {weekDates.map((date) => {
+            const key = formatDateForApi(date);
+            return (
+              <ScheduleDay
+                key={key}
+                date={date}
+                selected={key === selectedDateKey}
+                today={key === todayKey}
+                count={episodesByDate.get(key)?.length ?? 0}
+                onPress={() => {
+                  if (key !== selectedDateKey) selectionFeedback();
+                  onSelectDate(key);
+                }}
+              />
+            );
+          })}
         </View>
       </View>
 
@@ -1355,10 +1068,13 @@ export function HomeScreen() {
       const now = new Date();
       const nextDay = new Date(now);
       nextDay.setHours(24, 0, 1, 0);
-      timeout = setTimeout(() => {
-        setTodayDate(new Date());
-        scheduleNextDayTick();
-      }, Math.max(1000, nextDay.getTime() - now.getTime()));
+      timeout = setTimeout(
+        () => {
+          setTodayDate(new Date());
+          scheduleNextDayTick();
+        },
+        Math.max(1000, nextDay.getTime() - now.getTime())
+      );
     };
 
     scheduleNextDayTick();
@@ -1380,17 +1096,17 @@ export function HomeScreen() {
   const setHomeMode = useCallback((value: HomeTab) => {
     setActiveTab(value);
   }, []);
+  const swipeBetweenViews = !isWeb || width < 768;
   const homeSwipeHandlers = useHorizontalSectionSwipe({
     value: activeTab,
     values: ["watchlist", "upcoming"] as const,
     onValueChange: setHomeMode,
-    enabled: !isWeb || width < 768,
+    enabled: swipeBetweenViews,
   });
   const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => todayDate);
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey);
   const watchlistScheduleCountStartDate = useMemo(
-    () =>
-      addDaysToDateString(todayKey, -WATCHLIST_SCHEDULE_SIGNAL_LOOKBACK_DAYS),
+    () => addDaysToDateString(todayKey, -WATCHLIST_SCHEDULE_SIGNAL_LOOKBACK_DAYS),
     [todayKey]
   );
   const watchlistScheduleCountEndDate = useMemo(
@@ -1398,33 +1114,22 @@ export function HomeScreen() {
     [todayKey]
   );
   const watchlistFutureCountsQueryKey = `${watchlistScheduleCountStartDate}:${watchlistScheduleCountEndDate}:${mediaFilter}`;
-  const effectiveWidth = gridWidth || Math.max(width - 40, 0);
+  const effectiveWidth = gridWidth || Math.max(width - 32, 0);
   const usesMonthCalendarLayout = isWeb && effectiveWidth >= 980;
-  const columns = getColumnCount(effectiveWidth, isWeb);
+  const columns = !isWeb && effectiveWidth >= 500 ? 3 : getPosterGridColumnCount(effectiveWidth, isWeb);
+  const cardHeight = getTrackedCardHeight(effectiveWidth, columns);
   const isCompactHomeLayout = effectiveWidth < 640;
   const watchlistPageSize = Math.max(columns * 3, 6);
   const secondarySectionPageSize = Math.max(columns * 2, 6);
-  const watchlistQueryLimit = Math.max(
-    watchlistVisibleCount + watchlistPageSize * 2,
-    watchlistPageSize * 4
-  );
-  const pausedQueryLimit = getSectionQueryLimit(
-    pausedVisibleCount,
-    secondarySectionPageSize
-  );
+  const watchlistQueryLimit = Math.max(watchlistVisibleCount + watchlistPageSize * 2, watchlistPageSize * 4);
+  const pausedQueryLimit = getSectionQueryLimit(pausedVisibleCount, secondarySectionPageSize);
   const watchingWithOthersQueryLimit = getSectionQueryLimit(
     watchingWithOthersVisibleCount,
     secondarySectionPageSize
   );
-  const notStartedQueryLimit = getSectionQueryLimit(
-    notStartedVisibleCount,
-    secondarySectionPageSize
-  );
-  const homeFeedMediaFilter =
-    mediaFilter === "all" ? undefined : mediaFilter;
-  const syncHomeCachedScheduleSignals = useAction(
-    api.schedule.syncHomeCachedScheduleSignals
-  );
+  const notStartedQueryLimit = getSectionQueryLimit(notStartedVisibleCount, secondarySectionPageSize);
+  const homeFeedMediaFilter = mediaFilter === "all" ? undefined : mediaFilter;
+  const syncHomeCachedScheduleSignals = useAction(api.schedule.syncHomeCachedScheduleSignals);
 
   useEffect(() => {
     if (activeTab !== "watchlist") {
@@ -1441,10 +1146,7 @@ export function HomeScreen() {
     };
 
     runSync();
-    const interval = setInterval(
-      runSync,
-      HOME_SCHEDULE_SIGNAL_SYNC_INTERVAL_MS
-    );
+    const interval = setInterval(runSync, HOME_SCHEDULE_SIGNAL_SYNC_INTERVAL_MS);
 
     return () => {
       cancelled = true;
@@ -1453,18 +1155,10 @@ export function HomeScreen() {
   }, [activeTab, syncHomeCachedScheduleSignals, todayKey]);
 
   const watchlistLoadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [resolvedFutureCountsQueryKey, setResolvedFutureCountsQueryKey] = useState<
-    string | null
-  >(null);
+  const [resolvedFutureCountsQueryKey, setResolvedFutureCountsQueryKey] = useState<string | null>(null);
 
-  const currentMonthDate = useMemo(
-    () => startOfMonthDate(calendarAnchorDate),
-    [calendarAnchorDate]
-  );
-  const currentWeekStart = useMemo(
-    () => startOfWeekDate(calendarAnchorDate),
-    [calendarAnchorDate]
-  );
+  const currentMonthDate = useMemo(() => startOfMonthDate(calendarAnchorDate), [calendarAnchorDate]);
+  const currentWeekStart = useMemo(() => startOfWeekDate(calendarAnchorDate), [calendarAnchorDate]);
   const upcomingRange = useMemo(() => {
     if (usesMonthCalendarLayout) {
       const monthStart = startOfWeekDate(startOfMonthDate(calendarAnchorDate));
@@ -1557,63 +1251,81 @@ export function HomeScreen() {
   );
   const homeSettings = useQuery(api.shows.getUserAnimeHomeSettings);
   const pausedSectionMode =
-    (homeSettings?.pausedSectionMode as HomePausedSectionMode | undefined) ??
-    "auto_paused_only";
+    (homeSettings?.pausedSectionMode as HomePausedSectionMode | undefined) ?? "auto_paused_only";
   const watchlistAirtimeMode =
-    (homeSettings?.watchlistAirtimeMode as WatchlistAirtimeMode | undefined) ??
-    "same_day";
+    (homeSettings?.watchlistAirtimeMode as WatchlistAirtimeMode | undefined) ?? "same_day";
   const widgetShows = useMemo(() => {
-    if (Platform.OS !== "ios" || homeFeedMediaFilter !== undefined ||
-        !activeFeed || !watchingWithOthersFeed || !todayScheduledWatchlistFeed ||
-        !watchlistFutureUpcomingCounts || !homeSettings) return undefined;
+    if (
+      Platform.OS !== "ios" ||
+      homeFeedMediaFilter !== undefined ||
+      !activeFeed ||
+      !watchingWithOthersFeed ||
+      !todayScheduledWatchlistFeed ||
+      !watchlistFutureUpcomingCounts ||
+      !homeSettings
+    )
+      return undefined;
 
     const countsByRoute = new Map(watchlistFutureUpcomingCounts.map((item) => [item.routeId, item]));
     const shows = new Map<string, NonNullable<ReturnType<typeof getWatchlistWidgetShow>>>();
     for (const item of [...todayScheduledWatchlistFeed, ...watchingWithOthersFeed, ...activeFeed]) {
       const show = getWatchlistWidgetShow(item);
-      if (!show || item.watchedEpisodes <= 0 ||
-          !hasWatchlistActionableEpisode(item, countsByRoute.get(show.routeId), watchlistAirtimeMode)) continue;
+      if (
+        !show ||
+        item.watchedEpisodes <= 0 ||
+        !hasWatchlistActionableEpisode(item, countsByRoute.get(show.routeId), watchlistAirtimeMode)
+      )
+        continue;
       shows.set(show.routeId, show);
     }
     return Array.from(shows.values()).sort((a, b) => (b.lastWatchedAt ?? 0) - (a.lastWatchedAt ?? 0));
-  }, [activeFeed, homeFeedMediaFilter, homeSettings, todayScheduledWatchlistFeed, watchingWithOthersFeed, watchlistAirtimeMode, watchlistFutureUpcomingCounts]);
-  const widgetFutureRoutes = useMemo(() => widgetShows && new Set(
-    watchlistFutureUpcomingCounts?.filter((item) =>
-      (watchlistAirtimeMode === "after_airtime" ? item.unavailableCount : item.futureCount) > 0
-    ).map((item) => item.routeId),
-  ), [watchlistAirtimeMode, watchlistFutureUpcomingCounts, widgetShows]);
+  }, [
+    activeFeed,
+    homeFeedMediaFilter,
+    homeSettings,
+    todayScheduledWatchlistFeed,
+    watchingWithOthersFeed,
+    watchlistAirtimeMode,
+    watchlistFutureUpcomingCounts,
+  ]);
+  const widgetFutureRoutes = useMemo(
+    () =>
+      widgetShows &&
+      new Set(
+        watchlistFutureUpcomingCounts
+          ?.filter(
+            (item) => (watchlistAirtimeMode === "after_airtime" ? item.unavailableCount : item.futureCount) > 0
+          )
+          .map((item) => item.routeId)
+      ),
+    [watchlistAirtimeMode, watchlistFutureUpcomingCounts, widgetShows]
+  );
   useEffect(() => {
     if (activeTab !== "watchlist" || watchlistAirtimeMode !== "after_airtime") return;
-    const next = watchlistFutureUpcomingCounts?.reduce((earliest, row) =>
-      Math.min(earliest, row.nextAirtimeAt ?? Infinity), Infinity);
+    const next = watchlistFutureUpcomingCounts?.reduce(
+      (earliest, row) => Math.min(earliest, row.nextAirtimeAt ?? Infinity),
+      Infinity
+    );
     if (!next || !Number.isFinite(next) || next <= (watchlistRefreshAt ?? 0)) return;
     const timeout = setTimeout(() => setWatchlistRefreshAt(next), Math.max(0, next - Date.now() + 1000));
     return () => clearTimeout(timeout);
   }, [activeTab, watchlistAirtimeMode, watchlistFutureUpcomingCounts, watchlistRefreshAt]);
   const watchlistFeedContextKey = `watchlist:${mediaFilter}`;
-  const stableActiveFeed = useStableDisplayValue(
-    activeFeed as WatchlistItem[] | undefined,
-    {
-      contextKey: `${watchlistFeedContextKey}:active`,
-      isLoading: activeTab !== "watchlist" || activeFeed === undefined,
-    }
-  );
+  const stableActiveFeed = useStableDisplayValue(activeFeed as WatchlistItem[] | undefined, {
+    contextKey: `${watchlistFeedContextKey}:active`,
+    isLoading: activeTab !== "watchlist" || activeFeed === undefined,
+  });
   const stableTodayScheduledWatchlistFeed = useStableDisplayValue(
     todayScheduledWatchlistFeed as WatchlistItem[] | undefined,
     {
       contextKey: `${watchlistFeedContextKey}:today:${todayKey}`,
-      isLoading:
-        activeTab !== "watchlist" ||
-        todayScheduledWatchlistFeed === undefined,
+      isLoading: activeTab !== "watchlist" || todayScheduledWatchlistFeed === undefined,
     }
   );
-  const stablePausedFeed = useStableDisplayValue(
-    pausedFeed as WatchlistItem[] | undefined,
-    {
-      contextKey: `${watchlistFeedContextKey}:paused`,
-      isLoading: activeTab !== "watchlist" || pausedFeed === undefined,
-    }
-  );
+  const stablePausedFeed = useStableDisplayValue(pausedFeed as WatchlistItem[] | undefined, {
+    contextKey: `${watchlistFeedContextKey}:paused`,
+    isLoading: activeTab !== "watchlist" || pausedFeed === undefined,
+  });
   const stableWatchingWithOthersFeed = useStableDisplayValue(
     watchingWithOthersFeed as WatchlistItem[] | undefined,
     {
@@ -1621,52 +1333,39 @@ export function HomeScreen() {
       isLoading: activeTab !== "watchlist" || watchingWithOthersFeed === undefined,
     }
   );
-  const stableNotStartedFeed = useStableDisplayValue(
-    notStartedFeed as WatchlistItem[] | undefined,
-    {
-      contextKey: `${watchlistFeedContextKey}:not-started`,
-      isLoading: activeTab !== "watchlist" || notStartedFeed === undefined,
-    }
-  );
+  const stableNotStartedFeed = useStableDisplayValue(notStartedFeed as WatchlistItem[] | undefined, {
+    contextKey: `${watchlistFeedContextKey}:not-started`,
+    isLoading: activeTab !== "watchlist" || notStartedFeed === undefined,
+  });
   const stableWatchlistFutureUpcomingCounts = useStableDisplayValue(
-    watchlistFutureUpcomingCounts as
-      | WatchlistFutureUpcomingCount[]
-      | undefined,
+    watchlistFutureUpcomingCounts as WatchlistFutureUpcomingCount[] | undefined,
     {
       contextKey: watchlistFutureCountsQueryKey,
-      isLoading:
-        activeTab !== "watchlist" ||
-        watchlistFutureUpcomingCounts === undefined,
+      isLoading: activeTab !== "watchlist" || watchlistFutureUpcomingCounts === undefined,
     }
   );
 
-  const activeFeedItems = useMemo(
-    () => {
-      const merged = new Map<string, WatchlistItem>();
-      const watchingWithOthersRouteIds = new Set(
-        ((stableWatchingWithOthersFeed ?? []) as WatchlistItem[]).map((item) => item.id)
-      );
+  const activeFeedItems = useMemo(() => {
+    const merged = new Map<string, WatchlistItem>();
+    const watchingWithOthersRouteIds = new Set(
+      ((stableWatchingWithOthersFeed ?? []) as WatchlistItem[]).map((item) => item.id)
+    );
 
-      for (const item of (stableActiveFeed ?? []) as WatchlistItem[]) {
-        if (watchingWithOthersRouteIds.has(item.id)) continue;
+    for (const item of (stableActiveFeed ?? []) as WatchlistItem[]) {
+      if (watchingWithOthersRouteIds.has(item.id)) continue;
+      merged.set(item.id, item);
+    }
+
+    for (const item of (stableTodayScheduledWatchlistFeed ?? []) as WatchlistItem[]) {
+      if (watchingWithOthersRouteIds.has(item.id)) continue;
+      if (!merged.has(item.id)) {
         merged.set(item.id, item);
       }
+    }
 
-      for (const item of (stableTodayScheduledWatchlistFeed ?? []) as WatchlistItem[]) {
-        if (watchingWithOthersRouteIds.has(item.id)) continue;
-        if (!merged.has(item.id)) {
-          merged.set(item.id, item);
-        }
-      }
-
-      return Array.from(merged.values());
-    },
-    [stableActiveFeed, stableTodayScheduledWatchlistFeed, stableWatchingWithOthersFeed]
-  );
-  const pausedFeedItems = useMemo(
-    () => (stablePausedFeed ?? []) as WatchlistItem[],
-    [stablePausedFeed]
-  );
+    return Array.from(merged.values());
+  }, [stableActiveFeed, stableTodayScheduledWatchlistFeed, stableWatchingWithOthersFeed]);
+  const pausedFeedItems = useMemo(() => (stablePausedFeed ?? []) as WatchlistItem[], [stablePausedFeed]);
   const watchingWithOthersFeedItems = useMemo(
     () => (stableWatchingWithOthersFeed ?? []) as WatchlistItem[],
     [stableWatchingWithOthersFeed]
@@ -1681,10 +1380,7 @@ export function HomeScreen() {
   );
 
   const upcomingAvailabilityByRoute = useMemo(() => {
-    const counts = new Map<
-      string,
-      WatchlistScheduleCounts
-    >();
+    const counts = new Map<string, WatchlistScheduleCounts>();
 
     for (const entry of stableWatchlistFutureUpcomingCounts ?? []) {
       counts.set(entry.routeId, {
@@ -1699,43 +1395,24 @@ export function HomeScreen() {
 
   const getScheduleAttentionCountForItem = useCallback(
     (item: WatchlistItem) =>
-      getWatchlistScheduleAttentionCount(
-        upcomingAvailabilityByRoute.get(item.id),
-        watchlistAirtimeMode
-      ),
+      getWatchlistScheduleAttentionCount(upcomingAvailabilityByRoute.get(item.id), watchlistAirtimeMode),
     [upcomingAvailabilityByRoute, watchlistAirtimeMode]
   );
 
   useEffect(() => {
-    if (
-      activeTab === "watchlist" &&
-      activeFeed !== undefined &&
-      watchlistFutureUpcomingCounts !== undefined
-    ) {
+    if (activeTab === "watchlist" && activeFeed !== undefined && watchlistFutureUpcomingCounts !== undefined) {
       setResolvedFutureCountsQueryKey(watchlistFutureCountsQueryKey);
     }
-  }, [
-    activeTab,
-    activeFeed,
-    watchlistFutureCountsQueryKey,
-    watchlistFutureUpcomingCounts,
-  ]);
+  }, [activeTab, activeFeed, watchlistFutureCountsQueryKey, watchlistFutureUpcomingCounts]);
 
   const filteredWatchlist = useMemo(() => {
     return activeFeedItems.filter((item) => {
-      return (mediaFilter === "all" || item.mediaType === mediaFilter) &&
-        shouldShowActiveWatchlistItem(
-          item,
-          upcomingAvailabilityByRoute.get(item.id),
-          watchlistAirtimeMode
-        );
+      return (
+        (mediaFilter === "all" || item.mediaType === mediaFilter) &&
+        shouldShowActiveWatchlistItem(item, upcomingAvailabilityByRoute.get(item.id), watchlistAirtimeMode)
+      );
     });
-  }, [
-    upcomingAvailabilityByRoute,
-    mediaFilter,
-    activeFeedItems,
-    watchlistAirtimeMode,
-  ]);
+  }, [upcomingAvailabilityByRoute, mediaFilter, activeFeedItems, watchlistAirtimeMode]);
 
   const watchingWithOthersSectionWatchlist = useMemo(
     () =>
@@ -1748,68 +1425,54 @@ export function HomeScreen() {
           ) &&
           (mediaFilter === "all" || item.mediaType === mediaFilter)
       ),
-    [
-      mediaFilter,
-      upcomingAvailabilityByRoute,
-      watchingWithOthersFeedItems,
-      watchlistAirtimeMode,
-    ]
+    [mediaFilter, upcomingAvailabilityByRoute, watchingWithOthersFeedItems, watchlistAirtimeMode]
   );
 
   const pausedSectionWatchlist = useMemo(() => {
-    return pausedFeedItems.filter((item) => {
-      if (item.status !== "paused") {
-        return false;
-      }
-      if (mediaFilter !== "all" && item.mediaType !== mediaFilter) {
-        return false;
-      }
-      const isAutoPaused = typeof item.autoPausedAt === "number";
-      const hasWatchProgress =
-        typeof item.watchedEpisodes === "number" && item.watchedEpisodes > 0;
-      const hasActionableEpisode = hasWatchlistActionableEpisode(
-        item,
-        upcomingAvailabilityByRoute.get(item.id),
-        watchlistAirtimeMode
-      );
-      if (pausedSectionMode === "all_paused") {
-        if (!isAutoPaused) {
-          return true;
+    return pausedFeedItems
+      .filter((item) => {
+        if (item.status !== "paused") {
+          return false;
         }
-        return (
-          hasWatchProgress &&
-          hasActionableEpisode &&
-          item.trackingState !== "upcoming"
+        if (mediaFilter !== "all" && item.mediaType !== mediaFilter) {
+          return false;
+        }
+        const isAutoPaused = typeof item.autoPausedAt === "number";
+        const hasWatchProgress = typeof item.watchedEpisodes === "number" && item.watchedEpisodes > 0;
+        const hasActionableEpisode = hasWatchlistActionableEpisode(
+          item,
+          upcomingAvailabilityByRoute.get(item.id),
+          watchlistAirtimeMode
         );
-      }
-      if (!isAutoPaused || !hasActionableEpisode || !hasWatchProgress) {
-        return false;
-      }
-      if (item.trackingState === "upcoming") {
-        return false;
-      }
-      return true;
-    }).sort((a, b) => {
-      const autoPausedDelta =
-        Number(typeof b.autoPausedAt === "number") - Number(typeof a.autoPausedAt === "number");
-      if (autoPausedDelta !== 0) {
-        return autoPausedDelta;
-      }
+        if (pausedSectionMode === "all_paused") {
+          if (!isAutoPaused) {
+            return true;
+          }
+          return hasWatchProgress && hasActionableEpisode && item.trackingState !== "upcoming";
+        }
+        if (!isAutoPaused || !hasActionableEpisode || !hasWatchProgress) {
+          return false;
+        }
+        if (item.trackingState === "upcoming") {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const autoPausedDelta =
+          Number(typeof b.autoPausedAt === "number") - Number(typeof a.autoPausedAt === "number");
+        if (autoPausedDelta !== 0) {
+          return autoPausedDelta;
+        }
 
-      const pausedAtDelta = (b.autoPausedAt ?? 0) - (a.autoPausedAt ?? 0);
-      if (pausedAtDelta !== 0) {
-        return pausedAtDelta;
-      }
+        const pausedAtDelta = (b.autoPausedAt ?? 0) - (a.autoPausedAt ?? 0);
+        if (pausedAtDelta !== 0) {
+          return pausedAtDelta;
+        }
 
-      return (b.lastWatchedAt ?? 0) - (a.lastWatchedAt ?? 0);
-    });
-  }, [
-    mediaFilter,
-    pausedFeedItems,
-    pausedSectionMode,
-    upcomingAvailabilityByRoute,
-    watchlistAirtimeMode,
-  ]);
+        return (b.lastWatchedAt ?? 0) - (a.lastWatchedAt ?? 0);
+      });
+  }, [mediaFilter, pausedFeedItems, pausedSectionMode, upcomingAvailabilityByRoute, watchlistAirtimeMode]);
 
   const notStartedSectionWatchlist = useMemo(() => {
     return notStartedFeedItems
@@ -1845,12 +1508,9 @@ export function HomeScreen() {
   const webCalendarDays = useMemo(() => {
     const gridStart = startOfWeekDate(currentMonthDate);
     const gridEnd = endOfWeekDate(endOfMonthDate(currentMonthDate));
-    const visibleDayCount =
-      getUtcDayIndex(gridEnd) - getUtcDayIndex(gridStart) + 1;
+    const visibleDayCount = getUtcDayIndex(gridEnd) - getUtcDayIndex(gridStart) + 1;
 
-    return Array.from({ length: visibleDayCount }, (_, index) =>
-      addDaysToDate(gridStart, index)
-    );
+    return Array.from({ length: visibleDayCount }, (_, index) => addDaysToDate(gridStart, index));
   }, [currentMonthDate]);
 
   const isWatchlistLoading =
@@ -1859,24 +1519,25 @@ export function HomeScreen() {
       stableWatchingWithOthersFeed === undefined ||
       stablePausedFeed === undefined ||
       stableNotStartedFeed === undefined);
-  const hasResolvedFutureCountsForCurrentKey =
-    resolvedFutureCountsQueryKey === watchlistFutureCountsQueryKey;
+  const hasResolvedFutureCountsForCurrentKey = resolvedFutureCountsQueryKey === watchlistFutureCountsQueryKey;
   const isWatchlistFutureCountsLoading =
     activeTab === "watchlist" &&
     stableActiveFeed !== undefined &&
-    (!hasResolvedFutureCountsForCurrentKey ||
-      stableWatchlistFutureUpcomingCounts === undefined);
+    (!hasResolvedFutureCountsForCurrentKey || stableWatchlistFutureUpcomingCounts === undefined);
   const upcomingCount = upcomingGroups.reduce((sum, group) => sum + group.episodes.length, 0);
   const visibleWatchlistItems = useMemo(
     () => filteredWatchlist.slice(0, watchlistVisibleCount),
     [filteredWatchlist, watchlistVisibleCount]
   );
   const hasMoreWatchlist =
-    watchlistVisibleCount < filteredWatchlist.length ||
-    activeFeedItems.length >= watchlistQueryLimit;
+    watchlistVisibleCount < filteredWatchlist.length || activeFeedItems.length >= watchlistQueryLimit;
   const watchlistSkeletonCount = Math.max(columns * 2, 6);
   const watchlistSkeletonRows = useMemo(
-    () => chunkItems(Array.from({ length: watchlistSkeletonCount }, (_, index) => index), columns),
+    () =>
+      chunkItems(
+        Array.from({ length: watchlistSkeletonCount }, (_, index) => index),
+        columns
+      ),
     [columns, watchlistSkeletonCount]
   );
   const watchlistTailSkeletonItems = useMemo(
@@ -1884,13 +1545,10 @@ export function HomeScreen() {
     [columns, watchlistSkeletonRows]
   );
   const isWatchlistFilterSettling =
-    activeTab === "watchlist" &&
-    activeFeed !== undefined &&
-    isWatchlistFutureCountsLoading;
+    activeTab === "watchlist" && activeFeed !== undefined && isWatchlistFutureCountsLoading;
   const isWatchlistVisualLoading = isWatchlistLoading || isWatchlistFilterSettling;
   const showWatchlistPlaceholders = useDelayedLoading(isWatchlistVisualLoading);
-  const isUpcomingContentLoading =
-    activeTab === "upcoming" && stableUpcoming === undefined;
+  const isUpcomingContentLoading = activeTab === "upcoming" && stableUpcoming === undefined;
   const watchlistSettleContextKey = useMemo(() => {
     if (
       stableActiveFeed === undefined ||
@@ -1931,25 +1589,16 @@ export function HomeScreen() {
     key: "",
     items: [],
   });
-  const canReuseSettledWatchlist =
-    settledWatchlistSnapshot.key === watchlistSettleContextKey;
+  const canReuseSettledWatchlist = settledWatchlistSnapshot.key === watchlistSettleContextKey;
   const shouldRenderFullWatchlistSkeleton =
-    isWatchlistLoading ||
-    (isWatchlistFilterSettling && !canReuseSettledWatchlist);
-
-  const headerText =
-    activeTab === "watchlist"
-      ? { title: "Watchlist", subtitle: "Filtered by media and watch state" }
-      : {
-          title: "Schedule",
-          subtitle: usesMonthCalendarLayout
-            ? "Month grid on web with a stronger day focus and readable layers."
-            : "Weekly mobile calendar with direct day picks and quick navigation.",
-        };
+    isWatchlistLoading || (isWatchlistFilterSettling && !canReuseSettledWatchlist);
 
   const watchlistCount = isWatchlistVisualLoading
     ? watchlistItems.length
-    : filteredWatchlist.length + watchingWithOthersSectionWatchlist.length + pausedSectionWatchlist.length + notStartedSectionWatchlist.length;
+    : filteredWatchlist.length +
+      watchingWithOthersSectionWatchlist.length +
+      pausedSectionWatchlist.length +
+      notStartedSectionWatchlist.length;
   const activeHomeHeaderPair = useStableDisplayPair(
     {
       label: activeTab === "watchlist" ? "matched" : "episodes",
@@ -1960,10 +1609,7 @@ export function HomeScreen() {
           : `upcoming:${selectedDateKey}:${currentMonthDate.toISOString()}`,
     },
     {
-      isLoading:
-        activeTab === "watchlist"
-          ? isWatchlistVisualLoading
-          : isUpcomingContentLoading,
+      isLoading: activeTab === "watchlist" ? isWatchlistVisualLoading : isUpcomingContentLoading,
       shouldHold: (pair) => pair.value === "0",
     }
   );
@@ -2014,10 +1660,7 @@ export function HomeScreen() {
 
   useEffect(() => {
     setWatchlistVisibleCount((current) => {
-      const next = Math.min(
-        filteredWatchlist.length,
-        Math.max(current, watchlistPageSize)
-      );
+      const next = Math.min(filteredWatchlist.length, Math.max(current, watchlistPageSize));
       return next;
     });
     setIsLoadingMoreWatchlist(false);
@@ -2025,28 +1668,19 @@ export function HomeScreen() {
 
   useEffect(() => {
     setPausedVisibleCount((current) =>
-      Math.min(
-        pausedSectionWatchlist.length,
-        Math.max(current, secondarySectionPageSize)
-      )
+      Math.min(pausedSectionWatchlist.length, Math.max(current, secondarySectionPageSize))
     );
   }, [pausedSectionWatchlist.length, secondarySectionPageSize]);
 
   useEffect(() => {
     setWatchingWithOthersVisibleCount((current) =>
-      Math.min(
-        watchingWithOthersSectionWatchlist.length,
-        Math.max(current, secondarySectionPageSize)
-      )
+      Math.min(watchingWithOthersSectionWatchlist.length, Math.max(current, secondarySectionPageSize))
     );
   }, [secondarySectionPageSize, watchingWithOthersSectionWatchlist.length]);
 
   useEffect(() => {
     setNotStartedVisibleCount((current) =>
-      Math.min(
-        notStartedSectionWatchlist.length,
-        Math.max(current, secondarySectionPageSize)
-      )
+      Math.min(notStartedSectionWatchlist.length, Math.max(current, secondarySectionPageSize))
     );
   }, [notStartedSectionWatchlist.length, secondarySectionPageSize]);
 
@@ -2103,12 +1737,7 @@ export function HomeScreen() {
       setWatchlistVisibleCount((count) => count + watchlistPageSize);
       setIsLoadingMoreWatchlist(false);
     }, 120);
-  }, [
-    hasMoreWatchlist,
-    isLoadingMoreWatchlist,
-    isWatchlistLoading,
-    watchlistPageSize,
-  ]);
+  }, [hasMoreWatchlist, isLoadingMoreWatchlist, isWatchlistLoading, watchlistPageSize]);
   const displayWatchlistItems = useMemo(() => {
     if (!isWatchlistFilterSettling) {
       return visibleWatchlistItems;
@@ -2142,28 +1771,26 @@ export function HomeScreen() {
     () => notStartedSectionWatchlist.slice(0, notStartedVisibleCount),
     [notStartedSectionWatchlist, notStartedVisibleCount]
   );
-  const hasMorePausedSection = hasMoreSectionRows({
+  const pausedPagination = getSectionPagination({
     visibleCount: pausedVisibleCount,
     sectionLength: pausedSectionWatchlist.length,
     loadedFeedLength: pausedFeedItems.length,
     queryLimit: pausedQueryLimit,
   });
-  const hasMoreNotStartedSection = hasMoreSectionRows({
+  const notStartedPagination = getSectionPagination({
     visibleCount: notStartedVisibleCount,
     sectionLength: notStartedSectionWatchlist.length,
     loadedFeedLength: notStartedFeedItems.length,
     queryLimit: notStartedQueryLimit,
   });
-  const hasMoreWatchingWithOthersSection = hasMoreSectionRows({
+  const sharedPagination = getSectionPagination({
     visibleCount: watchingWithOthersVisibleCount,
     sectionLength: watchingWithOthersSectionWatchlist.length,
     loadedFeedLength: watchingWithOthersFeedItems.length,
     queryLimit: watchingWithOthersQueryLimit,
   });
   const isNotStartedPageLoading =
-    activeTab === "watchlist" &&
-    notStartedFeed === undefined &&
-    stableNotStartedFeed !== undefined;
+    activeTab === "watchlist" && notStartedFeed === undefined && stableNotStartedFeed !== undefined;
   // Haven't started is the last Home section, so it grows as the reader
   // scrolls instead of asking for a Show more press (ADR-0066).
   // Includes the tab and measured grid so the check re-runs once the scroll
@@ -2173,8 +1800,7 @@ export function HomeScreen() {
     gridWidth > 0 &&
     !isWatchlistVisualLoading &&
     notStartedSectionWatchlist.length > 0;
-  const canLoadMoreNotStartedSection =
-    isNotStartedSectionRendered && hasMoreNotStartedSection;
+  const canLoadMoreNotStartedSection = isNotStartedSectionRendered && notStartedPagination.hasMore;
   const homeWatchlistScrollRef = useRef<ScrollView>(null);
   const notStartedLoadPendingRef = useRef(false);
   const loadMoreNotStartedSection = useCallback(() => {
@@ -2225,11 +1851,7 @@ export function HomeScreen() {
     // than the viewport keeps filling without waiting for another scroll event.
     notStartedLoadPendingRef.current = false;
     loadMoreNotStartedSectionNearScrollEnd();
-  }, [
-    loadMoreNotStartedSectionNearScrollEnd,
-    notStartedSectionWatchlist.length,
-    notStartedVisibleCount,
-  ]);
+  }, [loadMoreNotStartedSectionNearScrollEnd, notStartedSectionWatchlist.length, notStartedVisibleCount]);
   const handleWatchlistEndReached = useCallback(() => {
     if (canLoadMoreNotStartedSection) {
       loadMoreNotStartedSection();
@@ -2269,12 +1891,15 @@ export function HomeScreen() {
     setMonthPickerYear((current) => current + delta);
   }, []);
 
-  const selectMonthFromPicker = useCallback((monthIndex: number) => {
-    const nextMonthDate = new Date(monthPickerYear, monthIndex, 1);
-    setCalendarAnchorDate(nextMonthDate);
-    setSelectedDateKey(formatDateForApi(nextMonthDate));
-    setIsMonthPickerVisible(false);
-  }, [monthPickerYear]);
+  const selectMonthFromPicker = useCallback(
+    (monthIndex: number) => {
+      const nextMonthDate = new Date(monthPickerYear, monthIndex, 1);
+      setCalendarAnchorDate(nextMonthDate);
+      setSelectedDateKey(formatDateForApi(nextMonthDate));
+      setIsMonthPickerVisible(false);
+    },
+    [monthPickerYear]
+  );
 
   const goToCurrentMonthFromPicker = useCallback(() => {
     setMonthPickerYear(todayDate.getFullYear());
@@ -2304,11 +1929,7 @@ export function HomeScreen() {
   const handleSelectCalendarDate = useCallback(
     (dateKey: string) => {
       const selectedDate = parseLocalDate(dateKey);
-      if (
-        selectedDate &&
-        usesMonthCalendarLayout &&
-        !isSameCalendarMonth(selectedDate, currentMonthDate)
-      ) {
+      if (selectedDate && usesMonthCalendarLayout && !isSameCalendarMonth(selectedDate, currentMonthDate)) {
         setCalendarAnchorDate(selectedDate);
       }
 
@@ -2319,26 +1940,17 @@ export function HomeScreen() {
 
   const renderWatchlistItem = useCallback<ListRenderItem<WatchlistItem>>(
     ({ item, index }) => {
-      const columnIndex = index % columns;
-      const halfGap = GRID_GAP / 2;
-
       return (
-        <View
-          style={{
-            flex: 1,
-            paddingLeft: columnIndex === 0 ? 0 : halfGap,
-            paddingRight: columnIndex === columns - 1 ? 0 : halfGap,
-          }}
-        >
+        <View style={getPosterGridCellStyle(index, columns)}>
           <WatchlistCard
             item={item}
-            isCompact={isCompactHomeLayout}
+            minHeight={cardHeight}
             scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
           />
         </View>
       );
     },
-    [columns, getScheduleAttentionCountForItem, isCompactHomeLayout]
+    [cardHeight, columns, getScheduleAttentionCountForItem]
   );
 
   // Random per visit; memoized so it holds steady while Home re-renders.
@@ -2353,58 +1965,51 @@ export function HomeScreen() {
   // Unfiltered feeds still hold caught-up shows, so an empty set means nothing is tracked yet.
   const hasNoTrackedShows = watchlistItems.length === 0;
   const caughtUpEyebrow =
-    mediaFilter === "anime"
-      ? "Caught up on anime"
-      : mediaFilter === "tv"
-        ? "Caught up on TV"
-        : "All caught up";
+    mediaFilter === "anime" ? "Caught up on anime" : mediaFilter === "tv" ? "Caught up on TV" : "All caught up";
 
-  const watchlistHeader = (
-    <View className="pb-4">
-      <PageIntro
-        title={headerText.title}
-        subtitle={headerText.subtitle}
-        eyebrow="Today"
-        icon="sparkles-outline"
-        rightLabel={homeHeaderRightLabel}
-        className="mb-3"
-        compact={isCompactHomeLayout}
-      />
-
-      <HomeModeSwitch
-        className="mb-2.5"
+  const wideControls = isWeb && effectiveWidth >= 860;
+  const homeControls = (
+    <View className={wideControls ? "mb-5 flex-row items-center justify-between gap-8" : ""}>
+      <SegmentedControl
+        tabs
+        className={wideControls ? "w-[360px]" : "mb-2"}
         options={homeModeOptions}
         value={activeTab}
         onValueChange={setHomeMode}
         compact={isCompactHomeLayout}
       />
 
-      <FilterBar
-        className="mb-2.5"
-        align="center"
+      <SegmentedControl
+        className={wideControls ? "w-[400px]" : "mb-3"}
         options={homeMediaFilterOptions}
         value={mediaFilter}
-        onValueChange={(value: HomeMediaFilter) => setMediaFilter(value)}
+        onValueChange={setMediaFilter}
         compact={isCompactHomeLayout}
       />
+    </View>
+  );
+
+  const watchlistHeader = (
+    <View className="pb-2">
+      <PageHeading />
+      {homeControls}
 
       {hasNothingOnHome && hasNoTrackedShows ? (
-        <View className="mt-6 items-center rounded-xl border-2 border-border-default bg-bg-surface px-6 py-12">
-          <Text className="text-lg font-semibold text-text-primary">
-            No active shows
+        <View className="mt-2 items-center rounded-[20px] bg-bg-surface px-6 py-10">
+          <Text className="text-lg font-title text-text-primary">
+            {mediaFilter === "anime" ? "No active anime" : mediaFilter === "tv" ? "No active TV shows" : "No active shows"}
           </Text>
           <Text className="mt-1 text-center text-sm text-text-secondary">
             Start tracking shows to see them here.
           </Text>
         </View>
       ) : hasNothingLeftInMainList ? (
-        <View className="mt-4 rounded-[28px] border border-border-default bg-bg-surface px-5 py-5">
+        <View className="mt-2 rounded-[20px] bg-bg-surface px-5 py-5">
           <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-zinc-500">
             {caughtUpEyebrow}
           </Text>
           <Text
-            className={`mt-2 text-white ${isCompactHomeLayout ? "text-xl" : "text-2xl"}`}
-            style={{ fontFamily: "Courier New", fontWeight: "900" }}
+            className={`mt-2 font-display text-white ${isCompactHomeLayout ? "text-xl" : "text-2xl"}`}
           >
             {caughtUpSaying.line}
           </Text>
@@ -2417,217 +2022,43 @@ export function HomeScreen() {
     </View>
   );
 
-  const watchingWithOthersSection =
-    !isWatchlistVisualLoading && watchingWithOthersSectionWatchlist.length > 0 ? (
-      <View className="mt-6 overflow-hidden rounded-[28px] border border-[#3d3158] bg-[#110e17]">
-        <LinearGradient
-          colors={["rgba(167,139,250,0.14)", "rgba(76,29,149,0.08)", "rgba(17,14,23,0.98)"]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+  const watchlistGroups = !isWatchlistVisualLoading ? (
+    <>
+      {watchingWithOthersSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="shared"
+          title="Watching with others"
+          {...sharedPagination}
+          rows={watchingWithOthersRows}
+          width={effectiveWidth}
+          columns={columns}
+          onShowMore={() => setWatchingWithOthersVisibleCount((count) => count + secondarySectionPageSize)}
         />
-        <View className="border-b border-[#302642] px-5 py-4">
-          <View className="flex-row items-start justify-between gap-4">
-            <View className="flex-1">
-              <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-violet-200/70">
-                Shared watch queue
-              </Text>
-              <Text className="mt-2 text-2xl font-black text-white">Watching with others</Text>
-              <Text className="mt-1 text-sm text-zinc-400">
-                Keep these shows together until you have time to watch them as a group.
-              </Text>
-            </View>
-            <View className="rounded-full border border-violet-300/25 bg-violet-400/10 px-3 py-1.5">
-              <Text className="text-[10px] font-black uppercase tracking-[1.2px] text-violet-100">
-                {watchingWithOthersSectionWatchlist.length}
-                {hasMoreWatchingWithOthersSection ? "+" : ""} shared
-              </Text>
-            </View>
-          </View>
-        </View>
-        <View className="px-4 py-4">
-          <View className="gap-3">
-            {watchingWithOthersRows.map((row, rowIndex) => (
-              <View key={`watching-with-others-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`watching-with-others-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard
-                      item={item}
-                      isCompact={isCompactHomeLayout}
-                    />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View key={`watching-with-others-filler-${rowIndex}-${fillerIndex}`} style={{ flex: 1 / columns }} />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMoreWatchingWithOthersSection ? (
-            <View className="items-center pt-4">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Show more shared watch shows"
-                className="rounded-full border border-violet-300/20 bg-violet-400/10 px-4 py-2.5"
-                onPress={() => setWatchingWithOthersVisibleCount((count) => count + secondarySectionPageSize)}
-                style={({ pressed }) => ({ opacity: pressed ? 0.9 : 1 })}
-              >
-                <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-violet-100">
-                  Show more
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
-
-  const autoPausedSection =
-    !isWatchlistVisualLoading && pausedSectionWatchlist.length > 0 ? (
-      <View className="mt-6 overflow-hidden rounded-[28px] border border-[#4d3831] bg-[#120f0f]">
-        <LinearGradient
-          colors={["rgba(251,191,36,0.12)", "rgba(120,53,15,0.08)", "rgba(18,15,15,0.98)"]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+      ) : null}
+      {pausedSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="paused"
+          title={pausedSectionMode === "all_paused" ? "Paused" : "Auto-paused"}
+          {...pausedPagination}
+          rows={autoPausedRows}
+          width={effectiveWidth}
+          columns={columns}
+          onShowMore={() => setPausedVisibleCount((count) => count + secondarySectionPageSize)}
         />
-        <View className="border-b border-[#382921] px-5 py-4">
-          <View className="flex-row items-start justify-between gap-4">
-            <View className="flex-1">
-              <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-amber-200/70">
-                {pausedSectionMode === "all_paused"
-                  ? "Paused Queue"
-                  : "Haven't Watched In A While"}
-              </Text>
-              <Text className="mt-2 text-2xl font-black text-white">
-                {pausedSectionMode === "all_paused" ? "Paused" : "Auto-paused"}
-              </Text>
-              <Text className="mt-1 text-sm text-zinc-400">
-                {pausedSectionMode === "all_paused"
-                  ? "Everything you've paused, including titles snoozed automatically."
-                  : "Shows you were following that got snoozed after inactivity."}
-              </Text>
-            </View>
-
-            <View className="rounded-full border border-amber-300/25 bg-amber-400/10 px-3 py-1.5">
-              <Text className="text-[10px] font-black uppercase tracking-[1.2px] text-amber-100">
-                {pausedSectionWatchlist.length}
-                {hasMorePausedSection ? "+" : ""} paused
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        <View className="px-4 py-4">
-          <View className="gap-3">
-            {autoPausedRows.map((row, rowIndex) => (
-              <View key={`auto-paused-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`auto-paused-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard
-                      item={item}
-                      isCompact={isCompactHomeLayout}
-                    />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View
-                        key={`auto-paused-row-${rowIndex}-filler-${fillerIndex}`}
-                        style={{ flex: 1 / columns }}
-                      />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMorePausedSection ? (
-            <View className="items-center pt-4">
-              <Pressable
-                accessibilityRole="button"
-                className="rounded-full border border-amber-300/20 bg-amber-400/10 px-4 py-2.5"
-                onPress={() =>
-                  setPausedVisibleCount((count) =>
-                    count + secondarySectionPageSize
-                  )
-                }
-                style={({ pressed }) => ({
-                  opacity: pressed ? 0.9 : 1,
-                })}
-              >
-                <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-amber-100">
-                  Show more
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
-
-  const notStartedSection =
-    !isWatchlistVisualLoading && notStartedSectionWatchlist.length > 0 ? (
-      <View className="mt-6 overflow-hidden rounded-[28px] border border-[#243744] bg-[#0c1216]">
-        <LinearGradient
-          colors={["rgba(56,189,248,0.12)", "rgba(14,116,144,0.08)", "rgba(12,18,22,0.98)"]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+      ) : null}
+      {notStartedSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="queued"
+          title="Haven’t started"
+          {...notStartedPagination}
+          loading={isNotStartedPageLoading}
+          rows={notStartedRows}
+          width={effectiveWidth}
+          columns={columns}
         />
-        <View className="border-b border-[#20313c] px-5 py-4">
-          <View className="flex-row items-start justify-between gap-4">
-            <View className="flex-1">
-              <Text className="text-[10px] font-black uppercase tracking-[1.8px] text-sky-200/70">
-                In Your Backlog
-              </Text>
-              <Text className="mt-2 text-2xl font-black text-white">Haven&apos;t started</Text>
-              <Text className="mt-1 text-sm text-zinc-400">
-                Shows you&apos;ve added but haven&apos;t watched yet.
-              </Text>
-            </View>
-
-            <View className="rounded-full border border-sky-300/25 bg-sky-400/10 px-3 py-1.5">
-              <Text className="text-[10px] font-black uppercase tracking-[1.2px] text-sky-100">
-                {notStartedSectionWatchlist.length}
-                {hasMoreNotStartedSection ? "+" : ""} queued
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        <View className="px-4 py-4">
-          <View className="gap-3">
-            {notStartedRows.map((row, rowIndex) => (
-              <View key={`not-started-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`not-started-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard
-                      item={item}
-                      isCompact={isCompactHomeLayout}
-                    />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View
-                        key={`not-started-row-${rowIndex}-filler-${fillerIndex}`}
-                        style={{ flex: 1 / columns }}
-                      />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMoreNotStartedSection || isNotStartedPageLoading ? (
-            <View className="items-center pt-4">
-              <BrandLoader compact />
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
+      ) : null}
+    </>
+  ) : null;
 
   const watchlistFooter =
     !isWatchlistVisualLoading && hasMoreWatchlist ? (
@@ -2644,9 +2075,7 @@ export function HomeScreen() {
           {isLoadingMoreWatchlist ? (
             <BrandLoader compact />
           ) : (
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">
-              Load more
-            </Text>
+            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">Load more</Text>
           )}
         </Pressable>
       </View>
@@ -2657,7 +2086,7 @@ export function HomeScreen() {
         <View key="watchlist-skeleton-row-0" className="flex-row gap-3">
           {watchlistTailSkeletonItems.map((item) => (
             <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
-              <WatchlistCardSkeleton isCompact={isCompactHomeLayout} />
+              <TrackedPosterSkeleton minHeight={cardHeight} />
             </View>
           ))}
         </View>
@@ -2665,7 +2094,15 @@ export function HomeScreen() {
     ) : null;
 
   return (
-    <ScreenWrapper>
+    <ScreenWrapper
+      header={{
+        title: "Home",
+        eyebrow: activeTab === "watchlist" ? "Today" : "Calendar",
+        icon: activeTab === "watchlist" ? "sparkles-outline" : "calendar-outline",
+        rightLabel: homeHeaderRightLabel,
+        className: "mb-3",
+      }}
+    >
       <WatchlistWidgetSnapshot
         day={todayKey}
         timeZone={watchlistTimeZone}
@@ -2674,14 +2111,17 @@ export function HomeScreen() {
         futureRoutes={widgetFutureRoutes}
       />
       <View
-        className="flex-1"
+        style={{
+          flex: 1,
+          ...(isWeb && swipeBetweenViews ? { touchAction: "pan-y pinch-zoom" } : {}),
+        }}
         onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
         {...homeSwipeHandlers}
       >
         {gridWidth > 0 ? (
           activeTab === "watchlist" ? (
             shouldRenderFullWatchlistSkeleton ? (
-              <ScrollView
+              <PageScrollView
                 // Same ref as the content view below: React reuses this
                 // instance, and react-native-web only applies a ScrollView
                 // ref when it mounts.
@@ -2698,7 +2138,7 @@ export function HomeScreen() {
                       <View key={`watchlist-skeleton-row-${rowIndex}`} className="flex-row gap-3">
                         {row.map((item) => (
                           <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
-                            <WatchlistCardSkeleton isCompact={isCompactHomeLayout} />
+                            <TrackedPosterSkeleton minHeight={cardHeight} />
                           </View>
                         ))}
                         {row.length < columns
@@ -2713,16 +2153,16 @@ export function HomeScreen() {
                     ))}
                   </View>
                 ) : null}
-              </ScrollView>
+              </PageScrollView>
             ) : isWeb ? (
-              <ScrollView
+              <PageScrollView
                 ref={homeWatchlistScrollRef}
                 className="flex-1"
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
                 showsVerticalScrollIndicator={false}
                 onScroll={loadMoreNotStartedSectionNearScrollEnd}
                 onContentSizeChange={() => loadMoreNotStartedSectionNearScrollEnd()}
-                scrollEventThrottle={64}
+                scrollEventThrottle={16}
               >
                 {watchlistHeader}
 
@@ -2730,26 +2170,24 @@ export function HomeScreen() {
                   {displayWatchlistRows.map((row, rowIndex) => (
                     <View key={`watchlist-row-${rowIndex}`} className="flex-row gap-3">
                       {row.map((item) => (
-                        <View
-                          key={`${item.mediaType}-${item.id}`}
-                          style={{ flex: 1 / columns }}
-                        >
+                        <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
                           <WatchlistCard
                             item={item}
-                            isCompact={isCompactHomeLayout}
+                            minHeight={cardHeight}
                             scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
                           />
                         </View>
                       ))}
                       {row.length < columns
-                        ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                            isWatchlistFilterSettling && showWatchlistPlaceholders &&
+                        ? Array.from({ length: columns - row.length }, (_, fillerIndex) =>
+                            isWatchlistFilterSettling &&
+                            showWatchlistPlaceholders &&
                             rowIndex === displayWatchlistRows.length - 1 ? (
                               <View
                                 key={`watchlist-skeleton-${watchlistTailSkeletonItems[fillerIndex]}`}
                                 style={{ flex: 1 / columns }}
                               >
-                                <WatchlistCardSkeleton isCompact={isCompactHomeLayout} />
+                                <TrackedPosterSkeleton minHeight={cardHeight} />
                               </View>
                             ) : (
                               <View
@@ -2757,17 +2195,18 @@ export function HomeScreen() {
                                 style={{ flex: 1 / columns }}
                               />
                             )
-                          ))
+                          )
                         : null}
                     </View>
                   ))}
-                  {isWatchlistFilterSettling && showWatchlistPlaceholders &&
+                  {isWatchlistFilterSettling &&
+                  showWatchlistPlaceholders &&
                   (displayWatchlistRows.length === 0 ||
                     displayWatchlistRows[displayWatchlistRows.length - 1]?.length === columns) ? (
                     <View key="watchlist-skeleton-row-0" className="flex-row gap-3">
                       {watchlistTailSkeletonItems.map((item) => (
                         <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
-                          <WatchlistCardSkeleton isCompact={isCompactHomeLayout} />
+                          <TrackedPosterSkeleton minHeight={cardHeight} />
                         </View>
                       ))}
                     </View>
@@ -2775,18 +2214,17 @@ export function HomeScreen() {
                 </View>
 
                 {watchlistFooter}
-                {watchingWithOthersSection}
-                {autoPausedSection}
-                {notStartedSection}
-              </ScrollView>
+                {watchlistGroups}
+              </PageScrollView>
             ) : (
               <FlashList
+                {...pageListProps}
                 key={`watchlist-${columns}`}
                 data={displayWatchlistItems}
                 keyExtractor={(item: WatchlistItem) => `${item.mediaType}-${item.id}`}
                 renderItem={renderWatchlistItem}
                 numColumns={columns}
-                ItemSeparatorComponent={() => <View style={{ height: GRID_GAP }} />}
+                ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
                 onEndReached={handleWatchlistEndReached}
                 onEndReachedThreshold={0.4}
                 showsVerticalScrollIndicator={false}
@@ -2795,82 +2233,51 @@ export function HomeScreen() {
                 ListFooterComponent={
                   <>
                     {isWatchlistFilterSettling ? watchlistSettlingFooter : watchlistFooter}
-                    {watchingWithOthersSection}
-                    {autoPausedSection}
-                    {notStartedSection}
+                    {watchlistGroups}
                   </>
                 }
               />
             )
-          ) : (
+          ) : usesMonthCalendarLayout ? (
             <View className="flex-1">
-              <View className="pb-3">
-                <PageIntro
-                  title={headerText.title}
-                  subtitle={headerText.subtitle}
-                  eyebrow="Calendar"
-                  icon="calendar-outline"
-                  rightLabel={homeHeaderRightLabel}
-                  className="mb-3"
-                  compact={isCompactHomeLayout}
-                />
-
-                <HomeModeSwitch
-                  className="mb-2.5"
-                  options={homeModeOptions}
-                  value={activeTab}
-                  onValueChange={setHomeMode}
-                  compact={isCompactHomeLayout}
-                />
-
-                <FilterBar
-                  className="mb-2.5"
-                  align="center"
-                  options={homeMediaFilterOptions}
-                  value={mediaFilter}
-                  onValueChange={(value: HomeMediaFilter) => setMediaFilter(value)}
-                  compact={isCompactHomeLayout}
-                />
-
-              </View>
-
-              <View className="min-h-0 flex-1">
-                {usesMonthCalendarLayout ? (
-                  <WebUpcomingCalendar
-                    monthDate={currentMonthDate}
-                    calendarDays={webCalendarDays}
-                    episodesByDate={episodesByDate}
-                    selectedDateKey={selectedDateKey}
-                    todayKey={todayKey}
-                    onSelectDate={(dateKey) => handleSelectCalendarDate(dateKey)}
-                    onGoToPreviousMonth={goToPreviousMonth}
-                    onGoToNextMonth={goToNextMonth}
-                    onGoToToday={goToTodayCalendar}
-                    onOpenMonthPicker={openMonthPicker}
-                    isWide={isWideCalendar}
-                    isLoading={isUpcomingContentLoading}
-                  />
-                ) : (
-                  <ScrollView
-                    className="min-h-0 flex-1"
-                    contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-                    showsVerticalScrollIndicator={false}
-                  >
-                    <MobileUpcomingCalendar
-                      weekStart={currentWeekStart}
-                      selectedDateKey={selectedDateKey}
-                      todayKey={todayKey}
-                      episodesByDate={episodesByDate}
-                      onSelectDate={handleSelectCalendarDate}
-                      onGoToPreviousWeek={goToPreviousWeek}
-                      onGoToNextWeek={goToNextWeek}
-                      onGoToToday={goToTodayCalendar}
-                      isLoading={isUpcomingContentLoading}
-                    />
-                  </ScrollView>
-                )}
-              </View>
+              <PageHeading />
+              {homeControls}
+              <WebUpcomingCalendar
+                monthDate={currentMonthDate}
+                calendarDays={webCalendarDays}
+                episodesByDate={episodesByDate}
+                selectedDateKey={selectedDateKey}
+                todayKey={todayKey}
+                onSelectDate={(dateKey) => handleSelectCalendarDate(dateKey)}
+                onGoToPreviousMonth={goToPreviousMonth}
+                onGoToNextMonth={goToNextMonth}
+                onGoToToday={goToTodayCalendar}
+                onOpenMonthPicker={openMonthPicker}
+                isWide={isWideCalendar}
+                isLoading={isUpcomingContentLoading}
+              />
             </View>
+          ) : (
+            <PageScrollView
+              key="schedule"
+              className="flex-1"
+              contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
+              showsVerticalScrollIndicator={false}
+            >
+              <PageHeading />
+              {homeControls}
+              <MobileUpcomingCalendar
+                weekStart={currentWeekStart}
+                selectedDateKey={selectedDateKey}
+                todayKey={todayKey}
+                episodesByDate={episodesByDate}
+                onSelectDate={handleSelectCalendarDate}
+                onGoToPreviousWeek={goToPreviousWeek}
+                onGoToNextWeek={goToNextWeek}
+                onGoToToday={goToTodayCalendar}
+                isLoading={isUpcomingContentLoading}
+              />
+            </PageScrollView>
           )
         ) : (
           <View className="flex-1 items-center justify-center">

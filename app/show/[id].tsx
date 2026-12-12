@@ -1,4 +1,4 @@
-import { DialogBackdrop, useDrawerBottomInset } from "@/components/DialogBackdrop";
+import { useDrawerBottomInset } from "@/components/DialogBackdrop";
 import { applyConfirmedRelease } from "@/lib/tracking/confirmed-release";
 import { isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
 import { findUnloadedRailSeason } from "@/lib/tracking/rail-season";
@@ -14,12 +14,10 @@ import {
 import {
   Alert,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -34,8 +32,12 @@ import { Badge } from "@/components/Badge";
 import { ProgressBar } from "@/components/ProgressBar";
 import { OverlayDetailFrame } from "@/components/OverlayDetailFrame";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
+import { TrackingOptions } from "@/components/TrackingOptions";
 import { SheetHeader } from "@/components/SheetHeader";
+import { selectionFeedback } from "@/lib/feedback";
+import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
 import { ShowHeader } from "@/components/ShowHeader";
+import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
@@ -89,11 +91,7 @@ import type {
 import type { UserTrackingStatus } from "@/lib/filters/tracking-filters";
 import { createShowRouteId, parseShowRouteId } from "@/lib/show-route";
 import { toHttpsImageUrl } from "@/lib/image-url";
-import {
-  MAX_WATCHING_WITH_NAMES,
-  isTrackingStatusSelectionUnchanged,
-  normalizeWatchingWithNames,
-} from "@/lib/watching-with-others";
+import { isTrackingStatusSelectionUnchanged } from "@/lib/watching-with-others";
 import { Ionicons } from "@expo/vector-icons";
 
 type SeasonLoadState = Record<number, boolean>;
@@ -873,11 +871,19 @@ export function ShowDetailScreen() {
   const parsedId = useMemo(() => parseShowRouteId(id), [id]);
   const { width } = useWindowDimensions();
   const { isAuthenticated } = useConvexAuth();
-  const isDesktop = Platform.OS === "web" && width >= 1024;
+  const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   // Freeze this screen's presentation. Pushing a person must not reparent the
   // existing title and discard its selected tab and scroll position.
   const navigation = useNavigation();
   const [isOverlayDetailRoute] = useState(() => (navigation.getState()?.index ?? 0) > 0);
+  // A shortcut should return to the originating poster. Keep its presentation
+  // stable after the one-shot action is removed from the navigation params.
+  const [shortcut] = useState(() =>
+    isOverlayDetailRoute && (posterAction === "list" || posterAction === "share" || posterAction === "tracking")
+      ? posterAction
+      : null
+  );
+  const [shortcutOpen, setShortcutOpen] = useState(true);
   const pendingNextSeasonRouteRef = useRef<string | null>(null);
   // The season prompt waits until the catch-up drawer has fully gone, so two native modals never overlap.
   const [isCatchUpSheetMounted, setIsCatchUpSheetMounted] = useState(false);
@@ -898,6 +904,7 @@ export function ShowDetailScreen() {
 
   const [show, setShow] = useState<NormalizedShow | null>(null);
   const [rawSeasons, setSeasons] = useState<NormalizedSeason[]>([]);
+  const [showSummaries, setShowSummaries] = useState(false);
   const [expandedSeasons, setExpandedSeasons] = useState<Record<number, boolean>>({});
   const [expandedSeasonsInitialized, setExpandedSeasonsInitialized] = useState(false);
   const [seasonLoading, setSeasonLoading] = useState<SeasonLoadState>({});
@@ -912,12 +919,9 @@ export function ShowDetailScreen() {
   const [isTogglingFavorite, setIsTogglingFavorite] = useState(false);
   const [isRepairingTracking, setIsRepairingTracking] = useState(false);
   const [isSettingStatus, setIsSettingStatus] = useState(false);
-  const [isStatusMenuVisible, setIsStatusMenuVisible] = useState(false);
-  const [watchingWithNamesDraft, setWatchingWithNamesDraft] = useState<string[]>([]);
-  const [watchingWithNameInput, setWatchingWithNameInput] = useState("");
+  const [isStatusMenuVisible, setIsStatusMenuVisible] = useState(shortcut === "tracking");
   const [credits, setCredits] = useState<ShowCredits | null>(null);
   const [isLoadingCredits, setIsLoadingCredits] = useState(false);
-  const watchingWithNameInputRef = useRef<TextInput>(null);
   const [isMarkingShow, setIsMarkingShow] = useState(false);
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [trackingNotice, setTrackingNotice] = useState<string | null>(null);
@@ -2353,7 +2357,6 @@ export function ShowDetailScreen() {
     setTrackingError(null);
     setOptimisticTrackingStatus(nextStatus);
     setOptimisticIsInWatchlist(true);
-    setIsStatusMenuVisible(false);
     try {
       if (!isInWatchlist && show.mediaType === "anime") {
         await addAnimeToWatchlistWithRelations(payload);
@@ -2366,7 +2369,8 @@ export function ShowDetailScreen() {
         watchingWithNames: companionOptions?.watchingWithNames,
       });
       setOptimisticTrackingStatus(savedTracking.status);
-      if (!isInWatchlist) confirmTrackingChange();
+      setIsStatusMenuVisible(false);
+      if (!isInWatchlist || isStatusMenuVisible) confirmTrackingChange();
       return true;
     } catch (mutationError) {
       console.error("Failed to update watch status", mutationError);
@@ -2379,47 +2383,17 @@ export function ShowDetailScreen() {
     }
   };
 
-  const handleAddWatchingWithName = () => {
-    if (!watchingWithNameInput.trim()) return;
-
-    setWatchingWithNamesDraft((currentNames) =>
-      normalizeWatchingWithNames([...currentNames, watchingWithNameInput])
-    );
-    setWatchingWithNameInput("");
-    watchingWithNameInputRef.current?.focus();
-  };
-
-  const handleRemoveWatchingWithName = (nameToRemove: string) => {
-    setWatchingWithNamesDraft((currentNames) =>
-      currentNames.filter((name) => name !== nameToRemove)
-    );
-  };
-
-  const handleSetWatchingWithOthers = () => {
-    void handleSetTrackingStatus("watching", {
-      watchingWithOthers: true,
-      watchingWithNames: normalizeWatchingWithNames([
-        ...watchingWithNamesDraft,
-        watchingWithNameInput,
-      ]),
-    });
-  };
-
-  const handleSelectStatusFromMenu = (nextStatus: ShowTrackingStatus) => {
-    void handleSetTrackingStatus(nextStatus);
-  };
-
-  const openTrackingEditor = useCallback(() => {
-    setWatchingWithNamesDraft(tracking?.watchingWithNames ?? []);
-    setWatchingWithNameInput("");
+  const openTrackingEditor = () => {
+    setTrackingError(null);
     setIsStatusMenuVisible(true);
-  }, [tracking?.watchingWithNames]);
+  };
 
-  const openShowShare = useCallback(() => {
-    if (show) {
-      setShareCollection({ title: show.title, context: "Single show", shows: [toShareShow(show, show.id)] });
-    }
-  }, [show]);
+  const singleShowShare = useMemo(() => show ? {
+    title: show.title,
+    context: "Single show",
+    shows: [toShareShow(show, show.id)],
+  } : null, [show]);
+  const openShowShare = () => setShareCollection(singleShowShare);
 
   const handleOpenStatusMenu = () => {
     if (!isInWatchlist && show?.mediaType !== "movie") {
@@ -2429,17 +2403,9 @@ export function ShowDetailScreen() {
     openTrackingEditor();
   };
 
-  const handledPosterAction = useRef<string | null>(null);
   useEffect(() => {
-    if (Platform.OS === "web" || !show || !posterAction || handledPosterAction.current === id) return;
-    if (posterAction === "share") {
-      handledPosterAction.current = id;
-      openShowShare();
-    } else if (posterAction === "tracking" && canTrackShow && trackingLoaded) {
-      handledPosterAction.current = id;
-      openTrackingEditor();
-    }
-  }, [canTrackShow, id, openShowShare, openTrackingEditor, posterAction, show, trackingLoaded]);
+    if (posterAction) router.setParams({ posterAction: undefined });
+  }, [posterAction, router]);
 
   const handleAddToWatchlist = () => {
     if (!show) return;
@@ -2491,6 +2457,11 @@ export function ShowDetailScreen() {
     });
   };
 
+  const cancelRemoval = useRef<View>(null);
+  useEffect(() => {
+    if (removeLibraryPrompt) cancelRemoval.current?.focus();
+  }, [removeLibraryPrompt]);
+
   const handleResolveRemoveLibraryPrompt = (didConfirm: boolean) => {
     removeLibraryPromptResolveRef.current?.(didConfirm);
     removeLibraryPromptResolveRef.current = null;
@@ -2511,6 +2482,7 @@ export function ShowDetailScreen() {
   };
 
   const handleRemoveFromStatusMenu = async () => {
+    if (!(await confirmRemoveFromLibrary())) return;
     const didRemove = await handleRemoveFromWatchlist();
     if (didRemove) {
       setIsStatusMenuVisible(false);
@@ -2595,6 +2567,7 @@ export function ShowDetailScreen() {
           });
         }
       }
+      selectionFeedback();
     } catch (mutationError) {
       console.error("Failed to update episode", mutationError);
       if (action === "toggle") {
@@ -2704,6 +2677,7 @@ export function ShowDetailScreen() {
         );
       }
 
+      selectionFeedback();
       return true;
     } catch (mutationError) {
       console.error("Failed to mark episodes watched", mutationError);
@@ -4286,9 +4260,11 @@ export function ShowDetailScreen() {
   }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show]);
 
   const cleanedShowTitle = cleanRichText(show?.title) || show?.title || "";
+  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, isDesktop ? 330 : 196, {
+    floating: isDesktop || !isOverlayDetailRoute,
+  });
   const cleanedShowOverview =
     cleanRichText(show?.overview) || "No overview available yet.";
-  const showPosterUrl = toHttpsImageUrl(show?.posterUrl);
 
   const detailScreenEdges: ComponentProps<typeof ScreenWrapper>["edges"] =
     isOverlayDetailRoute ? [] : ["top"];
@@ -4299,11 +4275,104 @@ export function ShowDetailScreen() {
     }
 
     return (
-      <OverlayDetailFrame onClose={closeOverlayDetailRoute}>
+      <OverlayDetailFrame compactTitle={compactTitle} onClose={closeOverlayDetailRoute}>
         {content}
       </OverlayDetailFrame>
     );
   };
+
+  const editorLoading = !show || !trackingLoaded;
+  const savingStatus = isSettingStatus || isRemovingFromWatchlist;
+  const closeStatusEditor = () => {
+    if (savingStatus) return;
+    if (removeLibraryPrompt) handleResolveRemoveLibraryPrompt(false);
+    setIsStatusMenuVisible(false);
+  };
+  const editorTitle = removeLibraryPrompt ? "Remove this title?" : showMediaType === "movie" ? "Movie status" : "Edit tracking";
+  const trackingSheet = (
+    <Sheet
+      visible={isStatusMenuVisible || !!removeLibraryPrompt}
+      onClose={closeStatusEditor}
+      onDismiss={shortcut === "tracking" ? closeOverlayDetailRoute : undefined}
+      label={editorTitle}
+      dismissible={!savingStatus}
+      avoidKeyboard
+    >
+      <SheetHeader
+        title={editorTitle}
+        detail={cleanedShowTitle}
+        detailPlacement="stacked"
+        onClose={closeStatusEditor}
+        closeLabel={removeLibraryPrompt ? "Dismiss removal" : "Close tracking editor"}
+      />
+      {removeLibraryPrompt ? (
+        <SheetScrollView className="shrink" contentContainerClassName="gap-2 px-dialog-gutter pb-dialog-gutter">
+          <Text className="mb-3 text-[15px] leading-relaxed text-text-secondary">{removeLibraryPrompt.message}</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => handleResolveRemoveLibraryPrompt(true)}
+            className="min-h-12 items-center justify-center rounded-2xl bg-primary/15 py-3 active:bg-primary/20"
+          >
+            <Text className="text-base font-title text-red-400">Remove from Library</Text>
+          </Pressable>
+          <Pressable
+            ref={cancelRemoval}
+            accessibilityRole="button"
+            onPress={() => handleResolveRemoveLibraryPrompt(false)}
+            className="min-h-12 items-center justify-center rounded-2xl bg-bg-elevated py-3 active:bg-white/10"
+          >
+            <Text className="text-base font-label text-white">Cancel</Text>
+          </Pressable>
+        </SheetScrollView>
+      ) : null}
+      {trackingError && !removeLibraryPrompt ? (
+        <Text accessibilityRole="alert" className="mx-dialog-gutter mb-3 text-sm text-red-400">{trackingError}</Text>
+      ) : null}
+      {editorLoading ? (
+        <View className="min-h-40 items-center justify-center"><BrandLoader /></View>
+      ) : !canTrackShow ? (
+        <Text className="p-dialog-gutter text-base text-text-secondary">Tracking is unavailable for this title.</Text>
+      ) : (
+        <TrackingOptions
+          hidden={!!removeLibraryPrompt}
+          options={statusMenuOptions}
+          current={isInWatchlist ? activeTrackingStatusForMenu : null}
+          busy={isStatusMenuBusy}
+          inLibrary={isInWatchlist}
+          movie={showMediaType === "movie"}
+          shared={tracking?.watchingWithOthers === true}
+          names={tracking?.watchingWithNames}
+          hasProgress={watchedEpisodesCount > 0}
+          onSelect={(status) => void handleSetTrackingStatus(status)}
+          onShareWatch={(names) => void handleSetTrackingStatus("watching", {
+            watchingWithOthers: true,
+            watchingWithNames: names,
+          })}
+          onRemove={() => void handleRemoveFromStatusMenu()}
+        />
+      )}
+    </Sheet>
+  );
+
+  if (shortcut && !error && (isLoading || show)) {
+    if (shortcut === "tracking") return trackingSheet;
+    const close = () => setShortcutOpen(false);
+    return shortcut === "list" ? (
+      <AddToListModal
+        visible={shortcutOpen}
+        show={show}
+        onClose={close}
+        onDismiss={closeOverlayDetailRoute}
+      />
+    ) : (
+      <ShareModal
+        loading={shortcutOpen && !show}
+        collection={shortcutOpen ? singleShowShare : null}
+        onClose={close}
+        onDismiss={closeOverlayDetailRoute}
+      />
+    );
+  }
 
   if (isLoading) {
     return wrapShowDetail(
@@ -4320,7 +4389,7 @@ export function ShowDetailScreen() {
     return wrapShowDetail(
       <ScreenWrapper contentClassName="px-page-gutter py-6" edges={detailScreenEdges}>
         <View className="rounded-xl border-2 border-primary/30 bg-primary/10 p-6">
-          <Text className="text-lg font-semibold text-primary">Error</Text>
+          <Text className="text-lg font-title text-primary">Error</Text>
           <Text className="mt-2 text-sm text-text-secondary">{error}</Text>
         </View>
       </ScreenWrapper>
@@ -4342,21 +4411,19 @@ export function ShowDetailScreen() {
       <SheetScrollView
         className="flex-1"
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-        showsVerticalScrollIndicator={true}
-        bounces={false}
+        onScroll={onDetailScroll}
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
       >
         {/* Hero Section */}
         <ShowHeader
-          backdropUrl={show.backdropUrl}
+          backdropUrl={show.backdropUrl || show.posterUrl}
           posterUrl={show.posterUrl}
           title={cleanedShowTitle}
           mediaType={show.mediaType}
           firstAired={show.firstAired}
           rating={show.rating}
           isDesktop={isDesktop}
-          showBackButton={!isOverlayDetailRoute || isDesktop}
-          backButtonVariant={isOverlayDetailRoute ? "close" : "back"}
-          backFallbackHref="/home"
           actionSlot={
             canTrackShow ? (
               <ShowActionBar
@@ -4395,7 +4462,7 @@ export function ShowDetailScreen() {
 
         {/* Main Content */}
         <View
-          className={`${isDesktop ? "px-8" : "px-page-gutter"} ${show.mediaType === "movie" ? "pt-4" : "pt-6"} pb-8`}
+          className={`${isDesktop ? "px-8 pt-6" : "-mt-6 rounded-t-[26px] bg-bg-base px-page-gutter pt-3"} pb-8`}
         >
           <View className={`mx-auto w-full ${isDesktop ? "max-w-4xl" : ""}`}>
           {/* Movie Watch & Library Actions - Above the fold, directly below hero */}
@@ -4514,54 +4581,25 @@ export function ShowDetailScreen() {
             isLoadingCredits={isLoadingCredits}
             renderOverview={(inCard) => (
               <>
-                {/* Overview & Poster Row (Mobile Only) */}
-                {!isDesktop && (
-                  <View className={`${inCard ? "mb-4" : "mb-6"} flex-row gap-4`}>
-                    {showPosterUrl && (
-                      <View
-                        className="overflow-hidden rounded-lg border-2 border-border-default shadow-lg"
-                        style={{ width: 100, height: 150 }}
-                      >
-                        <Image
-                          source={{ uri: showPosterUrl }}
-                          className="h-full w-full"
-                          resizeMode="cover"
-                        />
-                      </View>
-                    )}
-                    <View className="flex-1">
-                      <Text className="text-sm leading-relaxed text-text-secondary">
-                        {cleanedShowOverview}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-
-                {/* Desktop Overview */}
-                {isDesktop && (
-                  <View className={inCard ? "mb-5" : "mb-8 max-w-3xl"}>
-                    <Text className="text-base leading-relaxed text-text-secondary">
-                      {cleanedShowOverview}
-                    </Text>
-                  </View>
-                )}
-
+                <Text className="mb-4 max-w-3xl text-[16px] leading-[24px] text-text-secondary">
+                  {cleanedShowOverview}
+                </Text>
                 {/* Stats Row */}
                 <View className={`${inCard ? "" : "mb-6"} flex-row flex-wrap gap-2`}>
                   {show.genres?.slice(0, 4).map((genre) => (
                     <Badge key={genre} label={genre} variant="default" />
                   ))}
                   {show.mediaType !== "movie" && show.totalSeasons && (
-                    <Badge label={`${show.totalSeasons} Seasons`} variant="accent" />
+                    <Badge label={`${show.totalSeasons} Seasons`} variant="default" />
                   )}
                   {show.mediaType !== "movie" && show.totalEpisodes && (
-                    <Badge label={`${show.totalEpisodes} Episodes`} variant="accent" />
+                    <Badge label={`${show.totalEpisodes} Episodes`} variant="default" />
                   )}
                   {show.mediaType === "movie" && show.episodeRuntime && (
                     <Badge label={`${show.episodeRuntime} min`} variant="default" />
                   )}
                   {show.mediaType !== "movie" && show.episodeRuntime && (
-                    <Badge label={`${show.episodeRuntime}m avg`} variant="default" />
+                    <Badge label={`${show.episodeRuntime} min avg`} variant="default" />
                   )}
                 </View>
               </>
@@ -4570,12 +4608,12 @@ export function ShowDetailScreen() {
 
           {/* Progress Section - Hide for movies */}
           {canTrackShow && show.mediaType !== "movie" && (
-            <View className="mb-6 rounded-xl border-2 border-border-default bg-bg-surface p-5">
+            <View className="mb-6 rounded-[20px] bg-bg-surface p-4">
               <View className="mb-3 flex-row items-center justify-between">
-                <Text className="text-sm font-semibold text-text-primary">
-                  Watch Progress
+                <Text className="text-base font-title text-text-primary">
+                  Watch progress
                 </Text>
-                <Text className="text-sm font-bold text-primary">
+                <Text className="text-sm font-semibold text-text-secondary">
                   {watchableEpisodeCount
                     ? `${clampedWatchedEpisodesCount}/${watchableEpisodeCount}`
                     : clampedWatchedEpisodesCount}{" "}
@@ -4584,7 +4622,7 @@ export function ShowDetailScreen() {
               </View>
               <ProgressBar
                 progress={watchProgressRatio}
-                height={8}
+                height={5}
                 animated
                 tone={getProgressTone({
                   progress: watchProgressRatio,
@@ -4697,7 +4735,7 @@ export function ShowDetailScreen() {
               <View className="mb-3 flex-row items-center justify-between">
                 <Text
                   className="text-lg text-text-primary"
-                  style={{ fontFamily: "Courier New", fontWeight: "900" }}
+                  style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
                 >
                   Related Anime
                 </Text>
@@ -4797,7 +4835,7 @@ export function ShowDetailScreen() {
                           </Text>
                           <View className="flex-row flex-wrap gap-1">
                             {relationLabel ? (
-                              <Badge label={relationLabel} variant="accent" />
+                              <Badge label={relationLabel} variant="default" />
                             ) : null}
                             {statusLabel ? <Badge label={statusLabel} variant="default" /> : null}
                           </View>
@@ -4866,9 +4904,9 @@ export function ShowDetailScreen() {
               <View className="mb-4 flex-row flex-wrap items-center justify-between gap-3">
                 <Text
                   className="text-xl text-text-primary"
-                  style={{ fontFamily: "Courier New", fontWeight: "900" }}
+                  style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
                 >
-                  Seasons & Episodes
+                  Seasons
                 </Text>
                 {canMarkShowWatchedFromActionBar ? (
                   <Pressable
@@ -4876,7 +4914,7 @@ export function ShowDetailScreen() {
                     disabled={!canTrackShow || isMarkingShow}
                     accessibilityRole="button"
                     accessibilityLabel="Mark all episodes watched"
-                    className="min-h-[36px] flex-row items-center gap-1.5 rounded-lg border border-border-default bg-bg-surface px-3 py-2"
+                    className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-bg-surface px-3 py-2"
                     style={({ pressed }) => ({
                       opacity: !canTrackShow || isMarkingShow ? 0.45 : pressed ? 0.84 : 1,
                     })}
@@ -4886,8 +4924,8 @@ export function ShowDetailScreen() {
                     ) : (
                       <Ionicons name="checkmark-done-outline" size={15} color="#a1a1aa" />
                     )}
-                    <Text className="text-[11px] font-bold uppercase text-text-secondary">
-                      {isMarkingShow ? "Saving" : "Mark All Watched"}
+                    <Text className="text-[13px] font-semibold text-text-secondary">
+                      {isMarkingShow ? "Saving" : "Mark all watched"}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -4911,6 +4949,8 @@ export function ShowDetailScreen() {
 
                   return (
                     <SeasonAccordion
+                      showSummaries={showSummaries}
+                      onToggleSummaries={() => setShowSummaries(value => !value)}
                       key={season.seasonNumber}
                       seasonNumber={season.seasonNumber}
                       name={season.name || ""}
@@ -4947,6 +4987,9 @@ export function ShowDetailScreen() {
         </View>
         {drawerBottomInset > 0 ? <View style={{ height: drawerBottomInset }} /> : null}
       </SheetScrollView>
+      {!isOverlayDetailRoute ? (
+        <DetailTitleBar floating backHref="/home">{compactTitle}</DetailTitleBar>
+      ) : null}
 
       <Sheet
         visible={!!nextSeasonPrompt && !isCatchUpSheetMounted}
@@ -5076,7 +5119,7 @@ export function ShowDetailScreen() {
           closeLabel="Close watch options"
         />
 
-        <View className="gap-2 p-dialog-gutter">
+        <View className="mx-dialog-gutter mb-4 mt-2 overflow-hidden rounded-[20px] bg-bg-elevated">
           {watchActionTarget?.kind === "episode" && watchActionTarget.unwatchOnly ? (
             isWatchActionRunning ? (
               <View className="flex-row items-center justify-center gap-2 py-3.5">
@@ -5088,7 +5131,7 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("rewatch")}
-              className="items-center justify-center rounded-xl border border-border-default bg-bg-base py-3.5 active:bg-bg-elevated"
+              className="min-h-14 justify-center px-4 py-3.5 active:bg-white/10"
             >
               {isWatchActionRunning ? (
                 <View className="flex-row items-center gap-2">
@@ -5096,7 +5139,7 @@ export function ShowDetailScreen() {
                   <Text className="font-semibold text-text-secondary">Processing...</Text>
                 </View>
               ) : (
-                <Text className="font-semibold text-text-primary">Rewatch</Text>
+                <Text className="text-base font-medium text-text-primary">Rewatch</Text>
               )}
             </Pressable>
           )}
@@ -5104,12 +5147,12 @@ export function ShowDetailScreen() {
           <Pressable
             disabled={isWatchActionRunning}
             onPress={() => void handleWatchActionChoice("not_watched")}
-            className="items-center justify-center rounded-xl border border-border-default bg-bg-base py-3.5 active:bg-bg-elevated"
+            className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-white/10"
           >
-            <Text className="font-semibold text-text-secondary">
+            <Text className="text-base font-medium text-text-primary">
               {watchActionTarget?.kind === "show" && show?.mediaType === "anime"
-                ? "Mark This Title Not Watched"
-                : "Mark Not Watched"}
+                ? "Mark title unwatched"
+                : "Mark unwatched"}
             </Text>
           </Pressable>
 
@@ -5117,12 +5160,12 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("not_watched_from")}
-              className="items-center justify-center rounded-xl border border-primary/35 bg-primary/10 py-3 active:bg-primary/15"
+              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
             >
-              <Text className="font-semibold text-primary">
-                Mark This & Later Not Watched
+              <Text className="text-base font-medium text-red-400">
+                Unwatch from here
               </Text>
-              <Text className="mt-0.5 text-xs text-text-secondary">
+              <Text className="mt-0.5 text-sm text-text-secondary">
                 {`Also unwatches ${watchActionTarget.laterWatchedCount} later episode${watchActionTarget.laterWatchedCount === 1 ? "" : "s"}`}
               </Text>
             </Pressable>
@@ -5132,21 +5175,13 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("not_watched_related")}
-              className="items-center justify-center rounded-xl border border-primary/35 bg-primary/10 py-3.5 active:bg-primary/15"
+              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
             >
-              <Text className="font-semibold text-primary">
-                Mark Entire Franchise Not Watched
+              <Text className="text-base font-medium text-red-400">
+                Mark franchise unwatched
               </Text>
             </Pressable>
           ) : null}
-
-          <Pressable
-            disabled={isWatchActionRunning}
-            onPress={() => setWatchActionTarget(null)}
-            className="items-center justify-center rounded-xl py-2"
-          >
-            <Text className="text-sm text-text-muted">Cancel</Text>
-          </Pressable>
         </View>
       </Sheet>
 
@@ -5297,277 +5332,7 @@ export function ShowDetailScreen() {
         </View>
       </Sheet>
 
-      <Modal
-        visible={!!removeLibraryPrompt}
-        transparent
-        animationType="fade"
-        onRequestClose={() => handleResolveRemoveLibraryPrompt(false)}
-      >
-        <DialogBackdrop>
-          <Pressable
-            className="absolute inset-0"
-            focusable={false}
-            style={{ outlineWidth: 0, outlineStyle: "solid", outlineColor: "transparent" }}
-            onPress={() => handleResolveRemoveLibraryPrompt(false)}
-          />
-
-          <View className="dialog-panel max-w-confirmation">
-            <View className="dialog-header">
-              <View className="flex-row items-center gap-2">
-                <View className="size-8 items-center justify-center rounded-full border border-primary/35 bg-primary/10">
-                  <Ionicons name="trash-outline" size={16} color="#ef4444" />
-                </View>
-                <Text className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
-                  Remove from Library
-                </Text>
-              </View>
-              <Text className="mt-3 text-lg font-black text-text-primary">
-                Remove this title?
-              </Text>
-              <Text className="mt-2 text-sm leading-relaxed text-text-secondary">
-                {removeLibraryPrompt?.message}
-              </Text>
-            </View>
-
-            <View className="gap-2 p-dialog-gutter">
-              <Pressable
-                onPress={() => handleResolveRemoveLibraryPrompt(true)}
-                className="items-center justify-center rounded-xl border border-primary/40 bg-primary/15 py-3.5 active:bg-primary/20"
-              >
-                <Text className="font-semibold text-primary">Remove from Library</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => handleResolveRemoveLibraryPrompt(false)}
-                className="items-center justify-center rounded-xl border border-border-default bg-bg-base py-3.5 active:bg-bg-elevated"
-              >
-                <Text className="font-semibold text-text-secondary">Cancel</Text>
-              </Pressable>
-            </View>
-          </View>
-        </DialogBackdrop>
-      </Modal>
-
-      <Sheet visible={isStatusMenuVisible} onClose={() => setIsStatusMenuVisible(false)} label="Edit tracking" dismissible={!isStatusMenuBusy} avoidKeyboard>
-        {/* The selected option below already shows the current status. */}
-        <SheetHeader
-          title={showMediaType === "movie" ? "Movie status" : "Edit tracking"}
-          detail={!trackingLoaded ? "Loading..." : cleanedShowTitle}
-          detailPlacement="stacked"
-          onClose={() => setIsStatusMenuVisible(false)}
-          closeLabel="Close tracking editor"
-        />
-
-        <SheetScrollView keyboardShouldPersistTaps="handled" className="shrink" contentContainerClassName="gap-2 p-dialog-gutter">
-          {showMediaType !== "movie" ? (
-            <View
-              className={`rounded-xl border px-3 py-3 ${
-                tracking?.watchingWithOthers
-                  ? "border-primary/60 bg-primary/15"
-                  : "border-border-default bg-bg-base"
-              }`}
-            >
-              <View className="flex-row items-center gap-3">
-                <View className="flex-1">
-                  <Text
-                    className={`text-sm font-semibold ${
-                      tracking?.watchingWithOthers ? "text-primary" : "text-text-primary"
-                    }`}
-                  >
-                    Watching with others
-                  </Text>
-                  <Text className="mt-0.5 text-xs text-text-secondary">
-                    Keep this show together in one Home section.
-                  </Text>
-                </View>
-                <Ionicons
-                  name={tracking?.watchingWithOthers ? "radio-button-on" : "radio-button-off"}
-                  size={18}
-                  color={tracking?.watchingWithOthers ? "#ef4444" : "#71717a"}
-                />
-              </View>
-              {watchingWithNamesDraft.length > 0 ? (
-                <View className="mt-3 flex-row flex-wrap gap-2">
-                  {watchingWithNamesDraft.map((name) => (
-                    <View
-                      key={name.toLowerCase()}
-                      className="flex-row items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 py-1 pl-2.5 pr-1.5"
-                    >
-                      <Text className="text-xs font-semibold text-text-primary">{name}</Text>
-                      <Pressable
-                        disabled={isStatusMenuBusy}
-                        onPress={() => handleRemoveWatchingWithName(name)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${name}`}
-                        hitSlop={6}
-                        className="rounded-full"
-                        style={({ pressed }) => ({
-                          opacity: isStatusMenuBusy ? 0.45 : pressed ? 0.65 : 1,
-                        })}
-                      >
-                        <Ionicons name="close-circle" size={17} color="#a1a1aa" />
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-              <View className="mt-3 flex-row items-center gap-2">
-                <TextInput
-                  ref={watchingWithNameInputRef}
-                  value={watchingWithNameInput}
-                  onChangeText={setWatchingWithNameInput}
-                  onSubmitEditing={handleAddWatchingWithName}
-                  // Native reads submitBehavior; react-native-web only reads blurOnSubmit.
-                  submitBehavior="submit"
-                  blurOnSubmit={false}
-                  placeholder="Add a person's name"
-                  placeholderTextColor="#71717a"
-                  editable={
-                    !isStatusMenuBusy &&
-                    watchingWithNamesDraft.length < MAX_WATCHING_WITH_NAMES
-                  }
-                  accessibilityLabel="Name of person you are watching with"
-                  returnKeyType="done"
-                  className="min-w-0 flex-1 rounded-lg border border-border-default bg-bg-base px-3 py-2.5 text-[14px] text-text-primary"
-                />
-                <Pressable
-                  disabled={
-                    isStatusMenuBusy ||
-                    !watchingWithNameInput.trim() ||
-                    watchingWithNamesDraft.length >= MAX_WATCHING_WITH_NAMES
-                  }
-                  onPress={handleAddWatchingWithName}
-                  accessibilityRole="button"
-                  accessibilityLabel="Add person"
-                  accessibilityState={{
-                    disabled:
-                      isStatusMenuBusy ||
-                      !watchingWithNameInput.trim() ||
-                      watchingWithNamesDraft.length >= MAX_WATCHING_WITH_NAMES,
-                  }}
-                  className="rounded-lg border border-primary/50 bg-primary/10 px-3 py-2.5"
-                  style={({ pressed }) => ({
-                    opacity:
-                      isStatusMenuBusy ||
-                      !watchingWithNameInput.trim() ||
-                      watchingWithNamesDraft.length >= MAX_WATCHING_WITH_NAMES
-                        ? 0.45
-                        : pressed
-                          ? 0.75
-                          : 1,
-                  })}
-                >
-                  <Text className="text-xs font-black uppercase tracking-[0.8px] text-primary">
-                    Add
-                  </Text>
-                </Pressable>
-              </View>
-              <Text className="mt-1.5 text-[11px] text-text-muted">
-                Add up to five people. Each name can be removed separately.
-              </Text>
-              <Pressable
-                disabled={isStatusMenuBusy}
-                onPress={handleSetWatchingWithOthers}
-                accessibilityRole="button"
-                accessibilityLabel="Save watching with others status"
-                className="mt-3 items-center rounded-lg bg-primary px-3 py-2.5"
-                style={({ pressed }) => ({
-                  opacity: isStatusMenuBusy ? 0.45 : pressed ? 0.9 : 1,
-                })}
-              >
-                <Text className="text-xs font-black uppercase tracking-[1px] text-white">
-                  {tracking?.watchingWithOthers ? "Save people" : "Save shared watch"}
-                </Text>
-              </Pressable>
-              {tracking?.watchingWithOthers ? (
-                <Pressable
-                  disabled={isStatusMenuBusy}
-                  onPress={() => handleSelectStatusFromMenu("watching")}
-                  accessibilityRole="button"
-                  accessibilityLabel={watchedEpisodesCount > 0 ? "Move to regular Watching" : "Move to Haven't started"}
-                  accessibilityState={{ disabled: isStatusMenuBusy }}
-                  className="mt-2 items-center rounded-lg border border-border-default bg-bg-base px-3 py-2.5"
-                  style={({ pressed }) => ({
-                    opacity: isStatusMenuBusy ? 0.45 : pressed ? 0.75 : 1,
-                  })}
-                >
-                  <Text className="text-xs font-bold text-text-secondary">
-                    {watchedEpisodesCount > 0 ? "Move to regular Watching" : "Move to Haven't started"}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-
-          {statusMenuOptions.map((option) => {
-            const isActive =
-              isInWatchlist &&
-              activeTrackingStatusForMenu === option.value &&
-              !(option.value === "watching" && tracking?.watchingWithOthers);
-            const title = option.label;
-            const description = option.description;
-            return (
-              <Pressable
-                key={option.value}
-                disabled={isStatusMenuBusy}
-                onPress={() => {
-                  void handleSelectStatusFromMenu(option.value);
-                }}
-                className={`flex-row items-center gap-3 rounded-xl border px-3 py-3 ${
-                  isActive
-                    ? "border-primary/60 bg-primary/15"
-                    : "border-border-default bg-bg-base"
-                }`}
-                style={({ pressed }) => ({
-                  opacity: isStatusMenuBusy ? 0.45 : pressed ? 0.9 : 1,
-                })}
-              >
-                <View className="flex-1">
-                  <Text
-                    className={`text-sm font-semibold ${
-                      isActive ? "text-primary" : "text-text-primary"
-                    }`}
-                  >
-                    {title}
-                  </Text>
-                  <Text className="mt-0.5 text-xs text-text-secondary">
-                    {description}
-                  </Text>
-                </View>
-                <Ionicons
-                  name={isActive ? "radio-button-on" : "radio-button-off"}
-                  size={18}
-                  color={isActive ? "#ef4444" : "#71717a"}
-                />
-              </Pressable>
-            );
-          })}
-
-          {isInWatchlist ? (
-            <Pressable
-              disabled={isStatusMenuBusy}
-              onPress={() => {
-                void handleRemoveFromStatusMenu();
-              }}
-              className="items-center justify-center rounded-xl border border-primary/35 bg-primary/10 py-3"
-              style={({ pressed }) => ({
-                opacity: isStatusMenuBusy ? 0.45 : pressed ? 0.85 : 1,
-              })}
-            >
-              <Text className="font-semibold text-primary">Remove from Library</Text>
-            </Pressable>
-          ) : null}
-
-          {isStatusMenuBusy ? (
-            <View className="flex-row items-center justify-center gap-2 py-1">
-              <BrandLoader compact />
-              <Text className="text-xs text-text-secondary">Saving...</Text>
-            </View>
-          ) : null}
-        </SheetScrollView>
-      </Sheet>
-
-      {/* Add to List Modal */}
+      {trackingSheet}
       <ShareModal collection={shareCollection} onClose={() => setShareCollection(null)} />
       <AddToListModal
         visible={isAddToListModalVisible}

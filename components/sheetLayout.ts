@@ -5,7 +5,7 @@ import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
 /** Share of the window a tall sheet covers. The page above it stays visible so it reads as a drawer. */
 export const SHEET_TALL_DETENT = 0.82;
-export const SHEET_CORNER_RADIUS = 28;
+export const SHEET_CORNER_RADIUS = 32;
 /** Minimum gap between the status bar and the top of a sheet. */
 const SHEET_MIN_TOP_GAP = 16;
 /** Each drawer opened from inside another starts this much lower, so the one beneath stays visible. */
@@ -42,6 +42,7 @@ export type SheetProps = PropsWithChildren<{
 }>;
 
 export type SheetRouteFrameProps = {
+  compactTitle?: ReactNode;
   children: ReactNode;
   onClose: () => void;
   label: string;
@@ -50,6 +51,8 @@ export type SheetRouteFrameProps = {
   closeLabel?: string;
   /** Desktop web only: dock the panel to the right edge. */
   alignEnd?: boolean;
+  /** Keep the close control opposite any actions over the artwork. */
+  desktopCloseSide?: "left" | "right";
 };
 
 export function useSheetMetrics() {
