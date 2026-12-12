@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Link } from "expo-router";
 import { deviceStorage } from "@/lib/auth/token-storage";
-import { freshFirst, rotate } from "@/lib/recommendation-rotation";
+import { freshFirst, readRecent, rememberBatch, rotate, type RecTab } from "@/lib/recommendation-rotation";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -35,8 +35,6 @@ import {
 import { getAniListRecommendations } from "@/lib/api/anilist";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
-
-type RecTab = "all" | "tv" | "anime" | "movie";
 
 type TrackedDisplayState = {
   status: string;
@@ -599,7 +597,7 @@ export function RecommendationsScreen() {
         if (signal.aborted) return;
         history.current.set(activeTab, {
           turn: Number.isSafeInteger(position) && position > 0 ? position : 0,
-          batches: [],
+          batches: isWeb ? readRecent(activeTab) : [],
         });
       }
       const previous = history.current.get(activeTab)!;
@@ -769,7 +767,7 @@ export function RecommendationsScreen() {
         const hiddenTrackedItems = trackedStateByKeyRef.current;
         const eligible = (items: NormalizedShow[]) => {
           const filtered = filterTrackedRecommendations(items, hiddenTrackedItems);
-          if (refresh) return freshFirst(filtered, previous.batches, getRecommendationItemKey, turn);
+          if (!isLoadMore && previous.batches.length) return freshFirst(filtered, previous.batches, getRecommendationItemKey, turn);
           return isLoadMore ? filtered : rotate(filtered, turn);
         };
         const visibleTvRecs = eligible(tvRecs);
@@ -788,7 +786,7 @@ export function RecommendationsScreen() {
         if (!isLoadMore && batch.length) {
           history.current.set(activeTab, {
             turn,
-            batches: [...previous.batches.slice(-2), batch.slice(0, 48).map(getRecommendationItemKey)],
+            batches: rememberBatch(activeTab, previous.batches, batch.slice(0, 48).map(getRecommendationItemKey)),
           });
         }
 
@@ -903,6 +901,7 @@ export function RecommendationsScreen() {
   }, [
     activeTab,
     isTrackedLibraryLoading,
+    isWeb,
     seedShowsEmpty,
     seedShowsReady,
   ]);

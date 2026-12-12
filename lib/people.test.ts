@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parsePersonId, castRole, jobRole, groupCredits, newestFirst, plainBio, type Credit } from "./people";
-import { rotate, freshFirst } from "./recommendation-rotation";
+import { rotate, freshFirst, clearRecent, readRecent, rememberBatch } from "./recommendation-rotation";
 import { normalizeAniListCredits } from "./api/credits";
 
 test("person links only accept scoped, positive, safe IDs and never a character ID", () => {
@@ -60,6 +60,33 @@ test("plain biographies remove spoilers, markup and link-only lines", () => {
     "Actor & writer",
   );
   assert.equal(plainBio("Actor ~!hidden"), "Actor");
+});
+
+test("tab history stays bounded and scoped, survives reload, and clears on sign out", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const values = new Map<string, string>();
+  try {
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+      getItem: (key: string) => values.get(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    } });
+    for (let n = 0; n < 5; n++) rememberBatch("all", readRecent("all"), Array(60).fill(String(n)));
+    assert.deepEqual(readRecent("all").map((b) => [b[0], b.length]), [["2", 48], ["3", 48], ["4", 48]]);
+    assert.deepEqual(readRecent("anime"), []);
+    assert.deepEqual(freshFirst(["4", "3", "1", "2"], readRecent("all"), (id) => id, 0), ["1", "2", "3", "4"]);
+    values.set("showtracker.forYou.recent.anime", "[null]");
+    assert.deepEqual(readRecent("anime"), []);
+    clearRecent();
+    assert.equal(values.size, 0);
+    Object.defineProperty(globalThis, "sessionStorage", { get() { throw new Error("blocked"); } });
+    assert.deepEqual(readRecent("all"), []);
+    assert.deepEqual(rememberBatch("tv", [], ["1"]), [["1"]]);
+    clearRecent();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "sessionStorage", descriptor);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
 });
 
 test("refresh rotates without mutating seeds and recycles the oldest suggestions first", () => {
