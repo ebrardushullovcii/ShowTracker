@@ -10,14 +10,16 @@ export function isOwner(userId: string) {
 }
 
 export function approvalStatus(user: Doc<"users">) {
+  // Guests include old accounts with no status and accounts from the open rollout.
+  if (user.isAnonymous) return "pending";
+  if (isOwner(user._id)) return "approved";
   return user.approvalStatus ?? "approved";
 }
 
 export async function registrationRequiresApproval(ctx: QueryCtx | MutationCtx) {
   const settings = await ctx.db.query("registrationSettings")
     .withIndex("by_key", (q) => q.eq("key", "registration")).unique();
-  const defaultRequiresApproval = process.env.SHOWTRACKER_REQUIRE_APPROVAL_BY_DEFAULT !== "false";
-  return settings?.requireApproval ?? defaultRequiresApproval;
+  return settings?.requireApproval ?? true;
 }
 
 // The callback runs inside account creation's transaction. Rejecting an anonymous
@@ -30,11 +32,11 @@ export async function initializeAccountAccess(
     provider: { id: string };
   },
 ) {
+  if (provider.id === "anonymous") {
+    throw new ConvexError("Guest access is disabled. Please register with an email address.");
+  }
   if (existingUserId !== null) return;
   const restricted = await registrationRequiresApproval(ctx);
-  if (restricted && provider.id === "anonymous") {
-    throw new ConvexError("New accounts require approval. Please register with an email address.");
-  }
   await ctx.db.patch(userId, {
     approvalStatus: restricted ? "pending" : "approved",
     ...(!restricted ? { approvedAt: Date.now() } : {}),
@@ -55,22 +57,26 @@ export async function requireOwner(ctx: QueryCtx | MutationCtx): Promise<Id<"use
     ctx.db.get(userId),
     ctx.db.query("accountDeletions").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
   ]);
-  if (!user || deletion) throw new ConvexError("This account is unavailable.");
+  if (!user || user.isAnonymous || deletion) throw new ConvexError("This account is unavailable.");
   return userId;
 }
 
 export async function requireApproved(ctx: QueryCtx | MutationCtx | ActionCtx): Promise<void> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) throw new ConvexError("Sign in to continue.");
-  // Signed claims avoid another users read on every existing-account request.
-  // Tokens minted before this rollout belong to grandfathered accounts.
-  if (identity.showtrackerApproval === "approved" || identity.showtrackerApproval === undefined) return;
+  // Approval can change during a session. Read the current account so that
+  // subscriptions also stop returning data when access is withdrawn.
   const userId = identityUserId(identity);
   const status = "db" in ctx
-    ? ((await ctx.db.get(userId))?.approvalStatus ?? null)
+    ? await getApprovalStatusForUser(ctx, userId)
     : await ctx.runQuery(internal.access.getApprovalStatus, { userId });
-  // A waiting token can use approval immediately, before its next token refresh.
-  if (status !== "approved" && !isOwner(userId)) {
+  if (status !== "approved") {
     throw new ConvexError("Your account is awaiting approval.");
   }
+}
+
+export async function getApprovalStatusForUser(ctx: QueryCtx, userId: Id<"users">) {
+  const user = await ctx.db.get(userId);
+  if (!user) return null;
+  return approvalStatus(user);
 }

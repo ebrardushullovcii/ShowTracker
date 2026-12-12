@@ -136,18 +136,6 @@ function SignInForm() {
         <button type="submit" className="tk-btn tk-btn-ink" disabled={form.isPending}>
           {form.isPending ? "Signing in..." : "Sign in"}
         </button>
-        {form.guestAllowed && (
-        <button
-          type="button"
-          className="tk-btn tk-btn-line"
-          disabled={form.isPending}
-          onClick={() => {
-            void form.handleAnonymousSignIn();
-          }}
-        >
-          Continue as guest
-        </button>
-        )}
       </div>
     </form>
   );
@@ -222,7 +210,7 @@ export function AuthTicket({ mode }: { mode: "signIn" | "signUp" }) {
       </header>
 
       <main className="tk-wrap tk-auth-main">
-        <p className="tk-kick">{isSignIn ? "Box office · Returning guests" : "Box office · Free admission"}</p>
+        <p className="tk-kick">{isSignIn ? "Box office · Welcome back" : "Box office · Free admission"}</p>
         <div className="tk-ticket tk-auth-ticket">
           {isSignIn ? <SignInForm /> : <RegisterForm />}
           <div className="tk-t-stub">

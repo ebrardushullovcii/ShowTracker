@@ -1,14 +1,13 @@
 import { convexAuth } from "@convex-dev/auth/server";
-import { Anonymous } from "@convex-dev/auth/providers/Anonymous";
 import { Password } from "@convex-dev/auth/providers/Password";
 import { mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { ACCESS_TOKEN_DURATION_MS } from "./lib/authPolicy";
 import type { MutationCtx } from "./_generated/server";
-import { approvalStatus, initializeAccountAccess, isOwner } from "./lib/accessPolicy";
+import { approvalStatus, initializeAccountAccess } from "./lib/accessPolicy";
 
 export const { auth, signIn, signOut, store } = convexAuth({
-  providers: [Password, Anonymous],
+  providers: [Password],
   callbacks: { afterUserCreatedOrUpdated: initializeAccountAccess },
   jwt: {
     durationMs: ACCESS_TOKEN_DURATION_MS,
@@ -18,7 +17,7 @@ export const { auth, signIn, signOut, store } = convexAuth({
       if (deletion) throw new Error("Account deletion is in progress.");
       const user = await (ctx.db as MutationCtx["db"]).get(userId);
       if (!user) throw new Error("Account is unavailable.");
-      return { showtrackerApproval: isOwner(userId) ? "approved" : approvalStatus(user) };
+      return { showtrackerApproval: approvalStatus(user) };
     },
   },
 });

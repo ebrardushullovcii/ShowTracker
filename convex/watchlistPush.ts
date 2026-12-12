@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
-import { isOwner } from "./lib/accessPolicy";
+import { approvalStatus } from "./lib/accessPolicy";
 import { mutation, query } from "./lib/approvedFunctions";
 import {
   cancelWatchlistPushCheck,
@@ -41,7 +41,7 @@ async function accountCanReceivePush(ctx: QueryCtx, userId: Id<"users">) {
     ctx.db.get(userId),
     ctx.db.query("accountDeletions").withIndex("by_user", q => q.eq("userId", userId)).first(),
   ]);
-  return !!user && !deletion && (user.approvalStatus !== "pending" || isOwner(userId));
+  return !!user && !deletion && approvalStatus(user) === "approved";
 }
 
 async function activePushDevices(ctx: QueryCtx, userId: Id<"users">, now: number) {

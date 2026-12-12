@@ -9,7 +9,6 @@ import { api } from "@/convex/_generated/api";
 
 export function useSignInForm() {
   const { signIn } = useAuthActions();
-  const policy = useQuery(api.access.registrationPolicy);
   const checkPasswordAccount = useMutation(api.auth.checkPasswordAccount);
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -86,23 +85,6 @@ export function useSignInForm() {
     }
   };
 
-  const handleAnonymousSignIn = async () => {
-    setIsPending(true);
-    setError(null);
-    setSuccess(null);
-
-    try {
-      const result = await signIn("anonymous");
-      handleAuthResult(result, {
-        fallback: "Failed to continue as guest. Please try again.",
-      });
-    } catch {
-      setError("Failed to continue as guest.");
-    } finally {
-      setIsPending(false);
-    }
-  };
-
   return {
     email,
     setEmail,
@@ -114,8 +96,6 @@ export function useSignInForm() {
     success,
     isPending,
     handleSignIn,
-    handleAnonymousSignIn,
-    guestAllowed: policy?.requireApproval === false,
   };
 }
 
