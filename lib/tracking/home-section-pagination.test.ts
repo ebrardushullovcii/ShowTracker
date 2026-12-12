@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   getSectionQueryLimit,
-  hasMoreSectionRows,
+  getSectionPagination,
   isNearScrollEnd,
 } from "./home-section-pagination";
 
@@ -53,9 +53,14 @@ test("each section query stays two pages ahead of its own visible rows", () => {
   assert.equal(getSectionQueryLimit(40, 8), 56);
 });
 
-test("a section has more rows while loaded rows are hidden or the feed filled its limit", () => {
-  assert.equal(hasMoreSectionRows({ visibleCount: 8, sectionLength: 20, loadedFeedLength: 20, queryLimit: 32 }), true);
-  assert.equal(hasMoreSectionRows({ visibleCount: 32, sectionLength: 32, loadedFeedLength: 32, queryLimit: 32 }), true);
-  assert.equal(hasMoreSectionRows({ visibleCount: 20, sectionLength: 20, loadedFeedLength: 20, queryLimit: 32 }), false);
-  assert.equal(hasMoreSectionRows({ visibleCount: 40, sectionLength: 32, loadedFeedLength: 32, queryLimit: 56 }), false);
+test("expanding already loaded rows leaves the exact group count unchanged", () => {
+  const feed = { sectionLength: 20, loadedFeedLength: 20, queryLimit: 32 };
+  assert.deepEqual(getSectionPagination({ ...feed, visibleCount: 8 }), { hasMore: true, count: "20" });
+  assert.deepEqual(getSectionPagination({ ...feed, visibleCount: 20 }), { hasMore: false, count: "20" });
+});
+
+test("a full query shows a lower bound until the final page arrives", () => {
+  const feed = { sectionLength: 32, loadedFeedLength: 32 };
+  assert.deepEqual(getSectionPagination({ ...feed, visibleCount: 32, queryLimit: 32 }), { hasMore: true, count: "32+" });
+  assert.deepEqual(getSectionPagination({ ...feed, visibleCount: 40, queryLimit: 56 }), { hasMore: false, count: "32" });
 });

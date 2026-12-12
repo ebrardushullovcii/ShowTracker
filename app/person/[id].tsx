@@ -13,6 +13,7 @@ import { MediaPosterCard } from "@/components/MediaPosterCard";
 import { Ionicons } from "@expo/vector-icons";
 import { SheetHeader } from "@/components/SheetHeader";
 import { SegmentedControl } from "@/components/SegmentedControl";
+import { selectionKeys } from "@/lib/selection-keys";
 import { getPosterGridCellStyle, getPosterGridColumnCount } from "@/constants/layout";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { usePeoplePages } from "@/hooks/use-people-pages";
@@ -251,14 +252,11 @@ function Profile({
                   setType(v);
                   setRole("All");
                 }}
-                options={[
-                  { value: "All", label: "All", count: works.length },
-                  ...types.map((value) => ({
-                    value,
-                    label: mediaLabels[value],
-                    count: works.filter((w) => w.show.mediaType === value).length,
-                  })),
-                ]}
+                options={["All" as const, ...types].map((value) => {
+                  const label = value === "All" ? "All" : mediaLabels[value];
+                  const count = value === "All" ? works.length : works.filter((w) => w.show.mediaType === value).length;
+                  return { value, label, count, accessibilityLabel: `${label}, ${count} ${count === 1 ? "title" : "titles"}` };
+                })}
               />
             ) : null}
             <View className="mt-1 min-h-11 flex-row flex-wrap items-center justify-between gap-x-2">
@@ -271,6 +269,7 @@ function Profile({
                   accessibilityRole="button"
                   accessibilityLabel={"Filter by role, " + (role === "All" ? "All roles" : role)}
                   accessibilityState={{ expanded: rolesOpen }}
+                  aria-expanded={rolesOpen}
                   onPress={() => setRolesOpen(true)}
                   className="min-h-11 flex-row items-center gap-1 active:opacity-60"
                 >
@@ -296,6 +295,7 @@ function Profile({
                     <Pressable
                       key={value}
                       accessibilityRole="radio"
+                      {...selectionKeys}
                       aria-checked={role === value}
                       accessibilityState={{ checked: role === value }}
                       onPress={() => {

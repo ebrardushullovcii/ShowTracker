@@ -1,4 +1,5 @@
 import { DisclosureChevron } from "@/components/DisclosureChevron";
+import { selectionKeys } from "@/lib/selection-keys";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View, Text, ScrollView, Switch, Platform } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -376,6 +377,7 @@ export function SeasonAccordion({
                 <Pressable
                   className="min-h-[52px] flex-row items-center justify-between gap-3 px-4 py-2 active:bg-bg-elevated"
                   accessibilityRole="switch"
+                  {...selectionKeys}
                   aria-checked={showSummaries}
                   accessibilityState={{ checked: showSummaries }}
                   accessibilityLabel="Episode summaries"

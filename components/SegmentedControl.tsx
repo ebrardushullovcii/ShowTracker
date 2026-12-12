@@ -1,12 +1,15 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
+import { CountBadge } from "@/components/CountBadge";
 import { selectionFeedback } from "@/lib/feedback";
+import { selectionKeys } from "@/lib/selection-keys";
 
 export interface SegmentOption<T extends string = string> {
   value: T;
   label: string;
   count?: number;
+  accessibilityLabel?: string;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -34,6 +37,9 @@ export function SegmentedControl<T extends string>({
   const index = options.findIndex((o) => o.value === value);
   const slot = width / Math.max(options.length, 1);
   const stack = width > 0 && (fontScale > 1.5 || slot / fontScale < 51);
+  // Keep all counts on the same baseline when a longer label needs a second row.
+  const longLabel = options.some((option) => option.count != null && option.label.length > 7);
+  const countsBelow = !stack && slot / fontScale < (longLabel ? 128 : 90);
   const startIndex = useRef(0);
   const startX = useRef(0);
   const drag = useSharedValue<number | null>(null);
@@ -69,13 +75,6 @@ export function SegmentedControl<T extends string>({
       },
     });
   }, [disabled, drag, options.length, select, slot, stack]);
-  const selection = {
-    backgroundColor: "#50232b",
-    borderWidth: 1,
-    borderColor: "#f66a7370",
-    borderRadius: 16,
-    borderCurve: "continuous" as const,
-  };
   const motion = useAnimatedStyle(() => {
     const target = (drag.value ?? Math.max(0, index)) * slot;
     const translateX = reduce || drag.value !== null
@@ -99,16 +98,19 @@ export function SegmentedControl<T extends string>({
             pointerEvents="none"
             style={[
               { position: "absolute", top: 0, left: 0, bottom: 0, width: slot },
-              selection,
               motion,
             ]}
-          />
+          >
+            <View className="flex-1 rounded-2xl bg-selection" style={{ borderCurve: "continuous" }} />
+          </Animated.View>
         ) : null}
         {options.map((option, i) => (
           <Pressable
             key={option.value}
             disabled={disabled}
             accessibilityRole={tabs ? "tab" : "button"}
+            {...(tabs ? selectionKeys : undefined)}
+            accessibilityLabel={option.accessibilityLabel}
             accessibilityState={{ selected: i === index, disabled }}
             aria-selected={tabs ? i === index : undefined}
             aria-pressed={tabs ? undefined : i === index}
@@ -117,18 +119,16 @@ export function SegmentedControl<T extends string>({
               return false;
             }}
             onPress={() => select(i)}
-            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${stack ? "" : "flex-1"}`}
-            style={[{ minHeight: Platform.OS === "android" ? 48 : 44 }, stack && i === index && selection]}
+            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"} ${stack && i === index ? "bg-selection" : ""}`}
+            style={{ minHeight: Platform.OS === "android" ? 48 : 44, borderCurve: "continuous" }}
           >
             <Text
               className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
               style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}
             >
               {option.label}
-              {option.count != null ? (
-                <Text className="text-[13px] font-medium text-text-secondary"> {option.count}</Text>
-              ) : null}
             </Text>
+            {option.count != null ? <CountBadge count={option.count} selected={i === index} compact /> : null}
           </Pressable>
         ))}
       </View>

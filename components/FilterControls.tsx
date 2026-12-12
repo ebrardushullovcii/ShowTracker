@@ -1,4 +1,5 @@
 import { DisclosureChevron } from "@/components/DisclosureChevron";
+import { selectionKeys } from "@/lib/selection-keys";
 import { Children, useState, type ReactNode } from "react";
 import { Keyboard, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -216,6 +217,7 @@ export function FilterControls({
                               <Pressable
                                 key={option.value}
                                 accessibilityRole="radio"
+                                {...selectionKeys}
                                 accessibilityLabel={option.label}
                                 aria-checked={selected}
                                 accessibilityState={{ checked: selected }}
@@ -432,13 +434,14 @@ function OptionTile({
   return (
     <Pressable
       accessibilityRole={multi ? "checkbox" : "radio"}
+      {...selectionKeys}
       aria-checked={selected}
       accessibilityState={{ checked: selected }}
       accessibilityLabel={label}
       onPress={onPress}
-      className={`min-h-12 flex-row items-center gap-1 rounded-[14px] border px-2.5 py-2 active:opacity-70 ${
+      className={`min-h-12 flex-row items-center gap-1 rounded-[14px] border border-transparent px-2.5 py-2 active:opacity-70 ${
         centered ? "justify-center" : "justify-between"
-      } ${selected ? "border-red-400/50 bg-[#50232b]" : "border-transparent bg-white/[0.07]"}`}
+      } ${selected ? "bg-selection" : "bg-white/[0.07]"}`}
     >
       <View className="min-w-0 shrink flex-row items-center gap-1.5">
         {icon ? <Ionicons name={icon} size={15} color="#fbbf24" /> : null}
@@ -449,7 +452,7 @@ function OptionTile({
           {label}
         </Text>
       </View>
-      {selected && !centered ? <Ionicons name="checkmark-circle" size={19} color="#f87171" /> : null}
+      {selected && !centered ? <Ionicons name="checkmark-circle" size={19} color="#fff" /> : null}
     </Pressable>
   );
 }

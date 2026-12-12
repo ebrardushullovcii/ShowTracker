@@ -1,4 +1,5 @@
 import { selectionFeedback } from "@/lib/feedback";
+import { selectionKeys } from "@/lib/selection-keys";
 import { Field, FieldGroup } from "@/components/Field";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -204,6 +205,7 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
                     <Pressable
                       key={list.id}
                       accessibilityRole="checkbox"
+                      {...selectionKeys}
                       aria-checked={checked}
                       accessibilityState={{ checked, busy: pending, disabled: busy }}
                       accessibilityLabel={list.name}

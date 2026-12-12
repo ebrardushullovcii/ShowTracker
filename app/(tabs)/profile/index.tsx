@@ -23,6 +23,7 @@ import { Link } from "expo-router";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { PosterCardTitle } from "@/components/PosterCardTitle";
+import { CountBadge } from "@/components/CountBadge";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
 import { ScreenWrapper, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
@@ -277,15 +278,17 @@ function Favorites({ title, items, isDesktop }: { title: string; items: RailItem
     <View className="mt-6" onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       <Pressable
         accessibilityRole={canExpand ? "button" : "header"}
+        accessibilityLabel={`${title}, ${items.length} ${items.length === 1 ? "title" : "titles"}`}
         accessibilityState={canExpand ? { expanded: open } : undefined}
+        aria-expanded={canExpand ? open : undefined}
         disabled={!canExpand}
         onPress={() => setExpanded((value) => !value)}
         className="mb-2 min-h-11 flex-row items-center justify-between gap-2 active:opacity-60"
       >
-        <Text className="min-w-0 shrink text-xl font-display tracking-tight text-white">
-          {title}
-          <Text className="text-base font-normal text-text-secondary">{"\u2002"}{items.length}</Text>
-        </Text>
+        <View className="min-w-0 shrink flex-row items-center gap-2">
+          <Text className="shrink text-xl font-display tracking-tight text-white">{title}</Text>
+          <CountBadge count={items.length} />
+        </View>
         {canExpand ? (
           <View className="flex-row items-center gap-1">
             <Text className="text-[15px] font-title text-red-400">{open ? "Show less" : "Show all"}</Text>
@@ -944,12 +947,10 @@ export default function ProfileScreen() {
 
           <View className="mt-4">
             <View className="mb-2 flex-row items-center justify-between">
-              <Text accessibilityRole="header" className="text-xl font-display text-white">
-                Lists
-                {stableListCount ? (
-                  <Text className="text-base font-normal text-text-secondary">{"\u2002"}{stableListCount}</Text>
-                ) : null}
-              </Text>
+              <View className="flex-row items-center gap-2">
+                <Text accessibilityRole="header" className="text-xl font-display text-white">Lists</Text>
+                {stableListCount ? <CountBadge count={stableListCount} /> : null}
+              </View>
               <Link href="/list/create" asChild>
                 <Pressable
                   className="min-h-11 flex-row items-center gap-1 active:opacity-60"

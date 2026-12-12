@@ -239,12 +239,28 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
     return <>{renderOverview(false)}</>;
   }
 
-  const castLabel = cast.some(isCharacterCredit) ? "Characters" : "Cast";
-  const tabs: SegmentOption<DetailsTab>[] = [
-    { value: "overview", label: "Overview" },
-    ...(hasCastTab ? [{ value: "cast" as const, label: castLabel, count: cast.length || undefined }] : []),
-    ...(hasCrewTab ? [{ value: "crew" as const, label: "Crew", count: crew.length || undefined }] : []),
-  ];
+  const characters = cast.some(isCharacterCredit);
+  const tabs: SegmentOption<DetailsTab>[] = [{ value: "overview", label: "Overview" }];
+  if (hasCastTab) {
+    tabs.push({
+      value: "cast",
+      label: characters ? "Characters" : "Cast",
+      count: cast.length || undefined,
+      accessibilityLabel: !cast.length
+        ? undefined
+        : characters
+          ? `Characters, ${cast.length} listed`
+          : `Cast, ${cast.length} member${cast.length === 1 ? "" : "s"}`,
+    });
+  }
+  if (hasCrewTab) {
+    tabs.push({
+      value: "crew",
+      label: "Crew",
+      count: crew.length || undefined,
+      accessibilityLabel: crew.length ? `Crew, ${crew.length} member${crew.length === 1 ? "" : "s"}` : undefined,
+    });
+  }
   const credit = creditLine(crew);
 
   const loadingState = (

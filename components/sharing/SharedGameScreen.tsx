@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { selectionKeys } from "@/lib/selection-keys";
 import { ActivityIndicator, Image, Platform, Pressable, ScrollView, Share, Text, View, useWindowDimensions } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { Ionicons } from "@expo/vector-icons";
@@ -95,7 +96,7 @@ export function SharedGameScreen({ snapshot, shareUrl }: { snapshot: SharedGame;
       </> : null}
       {playing && !duel ? <>
         <Text accessibilityRole="header" className="mb-5 text-center font-mono text-2xl font-black text-zinc-50">What catches your eye?</Text>
-        <View className="gap-3">{snapshot.shows.map((show, i) => <Pressable key={show.id} accessibilityRole="checkbox" accessibilityLabel={`Choose ${show.title}`} accessibilityState={{ checked: shortlist.has(i) }} onPress={() => { const next = new Set(shortlist); if (next.has(i)) next.delete(i); else next.add(i); setShortlist(next); }} className={`flex-row items-center gap-4 rounded-xl border p-3 ${shortlist.has(i) ? "border-red-500 bg-red-500/10" : "border-zinc-800 bg-zinc-900"}`}>
+        <View className="gap-3">{snapshot.shows.map((show, i) => <Pressable key={show.id} accessibilityRole="checkbox" {...selectionKeys} aria-checked={shortlist.has(i)} accessibilityLabel={`Choose ${show.title}`} accessibilityState={{ checked: shortlist.has(i) }} onPress={() => { const next = new Set(shortlist); if (next.has(i)) next.delete(i); else next.add(i); setShortlist(next); }} className={`flex-row items-center gap-4 rounded-xl border p-3 ${shortlist.has(i) ? "border-red-500 bg-red-500/10" : "border-zinc-800 bg-zinc-900"}`}>
           <View style={{ width: 64 }}><Cover show={show} height={96} /></View><View className="min-w-0 flex-1"><Text className="text-lg font-bold text-zinc-50">{show.title}</Text><Text className="mt-1 text-sm text-zinc-400">{[show.year, ...show.genres.slice(0, 2)].filter(Boolean).join(" · ")}</Text></View><Ionicons name={shortlist.has(i) ? "checkmark-circle" : "ellipse-outline"} size={26} color={shortlist.has(i) ? "#ef4444" : "#71717a"} />
         </Pressable>)}</View>
         <View className="mt-6"><GameButton label="See my result" onPress={() => setFinished(true)} primary disabled={!shortlist.size} /></View>

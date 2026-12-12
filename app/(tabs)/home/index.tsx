@@ -1,4 +1,5 @@
 import { TrackedPosterCard, TrackedPosterSkeleton } from "@/components/TrackedPosterCard";
+import { CountBadge } from "@/components/CountBadge";
 import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
 import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
@@ -47,7 +48,7 @@ import {
 } from "@/lib/tracking/home-watchlist-visibility";
 import {
   getSectionQueryLimit,
-  hasMoreSectionRows,
+  getSectionPagination,
   isNearScrollEnd,
 } from "@/lib/tracking/home-section-pagination";
 import { getScheduleDayDistance } from "@/lib/tracking/schedule-day-distance";
@@ -410,6 +411,92 @@ function WatchlistCard({
   );
 }
 
+const groupStyles = {
+  shared: { icon: "people", accent: "#cfbaff", top: "#34284c", surface: "#1d182a" },
+  paused: { icon: "pause-circle", accent: "#ffd293", top: "#3c2b1d", surface: "#251d18" },
+  queued: { icon: "bookmark", accent: "#9edaff", top: "#183649", surface: "#111e29" },
+} as const;
+
+function WatchlistGroup({
+  kind,
+  title,
+  count,
+  hasMore,
+  loading,
+  rows,
+  width,
+  columns,
+  onShowMore,
+}: {
+  kind: keyof typeof groupStyles;
+  title: string;
+  count: string;
+  hasMore: boolean;
+  loading?: boolean;
+  rows: WatchlistItem[][];
+  width: number;
+  columns: number;
+  onShowMore?: () => void;
+}) {
+  const { icon, accent, top, surface } = groupStyles[kind];
+  const inset = width < 340 ? 9 : width < 640 ? 12 : 16;
+  const minHeight = getTrackedCardHeight(width - inset * 2, columns);
+  return (
+    <View
+      className="mt-6 overflow-hidden"
+      style={{ backgroundColor: surface, padding: inset, borderRadius: 20 + inset, borderCurve: "continuous" }}
+    >
+      {/* Keep the tint concentrated at the heading even when the backlog grows. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={[top, surface]}
+        style={{ position: "absolute", left: 0, right: 0, top: 0, height: 200 }}
+      />
+      <View className="mb-3 mt-1 flex-row items-center gap-2 px-1">
+        <Ionicons name={icon} size={20} color={accent} />
+        <Text
+          accessibilityRole="header"
+          className="shrink font-display tracking-tight text-white"
+          style={{ fontSize: width < 340 ? 18 : 20 }}
+        >
+          {title}
+        </Text>
+        <CountBadge count={count} accent={accent} />
+      </View>
+      <View className="gap-3">
+        {rows.map((row, rowIndex) => (
+          <View key={rowIndex} className="flex-row gap-3">
+            {row.map((item) => (
+              <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 }}>
+                <WatchlistCard item={item} minHeight={minHeight} />
+              </View>
+            ))}
+            {Array.from({ length: columns - row.length }, (_, index) => (
+              <View key={index} style={{ flex: 1 }} />
+            ))}
+          </View>
+        ))}
+      </View>
+      {hasMore && onShowMore ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={kind === "shared" ? "Show more shows watched together" : "Show more paused shows"}
+          className="mt-3 min-h-11 flex-row items-center justify-center gap-1 rounded-2xl active:opacity-70"
+          style={{ backgroundColor: `${accent}14` }}
+          onPress={onShowMore}
+        >
+          <Text className="text-[15px] font-title" style={{ color: accent }}>Show more</Text>
+          <Ionicons name="chevron-down" size={16} color={accent} />
+        </Pressable>
+      ) : hasMore || loading ? (
+        <View className="items-center pt-4">
+          <BrandLoader compact />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function UpcomingEpisodeListItem({
   episode,
   isWeb,
@@ -687,11 +774,11 @@ function WebCalendarCell({
       accessibilityState={{ selected: isSelected }}
       accessibilityLabel={`${label}, ${episodes.length} ${episodes.length === 1 ? "episode" : "episodes"}`}
       className={`min-h-[104px] flex-1 rounded-[16px] p-2 active:opacity-75 ${
-        isSelected ? "bg-[#452029]" : "bg-bg-surface hover:bg-bg-elevated"
+        isSelected ? "bg-selection/25" : "bg-bg-surface hover:bg-bg-elevated"
       } ${isSameCalendarMonth(date, monthDate) ? "" : "opacity-50"}`}
     >
       <View className="mb-1 flex-row items-center justify-between">
-        <View className={`h-7 min-w-7 items-center justify-center rounded-full ${isToday ? "bg-[#bc2c3d]" : ""}`}>
+        <View className={`h-7 min-w-7 items-center justify-center rounded-full ${isToday ? "bg-selection" : ""}`}>
           <Text className="text-[15px] font-title text-white">{date.getDate()}</Text>
         </View>
         {episodes.length ? (
@@ -847,9 +934,12 @@ function ScheduleDay({ date, selected, today, count, onPress }: {
       accessibilityState={{ selected }}
       className="min-w-0 flex-1 items-center gap-1.5 py-3 active:opacity-70"
     >
-      <Animated.View pointerEvents="none" style={[{
-        position: "absolute", top: 0, bottom: 0, left: 1, right: 1, borderRadius: 18, backgroundColor: "#c83243",
-      }, selection]} />
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", top: 0, bottom: 0, left: 1, right: 1 }, selection]}
+      >
+        <View className="flex-1 rounded-[18px] bg-selection" />
+      </Animated.View>
       <Text maxFontSizeMultiplier={1.25} className={`text-xs font-semibold ${selected ? "text-white" : "text-zinc-400"}`}>
         {getShortWeekdayLabel(date)}
       </Text>
@@ -1678,19 +1768,19 @@ export function HomeScreen() {
     () => notStartedSectionWatchlist.slice(0, notStartedVisibleCount),
     [notStartedSectionWatchlist, notStartedVisibleCount]
   );
-  const hasMorePausedSection = hasMoreSectionRows({
+  const pausedPagination = getSectionPagination({
     visibleCount: pausedVisibleCount,
     sectionLength: pausedSectionWatchlist.length,
     loadedFeedLength: pausedFeedItems.length,
     queryLimit: pausedQueryLimit,
   });
-  const hasMoreNotStartedSection = hasMoreSectionRows({
+  const notStartedPagination = getSectionPagination({
     visibleCount: notStartedVisibleCount,
     sectionLength: notStartedSectionWatchlist.length,
     loadedFeedLength: notStartedFeedItems.length,
     queryLimit: notStartedQueryLimit,
   });
-  const hasMoreWatchingWithOthersSection = hasMoreSectionRows({
+  const sharedPagination = getSectionPagination({
     visibleCount: watchingWithOthersVisibleCount,
     sectionLength: watchingWithOthersSectionWatchlist.length,
     loadedFeedLength: watchingWithOthersFeedItems.length,
@@ -1707,7 +1797,7 @@ export function HomeScreen() {
     gridWidth > 0 &&
     !isWatchlistVisualLoading &&
     notStartedSectionWatchlist.length > 0;
-  const canLoadMoreNotStartedSection = isNotStartedSectionRendered && hasMoreNotStartedSection;
+  const canLoadMoreNotStartedSection = isNotStartedSectionRendered && notStartedPagination.hasMore;
   const homeWatchlistScrollRef = useRef<ScrollView>(null);
   const notStartedLoadPendingRef = useRef(false);
   const loadMoreNotStartedSection = useCallback(() => {
@@ -1929,145 +2019,43 @@ export function HomeScreen() {
     </View>
   );
 
-  const watchingWithOthersSection =
-    !isWatchlistVisualLoading && watchingWithOthersSectionWatchlist.length > 0 ? (
-      <View className="mt-7">
-        <View className="mb-3 flex-row items-center gap-3">
-          <Text accessibilityRole="header" className="flex-1 text-xl font-display tracking-tight text-white">
-            Watching with others
-          </Text>
-          <Text className="text-sm font-semibold text-red-400">
-            {watchingWithOthersSectionWatchlist.length}
-            {hasMoreWatchingWithOthersSection ? "+" : ""}
-          </Text>
-        </View>
-        <View>
-          <View className="gap-3">
-            {watchingWithOthersRows.map((row, rowIndex) => (
-              <View key={`watching-with-others-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`watching-with-others-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard item={item} minHeight={cardHeight} />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View
-                        key={`watching-with-others-filler-${rowIndex}-${fillerIndex}`}
-                        style={{ flex: 1 / columns }}
-                      />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMoreWatchingWithOthersSection ? (
-            <View className="items-center pt-4">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Show more shared watch shows"
-                className="min-h-11 justify-center px-4"
-                onPress={() => setWatchingWithOthersVisibleCount((count) => count + secondarySectionPageSize)}
-                style={({ pressed }) => ({ opacity: pressed ? 0.9 : 1 })}
-              >
-                <Text className="text-[15px] font-title text-red-400">Show more</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
-
-  const autoPausedSection =
-    !isWatchlistVisualLoading && pausedSectionWatchlist.length > 0 ? (
-      <View className="mt-7">
-        <View className="mb-3 flex-row items-center gap-3">
-          <Text accessibilityRole="header" className="flex-1 text-xl font-display tracking-tight text-white">
-            {pausedSectionMode === "all_paused" ? "Paused" : "Auto-paused"}
-          </Text>
-          <Text className="text-sm font-semibold text-red-400">
-            {pausedSectionWatchlist.length}
-            {hasMorePausedSection ? "+" : ""}
-          </Text>
-        </View>
-        <View>
-          <View className="gap-3">
-            {autoPausedRows.map((row, rowIndex) => (
-              <View key={`auto-paused-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`auto-paused-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard item={item} minHeight={cardHeight} />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View
-                        key={`auto-paused-row-${rowIndex}-filler-${fillerIndex}`}
-                        style={{ flex: 1 / columns }}
-                      />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMorePausedSection ? (
-            <View className="items-center pt-4">
-              <Pressable
-                accessibilityRole="button"
-                className="min-h-11 justify-center px-4"
-                onPress={() => setPausedVisibleCount((count) => count + secondarySectionPageSize)}
-                style={({ pressed }) => ({
-                  opacity: pressed ? 0.9 : 1,
-                })}
-              >
-                <Text className="text-[15px] font-title text-red-400">Show more</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
-
-  const notStartedSection =
-    !isWatchlistVisualLoading && notStartedSectionWatchlist.length > 0 ? (
-      <View className="mt-7">
-        <View className="mb-3 flex-row items-center gap-3">
-          <Text accessibilityRole="header" className="flex-1 text-xl font-display tracking-tight text-white">
-            Haven’t started
-          </Text>
-          <Text className="text-sm font-semibold text-red-400">
-            {notStartedSectionWatchlist.length}
-            {hasMoreNotStartedSection ? "+" : ""}
-          </Text>
-        </View>
-        <View>
-          <View className="gap-3">
-            {notStartedRows.map((row, rowIndex) => (
-              <View key={`not-started-row-${rowIndex}`} className="flex-row gap-3">
-                {row.map((item) => (
-                  <View key={`not-started-${item.mediaType}-${item.id}`} style={{ flex: 1 / columns }}>
-                    <WatchlistCard item={item} minHeight={cardHeight} />
-                  </View>
-                ))}
-                {row.length < columns
-                  ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                      <View
-                        key={`not-started-row-${rowIndex}-filler-${fillerIndex}`}
-                        style={{ flex: 1 / columns }}
-                      />
-                    ))
-                  : null}
-              </View>
-            ))}
-          </View>
-          {hasMoreNotStartedSection || isNotStartedPageLoading ? (
-            <View className="items-center pt-4">
-              <BrandLoader compact />
-            </View>
-          ) : null}
-        </View>
-      </View>
-    ) : null;
+  const watchlistGroups = !isWatchlistVisualLoading ? (
+    <>
+      {watchingWithOthersSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="shared"
+          title="Watching with others"
+          {...sharedPagination}
+          rows={watchingWithOthersRows}
+          width={effectiveWidth}
+          columns={columns}
+          onShowMore={() => setWatchingWithOthersVisibleCount((count) => count + secondarySectionPageSize)}
+        />
+      ) : null}
+      {pausedSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="paused"
+          title={pausedSectionMode === "all_paused" ? "Paused" : "Auto-paused"}
+          {...pausedPagination}
+          rows={autoPausedRows}
+          width={effectiveWidth}
+          columns={columns}
+          onShowMore={() => setPausedVisibleCount((count) => count + secondarySectionPageSize)}
+        />
+      ) : null}
+      {notStartedSectionWatchlist.length > 0 ? (
+        <WatchlistGroup
+          kind="queued"
+          title="Haven’t started"
+          {...notStartedPagination}
+          loading={isNotStartedPageLoading}
+          rows={notStartedRows}
+          width={effectiveWidth}
+          columns={columns}
+        />
+      ) : null}
+    </>
+  ) : null;
 
   const watchlistFooter =
     !isWatchlistVisualLoading && hasMoreWatchlist ? (
@@ -2220,9 +2208,7 @@ export function HomeScreen() {
                 </View>
 
                 {watchlistFooter}
-                {watchingWithOthersSection}
-                {autoPausedSection}
-                {notStartedSection}
+                {watchlistGroups}
               </PageScrollView>
             ) : (
               <FlashList
@@ -2241,9 +2227,7 @@ export function HomeScreen() {
                 ListFooterComponent={
                   <>
                     {isWatchlistFilterSettling ? watchlistSettlingFooter : watchlistFooter}
-                    {watchingWithOthersSection}
-                    {autoPausedSection}
-                    {notStartedSection}
+                    {watchlistGroups}
                   </>
                 }
               />

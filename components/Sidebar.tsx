@@ -53,13 +53,13 @@ export function Sidebar() {
             return (
               <Link key={item.href} href={item.href as any} asChild>
                 <Pressable
-                  className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isActive ? "bg-[#482229]" : ""}`}
+                  className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isActive ? "bg-primary/15" : ""}`}
                 >
                   <View className="h-8 w-8 items-center justify-center">
                     <Ionicons
                       name={(isActive ? item.icon : item.iconOutline) as keyof typeof Ionicons.glyphMap}
                       size={21}
-                      color={isActive ? "#ff757d" : "#b7b7bf"}
+                      color={isActive ? "#ff5959" : "#b7b7bf"}
                     />
                   </View>
                   <Text
@@ -80,9 +80,9 @@ export function Sidebar() {
         <View className="border-t border-border-default pt-3">
           {/* Search */}
           <Link href="/search" asChild>
-            <Pressable className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-[#482229]" : ""}`}>
+            <Pressable className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-primary/15" : ""}`}>
               <View className="h-8 w-8 items-center justify-center">
-                <Feather name="search" size={20} color={pathname === "/search" ? "#ff757d" : "#b7b7bf"} />
+                <Feather name="search" size={20} color={pathname === "/search" ? "#ff5959" : "#b7b7bf"} />
               </View>
               <Text className={`mt-1 text-[12px] font-label tracking-tight ${pathname === "/search" ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
                 Search
@@ -93,13 +93,13 @@ export function Sidebar() {
           {/* Library */}
           <Link href="/library" asChild>
             <Pressable
-              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isLibraryActive ? "bg-[#482229]" : ""}`}
+              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isLibraryActive ? "bg-primary/15" : ""}`}
             >
               <View className="h-8 w-8 items-center justify-center">
                 <Ionicons
                   name={(isLibraryActive ? "albums" : "albums-outline") as keyof typeof Ionicons.glyphMap}
                   size={21}
-                  color={isLibraryActive ? "#ff757d" : "#b7b7bf"}
+                  color={isLibraryActive ? "#ff5959" : "#b7b7bf"}
                 />
               </View>
               <Text
@@ -114,10 +114,10 @@ export function Sidebar() {
           {/* Profile */}
           <Link href="/profile" asChild>
             <Pressable
-              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isProfileActive ? "bg-[#482229]" : ""}`}
+              className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isProfileActive ? "bg-primary/15" : ""}`}
             >
               <View className="h-8 w-8 items-center justify-center">
-                <Ionicons name={isProfileActive ? "person" : "person-outline"} size={18} color={isProfileActive ? "#ff757d" : "#b7b7bf"} />
+                <Ionicons name={isProfileActive ? "person" : "person-outline"} size={18} color={isProfileActive ? "#ff5959" : "#b7b7bf"} />
               </View>
               <Text className={`mt-1 text-[12px] font-label tracking-tight ${isProfileActive ? "text-text-primary" : "text-text-secondary"}`} numberOfLines={1}>
                 Profile
