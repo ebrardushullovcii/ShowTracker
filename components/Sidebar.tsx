@@ -1,6 +1,7 @@
 import { DESKTOP_SIDEBAR_BREAKPOINT, SIDEBAR_WIDTH_COLLAPSED } from "@/constants/navigation";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { Link, usePathname } from "expo-router";
+import { useTabReselect } from "@/hooks/use-tab-reselect";
 import { Image, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 
 const navItems = [
@@ -16,6 +17,7 @@ const navItems = [
 
 export function Sidebar() {
   const pathname = usePathname();
+  const reselect = useTabReselect();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
 
@@ -36,7 +38,7 @@ export function Sidebar() {
         {/* Logo */}
         <View className="mb-6 items-center justify-center">
           <Link href="/home" asChild>
-            <Pressable accessibilityLabel="ShowTracker home" className="h-10 w-10 items-center justify-center overflow-hidden">
+            <Pressable onPress={pathname === "/home" ? reselect : undefined} accessibilityLabel="ShowTracker home" className="h-10 w-10 items-center justify-center overflow-hidden">
               <Image
                 source={require("../assets/showtracker-mark.png")}
                 resizeMode="contain"
@@ -51,8 +53,8 @@ export function Sidebar() {
           {navItems.map((item) => {
             const isActive = pathname === item.href || (item.href !== "/home" && pathname.startsWith(item.href));
             return (
-              <Link key={item.href} href={item.href as any} asChild>
-                <Pressable
+              <Link key={item.href} href={item.href} asChild>
+                <Pressable onPress={pathname === item.href ? reselect : undefined}
                   className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isActive ? "bg-primary/15" : ""}`}
                 >
                   <View className="h-8 w-8 items-center justify-center">
@@ -80,7 +82,7 @@ export function Sidebar() {
         <View className="border-t border-border-default pt-3">
           {/* Search */}
           <Link href="/search" asChild>
-            <Pressable className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-primary/15" : ""}`}>
+            <Pressable onPress={pathname === "/search" ? reselect : undefined} className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-primary/15" : ""}`}>
               <View className="h-8 w-8 items-center justify-center">
                 <Feather name="search" size={20} color={pathname === "/search" ? "#ff5959" : "#b7b7bf"} />
               </View>
@@ -92,7 +94,7 @@ export function Sidebar() {
 
           {/* Library */}
           <Link href="/library" asChild>
-            <Pressable
+            <Pressable onPress={pathname === "/library" ? reselect : undefined}
               className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isLibraryActive ? "bg-primary/15" : ""}`}
             >
               <View className="h-8 w-8 items-center justify-center">
@@ -113,7 +115,7 @@ export function Sidebar() {
 
           {/* Profile */}
           <Link href="/profile" asChild>
-            <Pressable
+            <Pressable onPress={pathname === "/profile" ? reselect : undefined}
               className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${isProfileActive ? "bg-primary/15" : ""}`}
             >
               <View className="h-8 w-8 items-center justify-center">

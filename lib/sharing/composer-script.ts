@@ -6,7 +6,7 @@ const SHOWS = PAYLOAD.shows;
 const $ = (s, root=document) => root.querySelector(s);
 const $$ = (s, root=document) => [...root.querySelectorAll(s)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state = {selected:new Set(SHOWS.map(s=>s.id)),page:0,years:true,genres:false,missing:false,title:PAYLOAD.title,note:PAYLOAD.backlog?'I haven’t started these. Want to pick one together?':'Want to pick something to watch together?',name:'',sort:'original',context:PAYLOAD.backlog?'Not started':'Shared collection',collectionLabel:PAYLOAD.backlog?'PLANNED':'SHARED',drafts:new Map()};
+const state = {selected:new Set(SHOWS.map(s=>s.id)),page:0,years:true,genres:false,missing:false,title:PAYLOAD.title,single:SINGLE,note:SINGLE?'':PAYLOAD.backlog?'I haven’t started these. Want to pick one together?':'Want to pick something to watch together?',name:'',sort:'original',context:PAYLOAD.backlog?'Not started':'Shared collection',collectionLabel:PAYLOAD.backlog?'PLANNED':'SHARED',drafts:new Map()};
 let current=CONCEPTS[0], category='Text', revision=0, canvas=null, busy=false;
 const imageCache=new Map();
 const gameLinks=new Map(),shareRequests=new Map(),HOST_ORIGIN=NATIVE?'':parent.location.origin;let shareRequestId=0;
@@ -41,16 +41,18 @@ function refreshSelection(){
 }
 function formats(){
   $$('[data-category]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.category===category));
-  $('#format').innerHTML=CONCEPTS.filter(c=>c.tag===category).map(c=>'<option value="'+c.slug+'">'+esc(c.name)+'</option>').join('');$('#format').value=current.slug;
+  $('#format').innerHTML=CONCEPTS.filter(c=>c.tag===category).map(c=>'<option value="'+c.slug+'">'+esc(SINGLE&&c.layout==='plain'?'Just the title':c.name)+'</option>').join('');$('#format').value=current.slug;
 }
 function pagesFor(list){return current.format==='text'?[fullText(current,list,state)]:current.format==='game'?[list]:chunks(list,current.cap);}
 async function render(){
   const token=++revision,list=selectedShows(),pages=pagesFor(list);state.page=Math.max(0,Math.min(state.page,pages.length-1));canvas=null;
   toast('');
   $('#description').textContent=current.layout==='grid'&&list.length===1?'One large poster with the title, year, and your message.':current.desc;
-  $('#scope').textContent=list.length+' '+(list.length===1?'show':'shows')+' · all included titles';
+  $('#description').hidden=current.layout==='plain';
+  $('#scope').textContent=list.length+' / '+SHOWS.length;
+  $('#scope').setAttribute('aria-label',list.length+' of '+SHOWS.length+' selected');
   $('#prev').disabled=!state.page;$('#next').disabled=state.page>=pages.length-1;$('#page').textContent=pages.length?'Page '+(state.page+1)+' of '+pages.length:'';
-  const game=current.format==='game';$('#format-field').hidden=game;$('#export-details').hidden=game;$('#pagination').hidden=current.format!=='image';$('#stage-title').textContent=game?'Game creator':'Preview';$('#edit-summary').textContent=game?'Edit game & shows':'Edit selection & message';$('#scope').hidden=game;$('#game-link').hidden=true;$('#game-link').innerHTML='';
+  const game=current.format==='game';$('#format-field').hidden=game;$('#export-details').hidden=game;$('#pagination').hidden=current.format!=='image';$('#stage-title').textContent=game?'Game creator':'Preview';$('#edit-summary').textContent=SINGLE?'Edit message':game?'Edit game & shows':'Edit selection & message';$('#scope').hidden=game||SINGLE;$('#game-link').hidden=true;$('#game-link').innerHTML='';
   $('#preview').innerHTML='';$('#actions').innerHTML='';
   if(!list.length){$('#preview').innerHTML='<div class="empty"><h3>No shows included</h3><p>Open '+(game?'Edit game & shows':'Edit selection & message')+' to include titles.</p></div>';return;}
   if(current.format==='text'){

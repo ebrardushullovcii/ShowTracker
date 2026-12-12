@@ -28,8 +28,6 @@ module.exports = {
         "border-bright": "#3f3f46",
         // Signature accents
         primary: "#ef4444",
-        // Same hue as primary, with more contrast under small white labels.
-        selection: "#c43434",
         "primary-glow": "#f97316",
         accent: "#38bdf8",
         "accent-dim": "#0ea5e9",

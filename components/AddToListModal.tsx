@@ -15,10 +15,11 @@ import type { NormalizedShow } from "@/lib/api/types";
 interface AddToListModalProps {
   visible: boolean;
   onClose: () => void;
+  onDismiss?: () => void;
   show: NormalizedShow | null;
 }
 
-export function AddToListModal({ visible, onClose, show }: AddToListModalProps) {
+export function AddToListModal({ visible, onClose, onDismiss, show }: AddToListModalProps) {
   const [isAdding, setIsAdding] = useState<Id<"customLists"> | null>(null);
   const [isRemoving, setIsRemoving] = useState<Id<"customLists"> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +34,7 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
     api.shows.getShowIdByExternal,
     visible && show
       ? {
+          mediaType: show.mediaType,
           tmdbId: show.tmdbId,
           anilistId: show.anilistId,
           malId: show.malId,
@@ -130,7 +132,10 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
       avoidKeyboard
       onClose={onClose}
       label="Add to list"
-      onDismiss={() => setError(null)}
+      onDismiss={() => {
+        setError(null);
+        onDismiss?.();
+      }}
     >
       <SheetHeader
         title="Add to list"

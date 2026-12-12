@@ -1,7 +1,7 @@
-import { Ionicons } from "@expo/vector-icons";
+import { SearchShortcuts } from "@/components/SearchShortcuts";
 import { FilterControls } from "@/components/FilterControls";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, Platform, Text, View, useWindowDimensions, type TextInput } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
 import {
@@ -15,7 +15,8 @@ import { BrandLoader } from "@/components/BrandLoader";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { PeopleSearch } from "./PeopleSearch";
 import { DESKTOP_SIDEBAR_BREAKPOINT, getMainContentWidth } from "@/constants/navigation";
-import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useRecentSearches } from "@/hooks/use-recent-searches";
+import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { searchAniList, type AniListFilterParams } from "@/lib/api/anilist";
 import { searchJikan } from "@/lib/api/jikan";
 import { normalizeStatus } from "@/lib/metadata-utils";
@@ -174,7 +175,29 @@ export function SearchScreen() {
   const [selectedRating, setSelectedRating] = useState<string>("");
   const [selectedStatus, setSelectedStatus] = useState<string>("");
 
-  const debouncedQuery = useDebouncedValue(query, 350);
+  const input = useRef<TextInput>(null);
+  useOnTabReselect(useCallback(() => input.current?.focus(), []));
+  const { recent, remember } = useRecentSearches();
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const searchText = query.trim();
+  useEffect(() => {
+    if (searchText === debouncedQuery) return;
+    const timer = setTimeout(() => setDebouncedQuery(searchText), 350);
+    return () => clearTimeout(timer);
+  }, [searchText, debouncedQuery]);
+
+  const changeQuery = (text: string) => {
+    setQuery(text);
+    if (!text.trim()) setDebouncedQuery("");
+  };
+  const submit = (text: string) => {
+    const term = text.trim();
+    setQuery(term);
+    setDebouncedQuery(term);
+    remember(term);
+    Keyboard.dismiss();
+  };
+  const onResultOpen = () => remember(debouncedQuery);
   const [preview, setPreview] = useState<Person[]>([]);
   const [results, setResults] = useState<NormalizedShow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -214,7 +237,7 @@ export function SearchScreen() {
   };
 
   useEffect(() => {
-    const normalizedQuery = debouncedQuery.trim();
+    const normalizedQuery = debouncedQuery;
     const currentRequestId = ++requestIdRef.current;
     setPreview([]);
     if (people) return;
@@ -325,12 +348,13 @@ export function SearchScreen() {
   ]);
 
   const resultLabel = useMemo(() => {
-    if (!debouncedQuery.trim() && !hasActiveFilters) return "";
+    if (!debouncedQuery && !hasActiveFilters) return "";
     if (isLoading) return "Searching...";
     if (!results.length) return "";
     return `${results.length} title${results.length === 1 ? "" : "s"}`;
   }, [debouncedQuery, isLoading, results.length, hasActiveFilters]);
 
+  const showShortcuts = !searchText && (people ? recent.length > 0 : !hasActiveFilters);
   const columns = getPosterGridColumnCount(contentWidth, isWeb);
   const isCompactLayout = contentWidth < 640;
 
@@ -356,7 +380,9 @@ export function SearchScreen() {
             className={isDesktop ? "min-w-0 flex-1" : "mb-3"}
             search={{
               value: query,
-              onChangeText: setQuery,
+              inputRef: input,
+              onChangeText: changeQuery,
+              onSubmit: submit,
               autoFocus: true,
               placeholder: people ? "Search people…" : "Search titles or people…",
             }}
@@ -396,11 +422,8 @@ export function SearchScreen() {
           />
         </View>
 
-        {!people && (
+        {!people && !showShortcuts && (
           <>
-            {!debouncedQuery.trim() && !hasActiveFilters ? (
-              <Text className="mb-1 text-lg font-title text-white">Try a search</Text>
-            ) : null}
             {resultLabel && (!hasActiveFilters || isLoading) ? (
               <View className="mb-2 flex-row items-center justify-between">
                 <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
@@ -417,20 +440,23 @@ export function SearchScreen() {
         )}
       </View>
 
-      {people ? (
-        <PeopleSearch query={debouncedQuery.trim()} />
+      {showShortcuts ? (
+        <SearchShortcuts onSearch={submit} />
+      ) : people ? (
+        <PeopleSearch query={debouncedQuery} onOpen={onResultOpen} />
       ) : (
         <FlashList
           data={results}
           ListHeaderComponent={
-            filter === "all" && !hasActiveFilters && debouncedQuery.trim().length >= 2 ? (
-              <PeopleSearch preview={preview} query={debouncedQuery.trim()} seeAll={() => setPeople(true)} />
+            filter === "all" && !hasActiveFilters && debouncedQuery.length >= 2 ? (
+              <PeopleSearch preview={preview} query={debouncedQuery} seeAll={() => setPeople(true)} onOpen={onResultOpen} />
             ) : null
           }
-          key={`search-grid-${columns}`}
+          key={`search-grid-${columns}-${filter}-${debouncedQuery}`}
           numColumns={columns}
           keyExtractor={(item) => `${item.id}-${item.mediaType}`}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           showsVerticalScrollIndicator={false}
           ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
           contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
@@ -438,6 +464,7 @@ export function SearchScreen() {
             <View style={getPosterGridCellStyle(index, columns)}>
               <MediaPosterCard
                 show={item}
+                onOpen={onResultOpen}
                 routeId={createShowRouteId(item)}
                 className="w-full"
                 posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
@@ -445,33 +472,10 @@ export function SearchScreen() {
             </View>
           )}
           ListEmptyComponent={
-            !isLoading && !error && !preview.length ? (
-              !debouncedQuery.trim() && !hasActiveFilters ? (
-                <View className="w-full max-w-[660px] overflow-hidden rounded-[20px] bg-bg-surface px-4">
-                  {["The Last of Us", "Frieren", "Oppenheimer"].map((term, index) => (
-                    <Pressable
-                      key={term}
-                      accessibilityRole="button"
-                      accessibilityLabel={"Search for " + term}
-                      onPress={() => setQuery(term)}
-                      className={`min-h-[52px] flex-row items-center gap-3 active:opacity-60 ${index ? "border-t border-white/10" : ""}`}
-                    >
-                      <Ionicons name="search-outline" size={17} color="#a1a1aa" />
-                      <Text className="flex-1 text-[16px] text-zinc-200">{term}</Text>
-                      <Ionicons
-                        name="arrow-up-outline"
-                        size={17}
-                        color="#a1a1aa"
-                        style={{ transform: [{ rotate: "-45deg" }] }}
-                      />
-                    </Pressable>
-                  ))}
-                </View>
-              ) : (
-                <View className="mt-2 px-1 py-3">
-                  <Text className="text-sm text-text-secondary">No matching titles.</Text>
-                </View>
-              )
+            !isLoading && !error && !preview.length && (debouncedQuery || hasActiveFilters) ? (
+              <View className="mt-2 px-1 py-3">
+                <Text className="text-sm text-text-secondary">No matching titles.</Text>
+              </View>
             ) : null
           }
         />

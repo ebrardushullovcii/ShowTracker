@@ -34,6 +34,7 @@ import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
 import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
 import { nativePageOptions } from "@/components/TabStack";
+import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
 type Heading = PageIntroProps & { backHref?: Href; inline?: boolean };
@@ -63,6 +64,10 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
   const offset = page?.offset;
   const attached = useRef<ScrollView | null>(null);
   const track = Platform.OS !== "ios" && !!offset;
+  const reduce = useReducedMotion();
+  useOnTabReselect(useCallback(() => {
+    attached.current?.scrollTo({ y: 0, animated: !reduce });
+  }, [reduce]));
   useScrollOffset(track ? scrollRef : null, offset);
   // The monthly calendar takes over from the watchlist with a fixed heading.
   useEffect(() => {

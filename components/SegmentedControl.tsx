@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { CountBadge } from "@/components/CountBadge";
+import { SelectionFill } from "@/components/SelectionFill";
 import { selectionFeedback } from "@/lib/feedback";
 import { selectionKeys } from "@/lib/selection-keys";
 
@@ -91,7 +92,12 @@ export function SegmentedControl<T extends string>({
         {...responder?.panHandlers}
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
         accessibilityRole={tabs ? "tablist" : undefined}
-        style={{ flexDirection: stack ? "column" : "row" }}
+        style={{
+          flexDirection: stack ? "column" : "row",
+          // Let the browser scroll vertically and zoom, but keep a horizontal
+          // drag on the control from navigating back through page history.
+          ...(responder && Platform.OS === "web" ? { touchAction: "pan-y pinch-zoom" } : {}),
+        }}
       >
         {!stack && slot > 0 && index >= 0 ? (
           <Animated.View
@@ -101,7 +107,7 @@ export function SegmentedControl<T extends string>({
               motion,
             ]}
           >
-            <View className="flex-1 rounded-2xl bg-selection" style={{ borderCurve: "continuous" }} />
+            <SelectionFill />
           </Animated.View>
         ) : null}
         {options.map((option, i) => (
@@ -119,9 +125,10 @@ export function SegmentedControl<T extends string>({
               return false;
             }}
             onPress={() => select(i)}
-            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"} ${stack && i === index ? "bg-selection" : ""}`}
+            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"}`}
             style={{ minHeight: Platform.OS === "android" ? 48 : 44, borderCurve: "continuous" }}
           >
+            {stack && i === index ? <SelectionFill /> : null}
             <Text
               className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
               style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}

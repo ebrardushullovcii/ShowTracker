@@ -3,8 +3,10 @@ import { Tabs } from "expo-router";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
+import { useTabReselect } from "@/hooks/use-tab-reselect";
 
 export default function TabsLayout() {
+  const reselect = useTabReselect();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
@@ -24,6 +26,12 @@ export default function TabsLayout() {
     <View className="flex-1" style={{ backgroundColor: "#09090b" }}>
       <Tabs
         backBehavior="history"
+        screenListeners={({ navigation }) => ({
+          tabPress: (event) => {
+            const state = navigation.getState();
+            if (state.routes[state.index]?.key === event.target) reselect();
+          },
+        })}
         screenOptions={{
           headerShown: false,
           tabBarHideOnKeyboard: true,

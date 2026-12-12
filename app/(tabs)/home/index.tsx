@@ -1,5 +1,6 @@
 import { TrackedPosterCard, TrackedPosterSkeleton } from "@/components/TrackedPosterCard";
 import { CountBadge } from "@/components/CountBadge";
+import { SelectionFill } from "@/components/SelectionFill";
 import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
 import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
@@ -774,11 +775,12 @@ function WebCalendarCell({
       accessibilityState={{ selected: isSelected }}
       accessibilityLabel={`${label}, ${episodes.length} ${episodes.length === 1 ? "episode" : "episodes"}`}
       className={`min-h-[104px] flex-1 rounded-[16px] p-2 active:opacity-75 ${
-        isSelected ? "bg-selection/25" : "bg-bg-surface hover:bg-bg-elevated"
+        isSelected ? "bg-primary/15" : "bg-bg-surface hover:bg-bg-elevated"
       } ${isSameCalendarMonth(date, monthDate) ? "" : "opacity-50"}`}
     >
       <View className="mb-1 flex-row items-center justify-between">
-        <View className={`h-7 min-w-7 items-center justify-center rounded-full ${isToday ? "bg-selection" : ""}`}>
+        <View className="h-7 min-w-7 items-center justify-center">
+          {isToday ? <SelectionFill radius={14} /> : null}
           <Text className="text-[15px] font-title text-white">{date.getDate()}</Text>
         </View>
         {episodes.length ? (
@@ -938,7 +940,7 @@ function ScheduleDay({ date, selected, today, count, onPress }: {
         pointerEvents="none"
         style={[{ position: "absolute", top: 0, bottom: 0, left: 1, right: 1 }, selection]}
       >
-        <View className="flex-1 rounded-[18px] bg-selection" />
+        <SelectionFill radius={18} />
       </Animated.View>
       <Text maxFontSizeMultiplier={1.25} className={`text-xs font-semibold ${selected ? "text-white" : "text-zinc-400"}`}>
         {getShortWeekdayLabel(date)}
@@ -1094,11 +1096,12 @@ export function HomeScreen() {
   const setHomeMode = useCallback((value: HomeTab) => {
     setActiveTab(value);
   }, []);
+  const swipeBetweenViews = !isWeb || width < 768;
   const homeSwipeHandlers = useHorizontalSectionSwipe({
     value: activeTab,
     values: ["watchlist", "upcoming"] as const,
     onValueChange: setHomeMode,
-    enabled: !isWeb || width < 768,
+    enabled: swipeBetweenViews,
   });
   const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => todayDate);
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey);
@@ -2108,7 +2111,10 @@ export function HomeScreen() {
         futureRoutes={widgetFutureRoutes}
       />
       <View
-        className="flex-1"
+        style={{
+          flex: 1,
+          ...(isWeb && swipeBetweenViews ? { touchAction: "pan-y pinch-zoom" } : {}),
+        }}
         onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
         {...homeSwipeHandlers}
       >

@@ -472,10 +472,8 @@ function PosterRail({
     }
 
     return (
-      <PosterQuickActions key={item.key} routeId={item.routeId} tracked>
-        <Link href={{ pathname: "/show/[id]", params: { id: item.routeId } }} asChild>
-          {card}
-        </Link>
+      <PosterQuickActions key={item.key} routeId={item.routeId} title={item.title} tracked>
+        {card}
       </PosterQuickActions>
     );
   });

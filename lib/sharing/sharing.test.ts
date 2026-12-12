@@ -34,6 +34,19 @@ test("every text format includes the full collection exactly once in one message
   }
 });
 
+test("a single poster shares its plain title once, preserving edits and collection formats", () => {
+  const show = toShareShow({ title: "Dark", firstAired: "2017-12-01", mediaType: "tv" }, "tmdb:tv:70523");
+  const options = { single: true, title: show.title, note: "", name: "", years: true, genres: false };
+  const render = () => runInNewContext(rendererScript + "\nfullText(format,[show],options)", {
+    show, options, format: shareFormats[0], TextEncoder, Blob,
+  });
+  assert.equal(render(), "Dark (2017)");
+  Object.assign(options, { title: "Movie night", note: "Friday?", name: "Sam" });
+  assert.equal(render(), "Movie night\nDark (2017)\nFriday?\nFrom Sam");
+  options.single = false;
+  assert.match(render(), /1 show · Not started/);
+});
+
 test("embedded titles and messages cannot terminate the script element", () => {
   const hostile = '</script><script>globalThis.injected=true</script>';
   const html = createShareDocument({ title: hostile, context: "Custom list", shows: [toShareShow({ title: hostile, mediaType: "anime" }, "anilist:anime:123")] });

@@ -1,6 +1,5 @@
 import Animated from "react-native-reanimated";
 import { usePressMotion } from "@/hooks/use-press-motion";
-import { Link } from "expo-router";
 import { Image, Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import type { NormalizedShow } from "@/lib/api/types";
 import { PosterCardTitle } from "@/components/PosterCardTitle";
@@ -12,6 +11,7 @@ interface MediaPosterCardProps {
   show: NormalizedShow;
   routeId: string;
   push?: boolean;
+  onOpen?: () => void;
   rank?: number;
   className?: string;
   posterClassName?: string;
@@ -32,6 +32,7 @@ export function MediaPosterCard({
   show,
   routeId,
   push,
+  onOpen,
   rank,
   className,
   posterClassName,
@@ -44,8 +45,14 @@ export function MediaPosterCard({
   const year = show.firstAired?.slice(0, 4) || "TBA";
 
   const motion = usePressMotion();
-  const card = (
-    <Link href={{ pathname: "/show/[id]", params: { id: routeId } }} push={push} asChild>
+  return (
+    <PosterQuickActions
+      routeId={routeId}
+      title={show.title}
+      tracked={stateLabel === undefined ? undefined : Boolean(stateLabel)}
+      push={push}
+      onOpen={onOpen}
+    >
       <Pressable
         {...motion.handlers}
         accessibilityRole="link"
@@ -120,12 +127,6 @@ export function MediaPosterCard({
           ) : null}
         </View>
       </Pressable>
-    </Link>
-  );
-
-  return (
-    <PosterQuickActions routeId={routeId} tracked={stateLabel === undefined ? undefined : Boolean(stateLabel)}>
-      {card}
     </PosterQuickActions>
   );
 }

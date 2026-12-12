@@ -280,7 +280,7 @@ export function Sheet({
             accessibilityViewIsModal
             accessibilityLabel={label}
             className="dialog-panel"
-            style={{ maxWidth, height: size === "tall" ? "85%" : undefined }}
+            style={{ maxWidth, height: size === "tall" ? "85%" : undefined, ...(surface === "base" ? { backgroundColor: "#09090b" } : {}) }}
           >
             {/* Stands in for the phone grabber row above the drawer header. */}
             <View className="h-3" />

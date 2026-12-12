@@ -1,6 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { Link } from "expo-router";
 import type { ReactNode } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
@@ -104,8 +103,8 @@ export function TrackedPosterCard({
     return card;
   }
 
-  const link = (
-    <Link href={{ pathname: "/show/[id]", params: { id: routeId } }} asChild>
+  return (
+    <PosterQuickActions routeId={routeId} title={title} tracked>
       <Pressable
         accessibilityRole="link"
         accessibilityLabel={accessibilityLabel ?? [title, caption, remainingLabel].filter(Boolean).join(", ")}
@@ -114,9 +113,8 @@ export function TrackedPosterCard({
       >
         <Animated.View style={motion.style}>{card}</Animated.View>
       </Pressable>
-    </Link>
+    </PosterQuickActions>
   );
-  return <PosterQuickActions routeId={routeId} tracked>{link}</PosterQuickActions>;
 }
 
 export function TrackedPosterSkeleton({ minHeight }: { minHeight: number }) {

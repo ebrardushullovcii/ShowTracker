@@ -1,11 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
 export interface SearchInputProps {
   trailing?: ReactNode;
   value: string;
   onChangeText: (text: string) => void;
+  inputRef?: RefObject<TextInput | null>;
+  onSubmit?: (text: string) => void;
   placeholder?: string;
   className?: string;
   autoFocus?: boolean;
@@ -14,12 +16,15 @@ export interface SearchInputProps {
 export function SearchInput({
   value,
   onChangeText,
+  inputRef,
+  onSubmit,
   placeholder = "Search shows, anime, movies…",
   className,
   autoFocus,
   trailing,
 }: SearchInputProps) {
-  const input = useRef<TextInput>(null);
+  const fallback = useRef<TextInput>(null);
+  const input = inputRef ?? fallback;
   const [focused, setFocused] = useState(false);
   return (
     <View
@@ -38,6 +43,7 @@ export function SearchInput({
         accessibilityLabel={placeholder.replace(/[…\.]+$/, "")}
         value={value}
         onChangeText={onChangeText}
+        onSubmitEditing={onSubmit ? (event) => onSubmit(event.nativeEvent.text) : undefined}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         autoCapitalize="none"

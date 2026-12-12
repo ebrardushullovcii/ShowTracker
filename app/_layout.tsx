@@ -16,6 +16,8 @@ import { SignOutProvider, useSignOut } from "@/components/SignOutProvider";
 import { AuthGate } from "@/components/AuthGate";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { Sidebar } from "@/components/Sidebar";
+import { RecentSearchProvider } from "@/hooks/use-recent-searches";
+import { TabReselectProvider } from "@/hooks/use-tab-reselect";
 import { WatchlistPushProvider } from "@/components/WatchlistPush";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { convex } from "@/lib/convex/client";
@@ -68,35 +70,37 @@ function RootLayoutContent() {
     SHELL_PATHS.has(pathname) || pathname.startsWith("/list/") || pathname.startsWith("/show/") || pathname.startsWith("/person/");
   const shouldShowDesktopSidebar =
     isDesktop && isShellPath && access?.status === "approved";
-  const clearWatchlistWidget =
+  const clearSessionData =
     isSigningOut || (!isLoading && !isAuthenticated) || (access !== undefined && access?.status !== "approved");
 
   return (
     <View className="flex-1 flex-row" style={{ backgroundColor: "#09090b" }}>
-      <ClearWatchlistWidget clear={clearWatchlistWidget} />
+      <ClearWatchlistWidget clear={clearSessionData} />
       {shouldShowDesktopSidebar ? <Sidebar /> : null}
       <View className="flex-1 min-w-0">
         <WatchlistPushProvider canReceive={access?.status === "approved"}>
-          <AppErrorBoundary resetKey={pathname}>
-            <Stack
-              screenLayout={renderGatedScreen}
-              screenOptions={{
-                headerShown: false,
-                gestureEnabled: true,
-                fullScreenGestureEnabled: false,
-                animationMatchesGesture: Platform.OS === "ios",
-                contentStyle: Platform.OS === "ios" ? { backgroundColor: "#09090b" } : undefined,
-              }}
-            >
-              <Stack.Protected guard={!isSigningOut}>
-                <Stack.Screen name="(tabs)" />
-                <Stack.Screen name="find" />
-                <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
-                <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
-              </Stack.Protected>
-              <Stack.Screen name="profile/settings" options={SHEET_ROUTE_OPTIONS} />
-            </Stack>
-          </AppErrorBoundary>
+          <RecentSearchProvider reset={clearSessionData}>
+            <AppErrorBoundary resetKey={pathname}>
+              <Stack
+                screenLayout={renderGatedScreen}
+                screenOptions={{
+                  headerShown: false,
+                  gestureEnabled: true,
+                  fullScreenGestureEnabled: false,
+                  animationMatchesGesture: Platform.OS === "ios",
+                  contentStyle: Platform.OS === "ios" ? { backgroundColor: "#09090b" } : undefined,
+                }}
+              >
+                <Stack.Protected guard={!isSigningOut}>
+                  <Stack.Screen name="(tabs)" />
+                  <Stack.Screen name="find" />
+                  <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
+                  <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
+                </Stack.Protected>
+                <Stack.Screen name="profile/settings" options={SHEET_ROUTE_OPTIONS} />
+              </Stack>
+            </AppErrorBoundary>
+          </RecentSearchProvider>
         </WatchlistPushProvider>
       </View>
     </View>
@@ -121,7 +125,9 @@ export function RootLayout() {
         <ThemeProvider>
           <StatusBar style="light" />
           <SignOutProvider>
-            <RootLayoutContent />
+            <TabReselectProvider>
+              <RootLayoutContent />
+            </TabReselectProvider>
           </SignOutProvider>
         </ThemeProvider>
       </ConvexAuthProvider>
