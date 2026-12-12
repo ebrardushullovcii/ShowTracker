@@ -1,296 +1,119 @@
-import { useMemo, useRef, useState } from "react";
-import {
-  PanResponder,
-  Platform,
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-  type ViewStyle,
-} from "react-native";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import ReanimatedSwipeable, {
-  type SwipeableMethods,
-} from "react-native-gesture-handler/ReanimatedSwipeable";
-import { EpisodeCard } from "@/components/EpisodeCard";
+import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
+import { EpisodeCard, type EpisodeCardProps } from "@/components/EpisodeCard";
 
-type EpisodeAvailability = {
-  isReleased: boolean;
-  dateLabel: string;
-  stateLabel: string;
-  stateClassName: string;
+type PointerPositionEvent = { nativeEvent: { clientX: number; clientY: number; buttons: number } };
+type Action = "watch" | "unwatch" | "rewatch";
+type SwipeableEpisodeCardProps = EpisodeCardProps & {
+  onSwipeAction?: (action: Action) => void;
+  openRow: RefObject<(() => void) | null>;
 };
 
-type SwipeableEpisodeCardProps = {
-  id: string;
-  episodeNumber: number;
-  seasonNumber: number;
-  name?: string;
-  overview?: string;
-  stillUrl?: string;
-  airDate?: string;
-  runtime?: number;
-  watched: boolean;
-  isUpdating: boolean;
-  availability: EpisodeAvailability;
-  onToggle: () => void;
-  onSwipeAction?: (action: "watch" | "unwatch" | "rewatch") => void;
-  watchCount?: number;
-};
-
-const ACTION_WIDTH = 96;
-const WEB_SWIPE_OPEN_THRESHOLD = ACTION_WIDTH * 0.45;
-// react-native-web passes CSS transitions through; used only when a released card settles.
-const WEB_SETTLE_TRANSITION = {
-  transitionProperty: "transform",
-  transitionDuration: "160ms",
-  transitionTimingFunction: "ease-out",
-} as ViewStyle;
-// Solid fills so nothing behind an action shows through it.
-const SWIPE_ACTION_TONES = {
-  success: { color: "#34d399", backgroundColor: "#17302a", borderColor: "#20614b" },
-  warning: { color: "#fbbf24", backgroundColor: "#3a311c", borderColor: "#745c1e" },
+const actions = {
+  watch: { icon: "checkmark", label: "Watch" },
+  rewatch: { icon: "refresh", label: "Rewatch" },
+  unwatch: { icon: "remove-circle-outline", label: "Unwatch" },
 } as const;
 
-function clampWebSwipeOffset(value: number, canOpenLeft: boolean) {
-  const min = -ACTION_WIDTH;
-  const max = canOpenLeft ? ACTION_WIDTH : 0;
-  return Math.max(min, Math.min(max, value));
-}
+export function SwipeableEpisodeCard({ onSwipeAction, openRow, ...episode }: SwipeableEpisodeCardProps) {
+  const ref = useRef<SwipeableMethods>(null);
+  const close = useCallback(() => ref.current?.close(), []);
+  // A browser can dispatch click after a pointer drag, even when the pan wins.
+  const pointer = useRef({ x: 0, y: 0, dragged: false, startedOpen: false });
+  const webGuard =
+    Platform.OS === "web"
+      ? {
+          onPointerDown: ({ nativeEvent: { clientX, clientY } }: PointerPositionEvent) => {
+            pointer.current = {
+              x: clientX,
+              y: clientY,
+              dragged: false,
+              startedOpen: openRow.current === close,
+            };
+          },
+          onPointerMove: ({ nativeEvent: { clientX, clientY, buttons } }: PointerPositionEvent) => {
+            const origin = pointer.current;
+            if (buttons && Math.hypot(clientX - origin.x, clientY - origin.y) > 10) origin.dragged = true;
+          },
+        }
+      : undefined;
+  const [revealed, setRevealed] = useState<Action | null>(null);
+  const right = episode.watched ? "rewatch" : "watch";
+  const canSwipe = !episode.isUpdating && (episode.availability.isReleased || episode.watched);
 
-function hasWebTouchInput() {
-  if (Platform.OS !== "web") {
-    return false;
-  }
-
-  if (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) {
-    return true;
-  }
-
-  return typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
-}
-
-function SwipeAction({
-  label,
-  icon,
-  tone,
-  onPress,
-  activateOnPressIn = false,
-}: {
-  label: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  tone: "success" | "warning";
-  onPress: () => void;
-  activateOnPressIn?: boolean;
-}) {
-  const { color, backgroundColor, borderColor } = SWIPE_ACTION_TONES[tone];
-
-  return (
-    <Pressable
-      onPress={activateOnPressIn ? undefined : onPress}
-      onPressIn={activateOnPressIn ? onPress : undefined}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      className="mx-1 h-full items-center justify-center rounded-xl border active:scale-95"
-      style={{ width: ACTION_WIDTH - 8, backgroundColor, borderColor }}
-    >
-      <Ionicons name={icon} size={22} color={color} />
-      <Text className="mt-1 text-[11px] font-black uppercase tracking-wide" style={{ color }}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
-export function SwipeableEpisodeCard({
-  watched,
-  isUpdating,
-  availability,
-  onToggle,
-  onSwipeAction,
-  watchCount,
-  ...episodeProps
-}: SwipeableEpisodeCardProps) {
-  const { width } = useWindowDimensions();
-  const webOpenOffsetRef = useRef(0);
-  const webDragStartOffsetRef = useRef(0);
-  const [webOffset, setWebOffsetState] = useState(0);
-  const [isWebDragging, setIsWebDragging] = useState(false);
-  const canToggle = availability.isReleased || watched;
-  const isMobileWebTouch = Platform.OS === "web" && width < 1024 && hasWebTouchInput();
-  const canSwipe = (Platform.OS !== "web" || isMobileWebTouch) && canToggle && !isUpdating;
-
-  const setWebOffset = (nextOffset: number) => {
-    webOpenOffsetRef.current = nextOffset;
-    setWebOffsetState(nextOffset);
-  };
-
-  const webPanHandlers = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gestureState) => {
-          if (!isMobileWebTouch) {
-            return false;
-          }
-
-          const absDx = Math.abs(gestureState.dx);
-          const absDy = Math.abs(gestureState.dy);
-          return absDx > 12 && absDx > absDy * 1.25;
-        },
-        onPanResponderGrant: () => {
-          webDragStartOffsetRef.current = webOpenOffsetRef.current;
-          setIsWebDragging(true);
-        },
-        onPanResponderMove: (_, gestureState) => {
-          const nextOffset = clampWebSwipeOffset(
-            webDragStartOffsetRef.current + gestureState.dx,
-            watched
-          );
-          setWebOffset(nextOffset);
-        },
-        onPanResponderRelease: () => {
-          setIsWebDragging(false);
-          if (webOpenOffsetRef.current > WEB_SWIPE_OPEN_THRESHOLD && watched) {
-            setWebOffset(ACTION_WIDTH);
-            return;
-          }
-
-          if (webOpenOffsetRef.current < -WEB_SWIPE_OPEN_THRESHOLD) {
-            setWebOffset(-ACTION_WIDTH);
-            return;
-          }
-
-          setWebOffset(0);
-        },
-        onPanResponderTerminate: () => {
-          setIsWebDragging(false);
-          setWebOffset(0);
-        },
-      }).panHandlers,
-    [isMobileWebTouch, watched]
+  useEffect(
+    () => () => {
+      if (openRow.current === close) openRow.current = null;
+    },
+    [openRow, close]
   );
 
-  const card = (
-    <EpisodeCard
-      {...episodeProps}
-      watched={watched}
-      isUpdating={isUpdating}
-      availability={availability}
-      onToggle={onToggle}
-      watchCount={watchCount}
-    />
-  );
-
-  if (!canSwipe) {
-    return card;
-  }
-
-  const rightAction = watched ? "rewatch" : "watch";
-  const rightActionLabel = watched ? "Rewatch" : "Watch";
-
-  const handleActionPress = (
-    swipeable: SwipeableMethods,
-    action: "watch" | "unwatch" | "rewatch"
-  ) => {
-    swipeable.close();
-    if (onSwipeAction) {
-      onSwipeAction(action);
-      return;
-    }
-    onToggle();
-  };
-
-  const handleWebActionPress = (action: "watch" | "unwatch" | "rewatch") => {
-    setWebOffset(0);
-    if (onSwipeAction) {
-      onSwipeAction(action);
-      return;
-    }
-    onToggle();
-  };
-
-  if (isMobileWebTouch) {
-    // The actions sit just outside the card's edges and slide in with it, so they
-    // stay clipped at rest and a tap (which shrinks the pressed card) reveals nothing.
+  function renderAction(action: Action) {
+    const { icon, label } = actions[action];
+    const destructive = action === "unwatch";
+    const color = destructive ? "#fecaca" : "#a7f3d0";
     return (
-      <View className="overflow-hidden rounded-xl">
-        <View
-          {...webPanHandlers}
-          style={[
-            { transform: [{ translateX: webOffset }] },
-            isWebDragging ? null : WEB_SETTLE_TRANSITION,
-          ]}
-        >
-          {watched ? (
-            <View
-              className="absolute inset-y-0 flex-row items-stretch"
-              style={{ right: "100%", width: ACTION_WIDTH }}
-            >
-              <SwipeAction
-                label="Unwatch"
-                icon="remove-circle"
-                tone="warning"
-                onPress={() => handleWebActionPress("unwatch")}
-              />
-            </View>
-          ) : null}
-
-          {card}
-
-          <View
-            className="absolute inset-y-0 flex-row items-stretch"
-            style={{ left: "100%", width: ACTION_WIDTH }}
-          >
-            <SwipeAction
-              label={rightActionLabel}
-              icon={watched ? "refresh-circle" : "checkmark-circle"}
-              tone="success"
-              onPress={() => handleWebActionPress(rightAction)}
-            />
-          </View>
-        </View>
-      </View>
+      <Pressable
+        disabled={revealed !== action}
+        aria-hidden={revealed !== action}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={() => {
+          close();
+          if (onSwipeAction) onSwipeAction(action);
+          else episode.onToggle();
+        }}
+        className="w-[88px] items-center justify-center gap-1 active:opacity-80"
+        style={{ backgroundColor: destructive ? "#562029" : "#104438" }}
+      >
+        <Ionicons name={icon} size={23} color={color} />
+        <Text className="text-[13px] font-semibold" style={{ color }}>
+          {label}
+        </Text>
+      </Pressable>
     );
   }
 
   return (
-    <View className="overflow-hidden rounded-xl">
+    <View className="border-t border-border-default" {...webGuard}>
       <ReanimatedSwipeable
-        friction={2}
-        leftThreshold={ACTION_WIDTH}
-        rightThreshold={ACTION_WIDTH}
-        dragOffsetFromLeftEdge={16}
-        dragOffsetFromRightEdge={16}
+        ref={ref}
+        enabled={canSwipe}
+        friction={1.25}
+        leftThreshold={40}
+        rightThreshold={40}
+        dragOffsetFromLeftEdge={18}
+        dragOffsetFromRightEdge={18}
         overshootLeft={false}
         overshootRight={false}
-        renderLeftActions={
-          watched
-            ? (_progress, _translation, swipeable) => (
-                <View className="h-full flex-row items-stretch justify-start">
-                  <SwipeAction
-                    label="Unwatch"
-                    icon="remove-circle"
-                    tone="warning"
-                    onPress={() => handleActionPress(swipeable, "unwatch")}
-                    activateOnPressIn={isMobileWebTouch}
-                  />
-                </View>
-              )
-            : undefined
-        }
-        renderRightActions={(_progress, _translation, swipeable) => (
-          <View className="h-full flex-row items-stretch justify-end">
-            <SwipeAction
-              label={rightActionLabel}
-              icon={watched ? "refresh-circle" : "checkmark-circle"}
-              tone="success"
-              onPress={() => handleActionPress(swipeable, rightAction)}
-              activateOnPressIn={isMobileWebTouch}
-            />
-          </View>
-        )}
+        onSwipeableOpenStartDrag={() => {
+          if (openRow.current !== close) openRow.current?.();
+        }}
+        onSwipeableWillOpen={(direction) => {
+          openRow.current = close;
+          setRevealed(direction === "right" ? "unwatch" : right);
+        }}
+        onSwipeableWillClose={() => {
+          if (openRow.current === close) openRow.current = null;
+          setRevealed(null);
+        }}
+        renderLeftActions={episode.watched ? () => renderAction("unwatch") : undefined}
+        renderRightActions={() => renderAction(right)}
       >
-        {card}
+        <EpisodeCard
+          {...episode}
+          onToggle={() => {
+            if (pointer.current.dragged || pointer.current.startedOpen) {
+              pointer.current.startedOpen = false;
+              pointer.current.dragged = false;
+              return;
+            }
+            if (openRow.current) openRow.current();
+            else episode.onToggle();
+          }}
+        />
       </ReanimatedSwipeable>
     </View>
   );

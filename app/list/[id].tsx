@@ -1,27 +1,23 @@
+import { ListFields } from "@/components/ListFields";
 import { DialogBackdrop } from "@/components/DialogBackdrop";
-import { useMemo, useState, useCallback } from "react";
-import {
-  Alert,
-  Image,
-  Modal,
-  Pressable,
-  Text,
-  TextInput,
-  View,
-  useWindowDimensions,
-} from "react-native";
+import { useState, useCallback } from "react";
+import { Platform, Image, Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { useLocalSearchParams, router } from "expo-router";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Ionicons } from "@expo/vector-icons";
-import { AppBackButton } from "@/components/AppBackButton";
-import { PageIntro } from "@/components/PageIntro";
 import { ShareButton } from "@/components/sharing/ShareButton";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
-import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import {
+  PAGE_SCROLL_CONTENT_STYLE,
+  POSTER_GRID_GAP,
+  getPosterGridCellStyle,
+  getPosterGridColumnCount,
+} from "@/constants/layout";
+import { getMainContentWidth } from "@/constants/navigation";
+import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { SearchShowsModal } from "@/components/SearchShowsModal";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
@@ -42,134 +38,69 @@ type ShowItem = {
   episodeRuntime?: number;
 };
 
-type ConfirmActionState =
-  | { type: "delete-list" }
-  | { type: "remove-show"; showId: string };
+type ConfirmActionState = { type: "delete-list" } | { type: "remove-show"; showId: string };
 
-function ListShowCard({
+function EditableListRow({
   show,
-  isEditing,
   onMoveUp,
   onMoveDown,
   onRemove,
   index,
   totalCount,
+  busy,
 }: {
   show: ShowItem;
-  isEditing: boolean;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onRemove: () => void;
   index: number;
   totalCount: number;
+  busy: boolean;
 }) {
-  if (isEditing) {
-    return (
-      <View className="flex-row items-center gap-3 rounded-xl border-2 border-border-default bg-bg-surface p-3">
-        {/* Poster */}
-        <View className="h-20 w-14 overflow-hidden rounded-lg bg-bg-elevated shrink-0">
-          {show.posterUrl ? (
-            <Image
-              source={{ uri: toHttpsImageUrl(show.posterUrl) }}
-              className="h-full w-full"
-              resizeMode="cover"
-            />
-          ) : (
-            <View className="h-full w-full items-center justify-center bg-bg-elevated">
-              <Ionicons name="tv-outline" size={24} color="#52525b" />
-            </View>
-          )}
-        </View>
-
-        {/* Info */}
-        <View className="flex-1 min-w-0">
-          <Text className="text-base font-semibold text-text-primary" numberOfLines={1}>
-            {show.title}
-          </Text>
-          <Text className="text-sm text-text-secondary mt-0.5">
-            {show.mediaType === "tv" ? "TV Show" : show.mediaType === "anime" ? "Anime" : "Movie"}
-          </Text>
-        </View>
-
-        {/* Actions */}
-        <View className="flex-row items-center gap-1">
-          <Pressable
-            onPress={onMoveUp}
-            disabled={index === 0}
-            accessibilityRole="button"
-            accessibilityLabel="Move show up"
-            className={`rounded-lg p-2.5 ${index === 0 ? 'opacity-30' : 'bg-bg-elevated active:bg-bg-base'}`}
-          >
-            <Ionicons name="arrow-up" size={20} color="#a1a1aa" />
-          </Pressable>
-          <Pressable
-            onPress={onMoveDown}
-            disabled={index === totalCount - 1}
-            accessibilityRole="button"
-            accessibilityLabel="Move show down"
-            className={`rounded-lg p-2.5 ${index === totalCount - 1 ? 'opacity-30' : 'bg-bg-elevated active:bg-bg-base'}`}
-          >
-            <Ionicons name="arrow-down" size={20} color="#a1a1aa" />
-          </Pressable>
-          <Pressable
-            onPress={onRemove}
-            accessibilityRole="button"
-            accessibilityLabel="Remove show from list"
-            className="rounded-lg bg-primary/10 p-2.5 active:bg-primary/20"
-          >
-            <Ionicons name="trash-outline" size={20} color="#ef4444" />
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
-
   return (
-    <Pressable
-      onPress={() => router.push(`/show/${encodeURIComponent(show.externalId)}`)}
-      className="overflow-hidden rounded-xl bg-bg-surface"
-    >
-      <View style={{ width: 180 }}>
-        <View
-          className="relative overflow-hidden rounded-xl bg-bg-elevated"
-          style={{ width: 180, height: 270 }}
-        >
-          {show.posterUrl ? (
-            <Image
-              source={{ uri: toHttpsImageUrl(show.posterUrl) }}
-              style={{ width: 180, height: 270 }}
-              resizeMode="cover"
-            />
-          ) : (
-            <View className="h-full w-full items-center justify-center bg-bg-elevated">
-              <Text className="text-xs text-text-secondary">No Image</Text>
-            </View>
-          )}
-
-          {/* Rating badge */}
-          {show.rating && (
-            <View className="absolute right-2 top-2 rounded-full bg-bg-base/95 px-2 py-1">
-              <Text className="text-xs font-bold text-primary">
-                {show.rating.toFixed(1)}
-              </Text>
-            </View>
-          )}
-        </View>
-
-        <View className="pt-2">
-          <Text className="text-sm font-semibold text-text-primary" numberOfLines={2}>
-            {show.title}
-          </Text>
-          <Text className="mt-1 text-xs text-text-secondary">
-            {show.mediaType === "tv" ? "TV Show" : show.mediaType === "anime" ? "Anime" : "Movie"}
-          </Text>
+    <View className="flex-row items-center gap-3 bg-bg-surface px-3 py-2.5">
+      <View className="h-[86px] w-[58px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-bg-elevated">
+        {show.posterUrl ? (
+          <Image
+            source={{ uri: toHttpsImageUrl(show.posterUrl) }}
+            className="h-full w-full"
+            resizeMode="cover"
+          />
+        ) : (
+          <Ionicons name="tv-outline" size={22} color="#a1a1aa" />
+        )}
+      </View>
+      <View className="min-w-0 flex-1">
+        <Text className="text-[16px] font-semibold text-text-primary" numberOfLines={2}>
+          {show.title}
+        </Text>
+        <View className="-ml-2 flex-row items-center">
+          {(
+            [
+              ["arrow-up", "Move up", onMoveUp, index === 0],
+              ["arrow-down", "Move down", onMoveDown, index === totalCount - 1],
+              ["trash-outline", "Remove from list", onRemove, false],
+            ] as const
+          ).map(([icon, label, onPress, disabled]) => (
+            <Pressable
+              key={icon}
+              accessibilityRole="button"
+              accessibilityLabel={label + ", " + show.title}
+              disabled={busy || disabled}
+              accessibilityState={{ disabled: busy || disabled }}
+              onPress={onPress}
+              className={`h-12 w-12 items-center justify-center rounded-full active:bg-white/10 ${icon === "trash-outline" ? "ml-auto" : ""}`}
+              style={{ opacity: busy || disabled ? 0.3 : 1 }}
+            >
+              <Ionicons name={icon} size={21} color={icon === "trash-outline" ? "#f87171" : "#e4e4e7"} />
+            </Pressable>
+          ))}
         </View>
       </View>
-    </Pressable>
+    </View>
   );
 }
 
-// Edit mode header component
 function EditModeHeader({
   editedName,
   setEditedName,
@@ -189,56 +120,33 @@ function EditModeHeader({
 }) {
   return (
     <View className="gap-4">
-      <PageIntro
-        title="Edit List"
-        subtitle="Update your list details"
-        eyebrow="Editing"
-        icon="create-outline"
+      <ListFields
+        name={editedName}
+        setName={setEditedName}
+        description={editedDescription}
+        setDescription={setEditedDescription}
+        busy={isSaving}
       />
-      <View>
-        <Text className="text-xs font-semibold uppercase tracking-wide text-text-secondary mb-2">
-          List Name
-        </Text>
-        <TextInput
-          value={editedName}
-          onChangeText={setEditedName}
-          className="text-[18px] font-semibold text-text-primary bg-bg-base border border-border-default rounded-xl px-4 py-3"
-          placeholder="Enter list name"
-          placeholderTextColor="#71717a"
-        />
-      </View>
-      <View>
-        <Text className="text-xs font-semibold uppercase tracking-wide text-text-secondary mb-2">
-          Description
-        </Text>
-        <TextInput
-          value={editedDescription}
-          onChangeText={setEditedDescription}
-          className="text-[14px] text-text-primary bg-bg-base border border-border-default rounded-xl px-4 py-3 min-h-[80px]"
-          placeholder="Add a description (optional)"
-          placeholderTextColor="#71717a"
-          multiline
-          textAlignVertical="top"
-        />
-      </View>
       <View className="flex-row gap-3 pt-2">
         <Pressable
           onPress={onSave}
-          disabled={isSaving}
-          className="flex-1 items-center justify-center rounded-xl bg-primary py-3.5 active:bg-primary/90"
+          accessibilityRole="button"
+          disabled={isSaving || !editedName.trim()}
+          className={`min-h-12 flex-1 items-center justify-center rounded-full py-3 active:opacity-75 ${editedName.trim() ? "bg-primary" : "bg-bg-elevated"}`}
         >
           {isSaving ? (
             <BrandLoader compact onPrimary />
           ) : (
-            <Text className="font-semibold text-white">Save Changes</Text>
+            <Text className="text-base font-semibold text-white">Save changes</Text>
           )}
         </Pressable>
         <Pressable
           onPress={onCancel}
           disabled={isSaving}
-          className="flex-1 items-center justify-center rounded-xl border border-border-default bg-bg-surface py-3.5 active:bg-bg-elevated"
+          accessibilityRole="button"
+          className="min-h-12 flex-1 items-center justify-center rounded-full bg-bg-surface py-3 active:bg-bg-elevated"
         >
-          <Text className="font-semibold text-text-primary">Cancel</Text>
+          <Text className="text-base font-semibold text-text-primary">Cancel</Text>
         </Pressable>
       </View>
     </View>
@@ -253,12 +161,11 @@ export function ListDetailScreen() {
   const [editedDescription, setEditedDescription] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [localShows, setLocalShows] = useState<ShowItem[]>([]);
-  const [gridWidth, setGridWidth] = useState(0);
+  const [editError, setEditError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [isSearchModalVisible, setIsSearchModalVisible] = useState(false);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
-  const [confirmActionState, setConfirmActionState] = useState<ConfirmActionState | null>(
-    null
-  );
+  const [confirmActionState, setConfirmActionState] = useState<ConfirmActionState | null>(null);
   const [isConfirmingAction, setIsConfirmingAction] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
 
@@ -276,29 +183,16 @@ export function ListDetailScreen() {
     router.replace("/profile");
   }, []);
 
-  // Grid calculations
-  const isDesktop = windowWidth >= 768;
-  const containerPadding = isDesktop ? 24 : 0;
-  const GRID_GAP = 12;
-
-  const columns = useMemo(() => {
-    if (gridWidth === 0) return isDesktop ? 5 : 3;
-    const minCardWidth = isDesktop ? 160 : 110;
-    return Math.max(2, Math.floor(gridWidth / minCardWidth));
-  }, [gridWidth, isDesktop]);
-
-  const posterWidth = useMemo(() => {
-    if (gridWidth === 0) return isDesktop ? 180 : 110;
-    const availableWidth = gridWidth - (columns - 1) * GRID_GAP;
-    return Math.floor(availableWidth / columns);
-  }, [gridWidth, columns, isDesktop]);
+  const isWeb = Platform.OS === "web";
+  const columns = getPosterGridColumnCount(getMainContentWidth(windowWidth, isWeb, false), isWeb);
 
   // Initialize local state when entering edit mode
   const startEditing = () => {
     if (list) {
+      setEditError("");
       setEditedName(list.name);
       setEditedDescription(list.description || "");
-      setLocalShows((list.shows.filter(Boolean) as unknown) as ShowItem[]);
+      setLocalShows(list.shows.filter(Boolean) as unknown as ShowItem[]);
       setIsEditing(true);
     }
   };
@@ -309,18 +203,17 @@ export function ListDetailScreen() {
   };
 
   const saveChanges = async () => {
-    if (!list) return;
-    
+    if (!list || !listId || isSaving || !editedName.trim()) return;
+    setEditError("");
+
     setIsSaving(true);
     try {
-      if (!listId) return;
-
       // Update name/description if changed
       if (editedName !== list.name || editedDescription !== (list.description || "")) {
         await updateList({
           listId,
-          name: editedName,
-          description: editedDescription || undefined,
+          name: editedName.trim(),
+          description: editedDescription.trim(),
         });
       }
 
@@ -328,7 +221,7 @@ export function ListDetailScreen() {
       const newOrderIds = localShows.map((s) => s.id);
       const originalOrderIds = list.shows.filter(Boolean).map((s) => s!.id);
       const orderChanged = JSON.stringify(newOrderIds) !== JSON.stringify(originalOrderIds);
-      
+
       if (orderChanged) {
         await reorderItems({
           listId,
@@ -339,7 +232,7 @@ export function ListDetailScreen() {
       setIsEditing(false);
     } catch (err) {
       console.error("Failed to save changes:", err);
-      Alert.alert("Error", "Failed to save changes. Please try again.");
+      setEditError("Couldn’t save changes. Please try again.");
     } finally {
       setIsSaving(false);
     }
@@ -364,10 +257,12 @@ export function ListDetailScreen() {
   }, []);
 
   const handleRemove = (showId: string) => {
+    setActionError("");
     setConfirmActionState({ type: "remove-show", showId });
   };
 
   const handleDeleteList = () => {
+    setActionError("");
     setConfirmActionState({ type: "delete-list" });
   };
 
@@ -376,6 +271,7 @@ export function ListDetailScreen() {
       return;
     }
 
+    setActionError("");
     setIsConfirmingAction(true);
     try {
       if (confirmActionState.type === "remove-show") {
@@ -390,31 +286,30 @@ export function ListDetailScreen() {
     } catch (err) {
       if (confirmActionState.type === "remove-show") {
         console.error("Failed to remove show:", err);
-        Alert.alert("Error", "Failed to remove show. Please try again.");
+        setActionError("Couldn’t remove the show. Please try again.");
       } else {
         console.error("Failed to delete list:", err);
-        Alert.alert("Error", "Failed to delete list. Please try again.");
+        setActionError("Couldn’t delete the list. Please try again.");
       }
     } finally {
       setIsConfirmingAction(false);
     }
   };
 
-  const confirmTitle =
-    confirmActionState?.type === "delete-list" ? "Delete List?" : "Remove Show?";
+  const confirmTitle = confirmActionState?.type === "delete-list" ? "Delete list?" : "Remove show?";
   const confirmMessage =
     confirmActionState?.type === "delete-list"
       ? `Are you sure you want to delete "${list?.name}"? This action cannot be undone.`
       : "Are you sure you want to remove this show from the list?";
-  const confirmButtonLabel =
-    confirmActionState?.type === "delete-list" ? "Delete" : "Remove";
+  const confirmButtonLabel = confirmActionState?.type === "delete-list" ? "Delete" : "Remove";
 
   const shows = list && list.shows ? (isEditing ? localShows : (list.shows.filter(Boolean) as ShowItem[])) : [];
 
   const renderHeader = () => {
     if (!list) return null;
     return (
-      <View className="gap-3">
+      <View className="gap-3 pb-4">
+        <PageHeading />
         {isEditing ? (
           // Edit Mode Header
           <EditModeHeader
@@ -429,34 +324,26 @@ export function ListDetailScreen() {
         ) : (
           // View Mode Header
           <>
-            <PageIntro
-              title={list.name}
-              subtitle={list.description || "Custom list for your tracked titles"}
-              eyebrow="Custom list"
-              icon="bookmark-outline"
-              rightLabel={`${list.shows.length} ${list.shows.length === 1 ? "show" : "shows"}`}
-              leftSlot={<AppBackButton fallbackHref="/profile" />}
-            />
-            <View className="-mt-1 mb-1 flex-row justify-end gap-2">
-              <ShareButton label="Share list" disabled={!shows.length} onPress={() => setShareCollection({
-                title: list.name,
-                context: `Custom list · ${list.name}`,
-                shows: shows.map((item) => toShareShow(item, item.externalId)),
-              })} />
-              <Pressable
-                onPress={() => setIsSearchModalVisible(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Add shows to list"
-                className="flex-row items-center gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2"
-              >
-                <Ionicons name="add" size={20} color="#a1a1aa" />
-                <Text className="text-sm font-medium text-text-primary">Add Shows</Text>
-              </Pressable>
+            {list.description ? (
+              <Text className="text-base leading-6 text-text-secondary">{list.description}</Text>
+            ) : null}
+            <View className="flex-row flex-wrap items-center gap-2">
+              {shows.length ? (
+                <Pressable
+                  onPress={() => setIsSearchModalVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add shows to list"
+                  className="min-h-12 flex-row items-center justify-center gap-1 rounded-full bg-primary px-5 active:opacity-75"
+                >
+                  <Ionicons name="add" size={20} color="#fff" />
+                  <Text className="text-[15px] font-semibold text-white">Add shows</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={startEditing}
                 accessibilityRole="button"
                 accessibilityLabel="Edit list"
-                className="rounded-xl border border-border-default bg-bg-surface p-3"
+                className="ml-auto h-12 w-12 items-center justify-center rounded-full bg-bg-surface active:opacity-60"
               >
                 <Ionicons name="create-outline" size={20} color="#a1a1aa" />
               </Pressable>
@@ -466,36 +353,37 @@ export function ListDetailScreen() {
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="Delete list"
-                className="rounded-xl border border-border-default bg-bg-surface p-3"
+                className="h-12 w-12 items-center justify-center rounded-full bg-bg-surface active:opacity-60"
               >
                 <Ionicons name="trash-outline" size={20} color="#ef4444" />
               </Pressable>
             </View>
-            <Text className="text-sm text-text-secondary">
-              Reorder from edit mode to curate this list.
-            </Text>
           </>
         )}
 
-        {/* Grid width measurement wrapper */}
-        <View
-          className="mt-6"
-          onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
-        />
+        {isEditing && editError ? (
+          <Text accessibilityRole="alert" className="text-sm text-red-400">
+            {editError}
+          </Text>
+        ) : null}
       </View>
     );
   };
 
   const renderEmptyList = () => {
     return (
-      <View className="items-center rounded-2xl border border-border-default bg-bg-surface px-6 py-12">
-        <Text className="mb-2 text-4xl">📝</Text>
-        <Text className="text-lg font-semibold text-text-primary">
-          Empty list
-        </Text>
-        <Text className="mt-1 max-w-xs text-center text-sm text-text-secondary">
-          This list is empty. Add shows from their detail pages.
-        </Text>
+      <View className="items-center gap-2 rounded-[20px] bg-bg-surface px-6 py-9">
+        <Ionicons name="albums-outline" size={30} color="#f87171" />
+        <Text className="text-lg font-semibold text-text-primary">No shows yet</Text>
+        {!isEditing ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setIsSearchModalVisible(true)}
+            className="mt-2 min-h-12 justify-center rounded-full bg-primary px-6 active:opacity-80"
+          >
+            <Text className="text-base font-semibold text-white">Choose shows</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   };
@@ -521,47 +409,71 @@ export function ListDetailScreen() {
   }
 
   return (
-    <ScreenWrapper>
+    <ScreenWrapper
+      header={{
+        title: isEditing ? "Edit list" : list.name,
+        backHref: "/profile",
+        rightSlot:
+          !isEditing && shows.length ? (
+            <ShareButton
+              label="Share list"
+              disabled={!shows.length}
+              onPress={() =>
+                setShareCollection({
+                  title: list.name,
+                  context: `Custom list · ${list.name}`,
+                  shows: shows.map((item) => toShareShow(item, item.externalId)),
+                })
+              }
+            />
+          ) : null,
+      }}
+    >
       {isEditing ? (
         // Edit Mode - List view with reorder controls
         <FlashList
+          {...pageListProps}
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
           data={shows}
           keyExtractor={(item) => item.id}
-          ItemSeparatorComponent={() => <View style={{ height: GRID_GAP }} />}
-          ListHeaderComponent={renderHeader}
+          ItemSeparatorComponent={() => <View className="h-px bg-white/10" />}
+          ListHeaderComponent={renderHeader()}
           ListEmptyComponent={renderEmptyList}
           renderItem={({ item, index }) => (
-            <ListShowCard
-              show={item as ShowItem}
-              isEditing={true}
-              onMoveUp={() => handleMoveUp(index)}
-              onMoveDown={() => handleMoveDown(index)}
-              onRemove={() => handleRemove(item.id)}
-              index={index}
-              totalCount={shows.length}
-            />
+            <View
+              className={`overflow-hidden ${index === 0 ? "rounded-t-[20px]" : ""} ${index === shows.length - 1 ? "rounded-b-[20px]" : ""}`}
+            >
+              <EditableListRow
+                show={item as ShowItem}
+                busy={isSaving || isConfirmingAction}
+                onMoveUp={() => handleMoveUp(index)}
+                onMoveDown={() => handleMoveDown(index)}
+                onRemove={() => handleRemove(item.id)}
+                index={index}
+                totalCount={shows.length}
+              />
+            </View>
           )}
-          contentContainerStyle={{
-            paddingHorizontal: containerPadding,
-            ...PAGE_SCROLL_CONTENT_STYLE,
-          }}
+          contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
         />
       ) : (
         // View Mode - Grid
         <FlashList
+          {...pageListProps}
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
           data={shows}
           key={columns}
           numColumns={columns}
           keyExtractor={(item) => item.id}
-          ItemSeparatorComponent={() => <View style={{ height: GRID_GAP }} />}
-          ListHeaderComponent={renderHeader}
+          ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
+          ListHeaderComponent={renderHeader()}
           ListEmptyComponent={renderEmptyList}
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             const show: NormalizedShow = {
               id: item.externalId,
-              tmdbId: item.externalId.startsWith("tmdb:")
-                ? Number(item.externalId.split(":")[2])
-                : undefined,
+              tmdbId: item.externalId.startsWith("tmdb:") ? Number(item.externalId.split(":")[2]) : undefined,
               anilistId: item.externalId.startsWith("anilist:")
                 ? Number(item.externalId.split(":")[2])
                 : undefined,
@@ -571,28 +483,20 @@ export function ListDetailScreen() {
               backdropUrl: item.backdropUrl,
               overview: item.overview,
               rating: item.rating,
+              firstAired: item.firstAired,
             };
             return (
-              <View
-                style={{
-                  width: posterWidth,
-                  marginRight: GRID_GAP,
-                  marginBottom: GRID_GAP,
-                }}
-              >
+              <View style={getPosterGridCellStyle(index, columns)}>
                 <MediaPosterCard
                   show={show}
-                  href={{ pathname: "/show/[id]", params: { id: item.externalId } }}
+                  routeId={item.externalId}
                   className="w-full"
-                  posterClassName={isDesktop ? "h-56" : "h-48"}
+                  posterClassName="aspect-[2/3]"
                 />
               </View>
             );
           }}
-          contentContainerStyle={{
-            paddingHorizontal: containerPadding,
-            ...PAGE_SCROLL_CONTENT_STYLE,
-          }}
+          contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
         />
       )}
 
@@ -625,6 +529,11 @@ export function ListDetailScreen() {
 
               <Text className="text-xl font-black text-text-primary">{confirmTitle}</Text>
               <Text className="mt-2 text-center text-sm text-text-secondary">{confirmMessage}</Text>
+              {actionError ? (
+                <Text accessibilityRole="alert" className="mt-2 text-sm text-red-400">
+                  {actionError}
+                </Text>
+              ) : null}
 
               <View className="mt-6 w-full flex-row gap-3">
                 <Pressable
@@ -632,9 +541,9 @@ export function ListDetailScreen() {
                   disabled={isConfirmingAction}
                   accessibilityRole="button"
                   accessibilityLabel="Cancel destructive action"
-                  className="flex-1 items-center justify-center rounded-lg border-2 border-border-default bg-bg-elevated py-3.5"
+                  className="flex-1 items-center justify-center rounded-full bg-bg-elevated py-3.5"
                 >
-                  <Text className="text-sm font-bold text-text-primary">Cancel</Text>
+                  <Text className="text-[15px] font-semibold text-text-primary">Cancel</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {
@@ -643,20 +552,16 @@ export function ListDetailScreen() {
                   disabled={isConfirmingAction}
                   accessibilityRole="button"
                   accessibilityLabel={
-                    confirmActionState?.type === "delete-list"
-                      ? "Confirm delete list"
-                      : "Confirm remove show"
+                    confirmActionState?.type === "delete-list" ? "Confirm delete list" : "Confirm remove show"
                   }
-                  className={`flex-1 items-center justify-center rounded-lg border-2 border-primary bg-primary py-3.5 ${
+                  className={`flex-1 items-center justify-center rounded-full bg-primary py-3.5 ${
                     isConfirmingAction ? "opacity-60" : "opacity-100"
                   }`}
                 >
                   {isConfirmingAction ? (
                     <BrandLoader compact onPrimary />
                   ) : (
-                    <Text className="text-sm font-black uppercase tracking-wide text-white">
-                      {confirmButtonLabel}
-                    </Text>
+                    <Text className="text-[15px] font-bold text-white">{confirmButtonLabel}</Text>
                   )}
                 </Pressable>
               </View>

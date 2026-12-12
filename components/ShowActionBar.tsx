@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { Badge } from "@/components/Badge";
 import { BrandLoader } from "@/components/BrandLoader";
 
 type ShowActionBarProps = {
@@ -113,16 +112,14 @@ export function ShowActionBar({
           disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : addLabel}
-          className="min-h-[42px] flex-row items-center gap-2 rounded-lg border border-white/30 bg-bg-base/95 px-3 py-2 shadow-lg"
+          className="min-h-11 flex-row items-center gap-2 rounded-full border border-white/10 bg-bg-base/80 px-4 py-2"
           style={({ pressed }) => ({
             opacity: isBusy ? 0.45 : pressed ? 0.86 : 1,
           })}
         >
-          <Badge
-            label={isTracked ? statusLabel : addLabel}
-            variant={isTracked ? "accent" : "default"}
-            className="max-w-44"
-          />
+          <Text numberOfLines={1} className="text-sm font-semibold text-text-primary" style={{ maxWidth: Math.min(width - 210, 200) }}>
+            {isTracked ? statusLabel : addLabel}
+          </Text>
           <Ionicons name={isTracked ? "chevron-down" : "add"} size={14} color="#a1a1aa" />
         </Pressable>
 
@@ -139,10 +136,10 @@ export function ShowActionBar({
           disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel="More show actions"
-          className={`h-[42px] w-[42px] items-center justify-center rounded-lg border shadow-lg ${
+          className={`h-11 w-11 items-center justify-center rounded-full border ${
             isMoreVisible
               ? "border-primary/55 bg-bg-base"
-              : "border-white/30 bg-bg-base/95"
+              : "border-white/10 bg-bg-base/80"
           }`}
           style={({ pressed }) => ({
             opacity: isBusy ? 0.45 : pressed ? 0.84 : 1,

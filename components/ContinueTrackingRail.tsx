@@ -61,24 +61,15 @@ const RAIL_CAUGHT_UP_CARD_WIDTH = 256;
 const RAIL_SIDE_PADDING = 16;
 // Reserve room for two title lines, three summary lines and the action row.
 // The windowed cards must not set the height as they mount and unmount.
-const RAIL_CARD_HEIGHT = 272;
-const RAIL_CARD_TEXT_HEIGHT = 120;
+const RAIL_CARD_HEIGHT = 222;
+const RAIL_CARD_TEXT_HEIGHT = 112;
 const RAIL_MIN_RENDERED_ITEMS = 10;
 const RAIL_OVERSCAN_PX = (RAIL_CARD_WIDTH + RAIL_CARD_GAP) * 4;
 const DRAG_CLICK_SUPPRESSION_MS = 120;
 
 function RailBadge({ loading }: { loading: boolean }) {
   const loadingVisible = useDelayedLoading(loading);
-  const labelClass = "text-[10px] font-black uppercase tracking-wide text-primary";
-
-  return (
-    <View className="items-center justify-center rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1">
-      <Text aria-hidden={loadingVisible} className={`${labelClass} ${loadingVisible ? "opacity-0" : ""}`}>
-        Quick Rail
-      </Text>
-      {loadingVisible ? <Text className={`absolute ${labelClass}`}>Loading</Text> : null}
-    </View>
-  );
+  return loadingVisible ? <BrandLoader micro /> : null;
 }
 
 function getRailItemKey(item: ContinueTrackingRailItem) {
@@ -410,29 +401,19 @@ export function ContinueTrackingRail({
 
   return (
     <View
-      className="mb-6 overflow-hidden rounded-2xl border-2 border-border-default bg-bg-surface py-4 web:select-none"
+      className="-mx-page-gutter mb-6 overflow-hidden web:select-none"
       {...(panResponder?.panHandlers ?? {})}
       style={isDesktopWeb ? { cursor: "pointer" } : undefined}
     >
-      <View className="mb-3 flex-row items-start justify-between gap-4 px-4">
-        <View className="flex-1">
-          <Text
-            className="text-lg text-text-primary"
-            style={{ fontFamily: "Courier New", fontWeight: "900" }}
-          >
-            Continue Tracking
-          </Text>
-          <Text className="mt-1 text-xs text-text-secondary">
-            Your last stop, next watch, and what follows.
-          </Text>
-        </View>
+      <View className="mb-3 flex-row items-center justify-between gap-4 px-4">
+        <Text accessibilityRole="header" className="text-xl font-bold tracking-tight text-text-primary">Continue tracking</Text>
         <RailBadge loading={isLoadingMore} />
       </View>
 
       <ScrollView
         ref={scrollViewRef}
         horizontal
-        showsHorizontalScrollIndicator
+        showsHorizontalScrollIndicator={false}
         scrollEventThrottle={16}
         onLayout={(event) => {
           const nextWidth = event.nativeEvent.layout.width;
@@ -458,7 +439,7 @@ export function ContinueTrackingRail({
             return (
               <View
                 key="caught-up"
-                className="justify-between overflow-hidden rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-4"
+                className="justify-between overflow-hidden rounded-2xl bg-emerald-500/10 p-4"
                 style={{ width: RAIL_CAUGHT_UP_CARD_WIDTH, flexShrink: 0, marginRight }}
               >
                 <View className="flex-row items-center gap-2">
@@ -469,12 +450,12 @@ export function ContinueTrackingRail({
                     Caught Up
                   </Text>
                 </View>
-                <View className="mt-6">
+                <View className="mt-2">
                   <Text className="text-base font-semibold leading-5 text-text-primary" numberOfLines={4}>
                     "{item.text}"
                   </Text>
                   <Text className="mt-2 text-xs text-text-secondary" numberOfLines={1}>- {item.credit}</Text>
-                  <Text className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-emerald-500">
+                  <Text className="mt-2 text-xs font-semibold uppercase tracking-wide text-emerald-500">
                     {item.progressLabel}
                   </Text>
                 </View>
@@ -509,7 +490,7 @@ export function ContinueTrackingRail({
               }}
               disabled={isUpdating || !canToggle}
               accessibilityRole="button"
-              className="overflow-hidden rounded-2xl border-2 border-border-default bg-bg-base active:scale-[0.985] active:bg-bg-elevated/70 disabled:opacity-45"
+              className="overflow-hidden rounded-2xl bg-bg-surface active:scale-[0.985] active:bg-bg-elevated/70 disabled:opacity-45"
               style={{ width: RAIL_CARD_WIDTH, flexShrink: 0, marginRight }}
             >
               <View
@@ -529,8 +510,8 @@ export function ContinueTrackingRail({
                 <View className="absolute inset-0 bg-black/45" />
                 <View className="flex-1 justify-between p-3">
                   <View className="flex-row items-center justify-between gap-2">
-                    <View className="rounded-md border border-white/10 bg-black/40 px-2 py-1">
-                      <Text className="text-[10px] font-black uppercase tracking-wide text-white">
+                    <View className="rounded-lg bg-black/70 px-2 py-1">
+                      <Text className="text-xs font-black uppercase tracking-wide text-white">
                         S{String(episode.seasonNumber).padStart(2, "0")}E
                         {String(episode.episodeNumber).padStart(2, "0")}
                       </Text>
@@ -553,7 +534,7 @@ export function ContinueTrackingRail({
                       ) : null}
                     </View>
                   </View>
-                  <Text className="text-[11px] font-semibold uppercase tracking-wide text-white/80">
+                  <Text className="text-xs font-semibold uppercase tracking-wide text-white/80">
                     {watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}
                   </Text>
                 </View>
@@ -563,21 +544,12 @@ export function ContinueTrackingRail({
                 <Text className="text-sm font-semibold leading-5 text-text-primary" numberOfLines={2}>
                   {episode.name || `Episode ${episode.episodeNumber}`}
                 </Text>
-                {episode.overview ? (
-                  <Text className="mt-2 text-xs leading-4 text-text-secondary" numberOfLines={3}>
-                    {episode.overview}
-                  </Text>
-                ) : (
-                  <Text className="mt-2 text-xs leading-4 text-text-muted" numberOfLines={3}>
-                    No episode summary available yet.
-                  </Text>
-                )}
                 <View className="mt-auto flex-row items-center justify-between gap-2 pt-3">
-                  <Text className="flex-1 text-[11px] text-text-muted" numberOfLines={1}>
+                  <Text className="flex-1 text-xs text-text-muted" numberOfLines={1}>
                     {availability.dateLabel}
                   </Text>
                   <Text
-                    className={`text-[11px] font-bold ${
+                    className={`text-xs font-bold ${
                       watched
                         ? "text-success"
                         : availability.isReleased
@@ -598,7 +570,7 @@ export function ContinueTrackingRail({
       </ScrollView>
 
       {isDesktopWeb ? (
-        <Text className="px-4 pt-3 text-[11px] text-text-muted">
+        <Text className="px-4 pt-3 text-xs text-text-muted">
           Click and drag to scrub through episodes.
         </Text>
       ) : null}

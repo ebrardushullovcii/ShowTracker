@@ -6,7 +6,7 @@ module.exports = {
   theme: {
     extend: {
       spacing: {
-        "page-gutter": "20px",
+        "page-gutter": "16px",
         "dialog-gutter": "16px",
       },
       maxWidth: {
@@ -31,7 +31,7 @@ module.exports = {
         // Text
         "text-primary": "#fafafa",
         "text-secondary": "#a1a1aa",
-        "text-muted": "#52525b",
+        "text-muted": "#a1a1aa",
       },
     },
   },

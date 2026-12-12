@@ -1,18 +1,26 @@
-import { Ionicons } from "@expo/vector-icons";
 import { Pressable, Text } from "react-native";
 
-export function ShareButton({ onPress, disabled = false, label = "Share" }: {
+export function ShareButton({
+  onPress,
+  disabled,
+  label = "Share",
+}: {
   onPress: () => void;
   disabled?: boolean;
   label?: string;
 }) {
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button"
+    <Pressable
+      accessibilityRole="button"
       accessibilityLabel={label}
-      className="min-h-[42px] flex-row items-center justify-center gap-2 rounded-lg border border-border-default bg-bg-surface px-3 py-2"
-      style={({ pressed }) => ({ opacity: disabled ? 0.4 : pressed ? 0.75 : 1 })}>
-      <Ionicons name="share-outline" size={17} color="#ef4444" />
-      <Text className="text-sm font-semibold text-text-primary">{label}</Text>
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      className="min-h-12 min-w-12 items-center justify-center px-1 active:opacity-60"
+    >
+      <Text className={`text-[16px] font-semibold ${disabled ? "text-text-muted" : "text-red-400"}`}>
+        Share
+      </Text>
     </Pressable>
   );
 }

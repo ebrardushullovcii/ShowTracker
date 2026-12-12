@@ -1,10 +1,10 @@
+import { Field, FieldGroup } from "@/components/Field";
+import { DisclosureChevron } from "@/components/DisclosureChevron";
 import { useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
-  ScrollView,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,10 +12,8 @@ import * as DocumentPicker from "expo-document-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { useAction, useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { AppBackButton } from "@/components/AppBackButton";
-import { PageIntro } from "@/components/PageIntro";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { getAniListMediaById, getAniListMediaByMalId, searchAniList } from "@/lib/api/anilist";
 import { getJikanAnime, searchJikan } from "@/lib/api/jikan";
@@ -767,6 +765,7 @@ export function ImportScreen() {
   const resetUserTrackingData = useAction(api.shows.resetUserTrackingData);
   const loadedFileContentRef = useRef<string | null>(null);
 
+  const [showLegacy, setShowLegacy] = useState(false);
   const [rawJson, setRawJson] = useState("");
   const [loadedFileMeta, setLoadedFileMeta] = useState<{
     name: string;
@@ -806,6 +805,10 @@ export function ImportScreen() {
 
   const handleRawJsonChange = (value: string) => {
     setRawJson(value);
+    setParsedItems([]);
+    setParseError(null);
+    setWarning(null);
+    setImportResult(null);
     setGdprSummary(null);
 
     if (loadedFileMeta) {
@@ -856,13 +859,15 @@ export function ImportScreen() {
       return;
     }
     const text = await file.text();
+    setParsedItems([]);
+    setShowLegacy(true);
     loadedFileContentRef.current = text;
     setLoadedFileMeta({ name: file.name, sizeBytes: file.size });
 
     if (file.size > LARGE_JSON_THRESHOLD_BYTES) {
       setRawJson("");
       setWarning(
-        `Loaded ${file.name} (${formatBytes(file.size)}). Kept out of textbox to avoid UI lag. Press Parse to process it.`
+        `Loaded ${file.name} (${formatBytes(file.size)}). Kept out of textbox to avoid UI lag. Choose Preview JSON to process it.`
       );
     } else {
       setRawJson(text);
@@ -917,6 +922,8 @@ export function ImportScreen() {
         await parseGdprZip(await file.arrayBuffer(), asset.name, asset.size ?? file.size);
       } else {
         const text = await new ExpoFile(asset.uri).text();
+        setParsedItems([]);
+        setShowLegacy(true);
         loadedFileContentRef.current = text;
         setRawJson(text);
         setLoadedFileMeta({ name: asset.name, sizeBytes: asset.size ?? text.length });
@@ -1145,7 +1152,6 @@ export function ImportScreen() {
 
     if (!isResetConfirmArmed) {
       setIsResetConfirmArmed(true);
-      setWarning("Press reset again to confirm clearing your tracked data.");
       return;
     }
 
@@ -1176,139 +1182,81 @@ export function ImportScreen() {
   };
 
   return (
-    <ScreenWrapper>
-      <ScrollView
+    <ScreenWrapper header={{ title: "Import", backHref: "/profile", icon: "download-outline", className: "mb-4" }}>
+      <PageScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className="flex-1"
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
       >
-        <PageIntro
-          title="Import"
-          subtitle="Bring your TV Time history into ShowTracker"
-          eyebrow="Migration"
-          icon="download-outline"
-          className="mb-4"
-          leftSlot={<AppBackButton fallbackHref="/profile" />}
-        />
+        <PageHeading />
 
-        <View className="overflow-hidden rounded-xl border border-border-default bg-bg-surface p-4">
-          <Text className="text-sm font-semibold text-text-primary">Quick Steps</Text>
-          <View className="mt-2 gap-1">
-            <Text className="text-xs text-text-secondary">
-              1. Request and download your official TV Time GDPR archive.
+        <View className="gap-4">
+          <View className="gap-3 rounded-[22px] bg-bg-surface p-5">
+            <Text accessibilityRole="header" className="text-xl font-bold tracking-tight text-white">TV Time archive</Text>
+            <Text className="text-[15px] leading-[22px] text-text-secondary">
+              Download your data from TV Time and choose the original ZIP file. You’ll see a preview before anything is imported.
             </Text>
-            <Text className="text-xs text-text-secondary">
-              2. Select the ZIP here without extracting or editing it.
-            </Text>
-            <Text className="text-xs text-text-secondary">
-              3. Review the preview, then resolve and import it.
-            </Text>
-          </View>
-        </View>
-
-        <View className="mt-4 overflow-hidden rounded-xl border border-warning/30 bg-warning/10 p-4">
-          <Text className="text-sm font-semibold text-warning">Re-import from scratch</Text>
-          <Text className="mt-1 text-xs text-text-secondary">
-            This clears your tracked shows, watched episodes, favorites, and custom lists for this
-            account.
-          </Text>
-          <Pressable
-            onPress={() => {
-              void handleResetTrackingData();
-            }}
-            disabled={isParsing || isImporting || isResetting}
-            className={`mt-3 flex-row items-center justify-center gap-2 rounded-lg border border-warning/50 bg-warning/20 py-2.5 ${
-              isParsing || isImporting || isResetting ? "opacity-60" : "opacity-100"
-            }`}
-          >
-            {isResetting ? (
-              <BrandLoader compact />
-            ) : (
-              <Ionicons name="trash-outline" size={14} color="#f59e0b" />
-            )}
-            <Text className="text-xs font-semibold uppercase tracking-wider text-warning">
-              {isResetConfirmArmed ? "Confirm reset" : "Reset tracked data"}
-            </Text>
-          </Pressable>
-        </View>
-
-        <View className="mt-4 overflow-hidden rounded-xl border border-border-default bg-bg-surface p-4">
-          <Text className="text-sm font-semibold text-text-primary">TV Time archive</Text>
-          <Text className="mt-1 text-xs text-text-secondary">
-            ZIP parsing happens on this device. Login tokens, sessions, IP history, and all other
-            unrelated files are ignored.
-          </Text>
-
-          <View className="mt-3 flex-row gap-2">
             <Pressable
               onPress={handleLoadFromFile}
-              disabled={isParsing || isImporting}
+              disabled={isParsing || isImporting || isResetting}
               accessibilityRole="button"
               testID="import-load-file-button"
-              className={`flex-1 flex-row items-center justify-center gap-2 rounded-lg border border-border-default bg-bg-elevated py-2.5 ${
-                isParsing || isImporting ? "opacity-60" : "opacity-100"
-              }`}
+              className="mt-1 min-h-[52px] flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 active:opacity-80 disabled:opacity-60"
             >
-              <Ionicons name="document-outline" size={14} color="#a1a1aa" />
-              <Text className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                Select ZIP
-              </Text>
+              {isParsing ? <BrandLoader compact onPrimary /> : <Ionicons name="folder-open-outline" size={20} color="#fff" />}
+              <Text className="text-base font-semibold text-white">{loadedFileMeta ? "Choose another file" : "Choose ZIP file"}</Text>
             </Pressable>
-            <Pressable
-              onPress={handleParse}
-              disabled={isParsing || isImporting}
-              accessibilityRole="button"
-              testID="import-parse-button"
-              className={`flex-1 flex-row items-center justify-center gap-2 rounded-lg border border-primary/40 bg-primary/10 py-2.5 ${
-                isParsing || isImporting ? "opacity-60" : "opacity-100"
-              }`}
-            >
-              {isParsing ? (
-                <BrandLoader compact />
-              ) : (
-                <Ionicons name="sparkles-outline" size={14} color="#ef4444" />
-              )}
-              <Text className="text-xs font-semibold uppercase tracking-wider text-primary">
-                Parse
-              </Text>
-            </Pressable>
-          </View>
-
-          {loadedFileMeta ? (
-            <View className="mt-3 rounded-lg border border-border-default bg-bg-base px-3 py-2">
-              <Text className="text-xs text-text-secondary">
-                Loaded file: {loadedFileMeta.name} ({formatBytes(loadedFileMeta.sizeBytes)})
-              </Text>
-              <Pressable
-                onPress={() => {
-                  loadedFileContentRef.current = null;
-                  setLoadedFileMeta(null);
-                  setGdprSummary(null);
-                  setParsedItems([]);
-                  setWarning(null);
-                }}
-                className="mt-2 self-start rounded-md border border-border-default bg-bg-elevated px-2.5 py-1"
-              >
-                <Text className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
-                  Clear Loaded File
+            {loadedFileMeta ? (
+              <View className="flex-row items-center gap-2">
+                <Text className="flex-1 text-sm text-text-secondary">
+                  {loadedFileMeta.name} ({formatBytes(loadedFileMeta.sizeBytes)})
                 </Text>
+                <Pressable
+                  disabled={isImporting || isParsing}
+                  accessibilityRole="button" accessibilityLabel="Clear loaded file"
+                  onPress={() => {
+                    loadedFileContentRef.current = null;
+                    setLoadedFileMeta(null);
+                    handleRawJsonChange("");
+                  }}
+                  className="h-11 w-11 items-center justify-center"
+                >
+                  <Ionicons name="close-circle" size={22} color="#a1a1aa" />
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+          <View className="flex-row items-start gap-2 px-1">
+            <Ionicons name="lock-closed-outline" size={17} color="#a1a1aa" />
+            <Text className="flex-1 text-sm leading-5 text-text-secondary">
+              Your device reads the ZIP locally. Login tokens, sessions and IP history are ignored.
+            </Text>
+          </View>
+          {!gdprSummary ? (
+            <View className="gap-3">
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: showLegacy }}
+                onPress={() => setShowLegacy(value => !value)}
+                className="min-h-14 flex-row items-center justify-between rounded-[18px] bg-bg-surface px-4 active:bg-bg-elevated">
+                <Text className="text-[15px] font-semibold text-white">Use a legacy JSON export</Text>
+                <DisclosureChevron expanded={showLegacy} />
               </Pressable>
+              {showLegacy ? (
+                <>
+                  <FieldGroup>
+                    <Field multiline label="TV Time JSON" placeholder="Paste your export here"
+                      value={rawJson} onChangeText={handleRawJsonChange} testID="import-json-input"
+                      autoCapitalize="none" autoCorrect={false} editable={!isImporting && !isParsing} />
+                  </FieldGroup>
+                  <Pressable onPress={handleParse}
+                    disabled={isParsing || isImporting || isResetting || (!loadedFileMeta && !rawJson.trim())}
+                    accessibilityRole="button" testID="import-parse-button"
+                    className="min-h-12 items-center justify-center rounded-full bg-bg-elevated disabled:opacity-50">
+                    <Text className="text-base font-semibold text-white">Preview JSON</Text>
+                  </Pressable>
+                </>
+              ) : null}
             </View>
           ) : null}
-
-          {!gdprSummary ? <TextInput
-            multiline
-            value={rawJson}
-            onChangeText={handleRawJsonChange}
-            testID="import-json-input"
-            placeholder='Legacy option: paste a TV Time JSON export'
-            placeholderTextColor="#52525b"
-            className="mt-3 min-h-[220px] rounded-lg border border-border-default bg-bg-base px-3 py-3 text-[14px] text-text-primary"
-            textAlignVertical="top"
-            autoCapitalize="none"
-            autoCorrect={false}
-          /> : null}
-
           {progressLabel ? (
             <View className="mt-3 flex-row items-center gap-2 rounded-lg border border-border-default bg-bg-base px-3 py-2">
               <BrandLoader compact />
@@ -1321,7 +1269,7 @@ export function ImportScreen() {
         </View>
 
         {summary.total > 0 ? (
-          <View className="mt-4 overflow-hidden rounded-xl border border-border-default bg-bg-surface p-4">
+          <View className="mt-4 overflow-hidden rounded-[20px] bg-bg-surface p-4">
             <View className="flex-row items-center justify-between">
               <Text className="text-sm font-semibold text-text-primary">Preview</Text>
               <Text className="text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -1432,7 +1380,36 @@ export function ImportScreen() {
             ) : null}
           </View>
         ) : null}
-      </ScrollView>
+        <View className="mt-8 gap-2 border-t border-border-default pt-4">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: isResetConfirmArmed }}
+            onPress={() => setIsResetConfirmArmed(armed => !armed)}
+            disabled={isParsing || isImporting || isResetting}
+            className="min-h-12 flex-row items-center gap-2 px-1 active:opacity-70"
+          >
+            <Ionicons name="trash-outline" size={19} color="#f87171" />
+            <Text className="flex-1 text-[15px] font-semibold text-red-400">Reset tracked data</Text>
+            <DisclosureChevron expanded={isResetConfirmArmed} />
+          </Pressable>
+          {isResetConfirmArmed ? (
+            <>
+              <Text className="text-[15px] leading-[22px] text-text-secondary">
+                This permanently clears your tracked shows, watched episodes, favorites and custom lists.
+              </Text>
+              <Pressable onPress={handleResetTrackingData} accessibilityRole="button"
+                disabled={isParsing || isImporting || isResetting}
+                className="min-h-12 items-center justify-center rounded-full bg-red-600 disabled:opacity-50">
+                {isResetting ? <BrandLoader compact /> : <Text className="text-base font-semibold text-white">Confirm reset</Text>}
+              </Pressable>
+              <Pressable onPress={() => setIsResetConfirmArmed(false)} disabled={isResetting}
+                className="min-h-11 items-center justify-center" accessibilityRole="button">
+                <Text className="text-base font-semibold text-text-secondary">Cancel</Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
+      </PageScrollView>
     </ScreenWrapper>
   );
 }

@@ -3,11 +3,11 @@ import { Icon, Label, NativeTabs } from "expo-router/unstable-native-tabs";
 export default function IosTabsLayout() {
   return (
     <NativeTabs tintColor="#ef4444" disableTransparentOnScrollEdge>
-      <NativeTabs.Trigger name="home/index">
+      <NativeTabs.Trigger name="home">
         <Label>Home</Label>
         <Icon sf={{ default: "house", selected: "house.fill" }} />
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="discover/index">
+      <NativeTabs.Trigger name="discover">
         <Label>Discover</Label>
         <Icon sf={{ default: "safari", selected: "safari.fill" }} />
       </NativeTabs.Trigger>
@@ -15,7 +15,7 @@ export default function IosTabsLayout() {
         <Label>For You</Label>
         <Icon sf="sparkles" />
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="library/index">
+      <NativeTabs.Trigger name="library">
         <Label>Library</Label>
         <Icon sf={{ default: "rectangle.stack", selected: "rectangle.stack.fill" }} />
       </NativeTabs.Trigger>

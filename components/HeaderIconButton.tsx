@@ -16,9 +16,9 @@ type WebPressableState = PressableStateCallbackType & {
   focused?: boolean;
 };
 
-function getInteractiveStyle({ pressed, hovered, focused }: WebPressableState) {
+function getInteractiveStyle({ pressed, hovered, focused }: WebPressableState, disabled?: boolean) {
   return {
-    opacity: pressed ? 0.82 : 1,
+    opacity: disabled ? 0.45 : pressed ? 0.82 : 1,
     transform: [{ scale: pressed ? 0.97 : 1 }],
     ...(hovered || focused ? { borderColor: "rgba(239,68,68,0.72)" } : {}),
   };
@@ -41,8 +41,8 @@ export function HeaderIconButton({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      className={`h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 ${background} ${className ?? ""}`.trim()}
-      style={getInteractiveStyle}
+      className={`h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/10 ${background} ${className ?? ""}`.trim()}
+      style={state => getInteractiveStyle(state, !!disabled)}
     >
       <Ionicons name={icon} size={iconSize} color={iconColor} />
     </Pressable>

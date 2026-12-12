@@ -1,3 +1,5 @@
+import { selectionFeedback } from "@/lib/feedback";
+import { Field, FieldGroup } from "@/components/Field";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
@@ -20,10 +22,15 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
   const [isRemoving, setIsRemoving] = useState<Id<"customLists"> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const userLists = useQuery(api.lists.getUserLists);
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const createList = useMutation(api.lists.createList);
+  const busy = !!isAdding || !!isRemoving || saving;
+  const userLists = useQuery(api.lists.getUserLists, visible ? {} : "skip");
   const showConvexId = useQuery(
     api.shows.getShowIdByExternal,
-    show
+    visible && show
       ? {
           tmdbId: show.tmdbId,
           anilistId: show.anilistId,
@@ -32,10 +39,7 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
         }
       : "skip"
   );
-  const showLists = useQuery(
-    api.lists.getShowLists,
-    showConvexId ? { showId: showConvexId } : "skip"
-  );
+  const showLists = useQuery(api.lists.getShowLists, showConvexId ? { showId: showConvexId } : "skip");
 
   const upsertShow = useMutation(api.shows.upsertShow);
   const addToList = useMutation(api.lists.addShowToList);
@@ -43,14 +47,15 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
 
   const listsContainingShow = new Set<Id<"customLists">>(showLists?.map((l) => l.id) ?? []);
 
-  const handleToggleList = async (listId: Id<"customLists">) => {
-    if (!show) return;
+  const handleToggleList = async (listId?: Id<"customLists">) => {
+    if (!show || busy || (!listId && !name.trim())) return;
+    let created = false;
 
     setError(null);
-    const isInList = listsContainingShow.has(listId);
+    const isInList = listId && listsContainingShow.has(listId);
 
     try {
-      if (isInList) {
+      if (isInList && listId) {
         if (!showConvexId) {
           setError("Show is not in your lists yet.");
           return;
@@ -58,7 +63,8 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
         setIsRemoving(listId);
         await removeFromList({ listId, showId: showConvexId });
       } else {
-        setIsAdding(listId);
+        if (listId) setIsAdding(listId);
+        else setSaving(true);
         // First ensure show exists in database
         const showPayload = {
           tmdbId: show.tmdbId,
@@ -86,92 +92,141 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
           lastRelationSyncAt: show.lastRelationSyncAt,
           lastUpdated: Date.now(),
         };
-        const showId = await upsertShow(showPayload);
+        const showId = showConvexId ?? (await upsertShow(showPayload));
+        if (!listId) {
+          ({ listId } = await createList({ name: name.trim() }));
+          created = true;
+          setCreating(false);
+          setName("");
+        }
         await addToList({ listId, showId });
       }
+      selectionFeedback();
     } catch (err) {
       console.error("Failed to toggle list membership:", err);
-      setError(isInList ? "Failed to remove from list" : "Failed to add to list");
+      setError(
+        created
+          ? "List created. Tap its name to retry adding this title."
+          : isInList
+            ? "Failed to remove from list"
+            : "Failed to add to list"
+      );
     } finally {
+      setSaving(false);
       setIsAdding(null);
       setIsRemoving(null);
     }
   };
 
-  const isLoading = userLists === undefined || showConvexId === undefined;
+  const isLoading =
+    userLists === undefined || showConvexId === undefined || (!!showConvexId && showLists === undefined);
+  const newList = creating || userLists?.length === 0;
 
   return (
-    <Sheet visible={visible} onClose={onClose} label="Add to list">
+    <Sheet
+      visible={visible}
+      dismissible={!busy}
+      avoidKeyboard
+      onClose={onClose}
+      label="Add to list"
+      onDismiss={() => setError(null)}
+    >
       <SheetHeader
         title="Add to list"
         detail={show?.title}
+        detailPlacement="stacked"
         onClose={onClose}
         closeLabel="Close add to list"
       />
 
       {/* Content */}
-      <SheetScrollView
-        className="shrink"
-        showsVerticalScrollIndicator={false}
-      >
+      <SheetScrollView className="shrink" showsVerticalScrollIndicator={false}>
         <View className="gap-2 p-dialog-gutter">
           {isLoading ? (
             <View className="items-center py-8">
               <BrandLoader compact />
               <Text className="mt-2 text-sm text-text-secondary">Loading your lists...</Text>
             </View>
-          ) : userLists?.length === 0 ? (
-            <View className="items-center py-8">
-              <Text className="text-4xl mb-2">📋</Text>
-              <Text className="text-sm font-medium text-text-primary">No lists yet</Text>
-              <Text className="text-xs text-text-secondary mt-1 text-center">
-                Create a list first to add shows to it
-              </Text>
-            </View>
           ) : (
-            userLists?.map((list) => {
-              const isInList = listsContainingShow.has(list.id);
-              const isProcessing = isAdding === list.id || isRemoving === list.id;
-
-              return (
+            <>
+              {newList ? (
+                <View className="mb-2 gap-3">
+                  <FieldGroup>
+                    <Field
+                      label="List name"
+                      placeholder="Weekend watchlist"
+                      maxLength={100}
+                      editable={!busy}
+                      autoFocus={creating}
+                      value={name}
+                      onChangeText={setName}
+                      returnKeyType="done"
+                      onSubmitEditing={() => void handleToggleList()}
+                    />
+                  </FieldGroup>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy || !name.trim()}
+                    onPress={() => void handleToggleList()}
+                    className={`min-h-12 items-center justify-center rounded-full active:opacity-80 ${name.trim() ? "bg-primary" : "bg-bg-elevated"}`}
+                  >
+                    {saving ? (
+                      <BrandLoader micro />
+                    ) : (
+                      <Text
+                        className={
+                          name.trim()
+                            ? "text-base font-semibold text-white"
+                            : "text-base font-semibold text-zinc-400"
+                        }
+                      >
+                        Create list and add
+                      </Text>
+                    )}
+                  </Pressable>
+                </View>
+              ) : (
                 <Pressable
-                  key={list.id}
-                  onPress={() => handleToggleList(list.id)}
-                  disabled={isProcessing}
-                  className={`flex-row items-center justify-between rounded-xl border p-4 ${
-                    isInList
-                      ? "border-success/50 bg-success/10"
-                      : "border-border-default bg-bg-base"
-                  }`}
-                  style={({ pressed }) => ({
-                    opacity: pressed || isProcessing ? 0.7 : 1,
-                  })}
+                  onPress={() => setCreating(true)}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  className="min-h-12 flex-row items-center gap-2 px-2 active:opacity-70"
                 >
-                  <View className="flex-1">
-                    <Text
-                      className={`font-semibold ${
-                        isInList ? "text-success" : "text-text-primary"
-                      }`}
-                    >
-                      {list.name}
-                    </Text>
-                    <Text className="text-xs text-text-secondary mt-0.5">
-                      {list.itemCount} {list.itemCount === 1 ? "show" : "shows"}
-                    </Text>
-                  </View>
-
-                  {isProcessing ? (
-                    <BrandLoader micro />
-                  ) : isInList ? (
-                    <View className="h-6 w-6 items-center justify-center rounded-full bg-success">
-                      <Ionicons name="checkmark" size={14} color="#fff" />
-                    </View>
-                  ) : (
-                    <Ionicons name="add-circle-outline" size={24} color="#a1a1aa" />
-                  )}
+                  <Ionicons name="add-circle-outline" size={24} color="#f87171" />
+                  <Text className="text-base font-semibold text-red-400">New list</Text>
                 </Pressable>
-              );
-            })
+              )}
+              <View className="overflow-hidden rounded-[20px] bg-bg-elevated">
+                {userLists?.map((list, index) => {
+                  const checked = listsContainingShow.has(list.id);
+                  const pending = isAdding === list.id || isRemoving === list.id;
+                  return (
+                    <Pressable
+                      key={list.id}
+                      accessibilityRole="checkbox"
+                      aria-checked={checked}
+                      accessibilityState={{ checked, busy: pending, disabled: busy }}
+                      accessibilityLabel={list.name}
+                      onPress={() => void handleToggleList(list.id)}
+                      disabled={busy}
+                      className={`min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-white/10 ${index ? "border-t border-white/10" : ""}`}
+                    >
+                      <Text className="flex-1 text-base font-semibold text-text-primary">{list.name}</Text>
+                      <Text className="text-sm text-text-secondary">{list.itemCount}</Text>
+                      {pending ? (
+                        <BrandLoader micro />
+                      ) : (
+                        <Ionicons
+                          name={checked ? "checkmark-circle" : "ellipse-outline"}
+                          size={25}
+                          color={checked ? "#34d399" : "#a1a1aa"}
+                        />
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
           )}
 
           {error && (
@@ -181,16 +236,6 @@ export function AddToListModal({ visible, onClose, show }: AddToListModalProps) 
           )}
         </View>
       </SheetScrollView>
-
-      {/* Footer */}
-      <View className="border-t border-border-default p-4">
-        <Pressable
-          onPress={onClose}
-          className="items-center justify-center rounded-xl bg-bg-elevated py-3"
-        >
-          <Text className="font-semibold text-text-primary">Done</Text>
-        </Pressable>
-      </View>
     </Sheet>
   );
 }

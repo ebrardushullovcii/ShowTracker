@@ -1,27 +1,19 @@
+import { Ionicons } from "@expo/vector-icons";
+import { FilterControls } from "@/components/FilterControls";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Platform,
-  Text,
-  View,
-  useWindowDimensions,
-  ScrollView,
-  Pressable,
-} from "react-native";
+import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
-import { AppBackButton } from "@/components/AppBackButton";
 import {
   getPosterGridCellStyle,
   getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
-import { SearchInput } from "@/components/SearchInput";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { PeopleSearch } from "./PeopleSearch";
-import { PageIntro } from "@/components/PageIntro";
 import { getMainContentWidth } from "@/constants/navigation";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { searchAniList, type AniListFilterParams } from "@/lib/api/anilist";
@@ -82,9 +74,7 @@ function getSearchTitleScore(show: NormalizedShow, query: string) {
 
   const titleTokens = normalizedTitle.split(" ").filter(Boolean);
   const queryTokens = normalizedQuery.split(" ").filter(Boolean);
-  const exactTokenMatches = queryTokens.filter((queryToken) =>
-    titleTokens.includes(queryToken)
-  ).length;
+  const exactTokenMatches = queryTokens.filter((queryToken) => titleTokens.includes(queryToken)).length;
   const prefixTokenMatches = queryTokens.filter((queryToken) =>
     titleTokens.some((titleToken) => titleToken.startsWith(queryToken))
   ).length;
@@ -133,15 +123,10 @@ function rankSearchResults(shows: NormalizedShow[], query: string) {
     .map((entry) => entry.show);
 }
 
-function matchesAnimeFilterSet(
-  show: NormalizedShow,
-  filters: AniListFilterParams
-) {
+function matchesAnimeFilterSet(show: NormalizedShow, filters: AniListFilterParams) {
   if (filters.genres?.length) {
     const showGenres = new Set((show.genres ?? []).map((genre) => genre.toLowerCase()));
-    const hasAnyGenre = filters.genres.some((genre) =>
-      showGenres.has(genre.toLowerCase())
-    );
+    const hasAnyGenre = filters.genres.some((genre) => showGenres.has(genre.toLowerCase()));
     if (!hasAnyGenre) {
       return false;
     }
@@ -174,8 +159,7 @@ function matchesAnimeFilterSet(
   return true;
 }
 
-
-export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
+export function SearchScreen() {
   const [query, setQuery] = useState("");
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
@@ -188,7 +172,6 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const [selectedYear, setSelectedYear] = useState<string>("");
   const [selectedRating, setSelectedRating] = useState<string>("");
   const [selectedStatus, setSelectedStatus] = useState<string>("");
-  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
 
   const debouncedQuery = useDebouncedValue(query, 350);
   const [preview, setPreview] = useState<Person[]>([]);
@@ -198,10 +181,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const requestIdRef = useRef(0);
 
   // Get available filters
-  const availableFilters = useMemo(
-    () => getFiltersForMediaType(filter),
-    [filter]
-  );
+  const availableFilters = useMemo(() => getFiltersForMediaType(filter), [filter]);
 
   const genreOptions = useMemo(
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
@@ -221,11 +201,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   );
 
   const hasActiveFilters = useMemo(
-    () =>
-      selectedGenres.length > 0 ||
-      selectedYear !== "" ||
-      selectedRating !== "" ||
-      selectedStatus !== "",
+    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "" || selectedStatus !== "",
     [selectedGenres, selectedYear, selectedRating, selectedStatus]
   );
 
@@ -234,7 +210,6 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
     setSelectedYear("");
     setSelectedRating("");
     setSelectedStatus("");
-    setOpenDropdown(null);
   };
 
   useEffect(() => {
@@ -259,13 +234,9 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       const tmdbFilters: TmdbFilterParams = {
         with_genres: selectedGenres.join(","),
         first_air_date_year:
-          selectedYear && (filter === "tv" || filter === "all")
-            ? Number(selectedYear)
-            : undefined,
+          selectedYear && (filter === "tv" || filter === "all") ? Number(selectedYear) : undefined,
         primary_release_year:
-          selectedYear && (filter === "movie" || filter === "all")
-            ? Number(selectedYear)
-            : undefined,
+          selectedYear && (filter === "movie" || filter === "all") ? Number(selectedYear) : undefined,
         vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
         with_status: filter === "tv" ? selectedStatus : undefined,
       };
@@ -278,41 +249,24 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       };
 
       if (filter === "all" || filter === "tv" || filter === "movie") {
-        const tmdbType: "multi" | "tv" | "movie" =
-          filter === "all" ? "multi" : filter;
+        const tmdbType: "multi" | "tv" | "movie" = filter === "all" ? "multi" : filter;
         const isFilterOnlySearch = !normalizedQuery && hasActiveFilters;
 
         if (isFilterOnlySearch) {
           if (tmdbType === "multi") {
             requests.push(
-              Promise.all([
-                discoverTmdb("tv", 1, tmdbFilters),
-                discoverTmdb("movie", 1, tmdbFilters),
-              ]).then(([tvResults, movieResults]) =>
-                [...tvResults.items, ...movieResults.items]
+              Promise.all([discoverTmdb("tv", 1, tmdbFilters), discoverTmdb("movie", 1, tmdbFilters)]).then(
+                ([tvResults, movieResults]) => [...tvResults.items, ...movieResults.items]
               )
             );
           } else {
-            requests.push(
-              discoverTmdb(tmdbType, 1, tmdbFilters).then((r) =>
-                r.items
-              )
-            );
+            requests.push(discoverTmdb(tmdbType, 1, tmdbFilters).then((r) => r.items));
           }
         } else if (hasActiveFilters && filter !== "all") {
-          requests.push(
-            discoverTmdb(filter, 1, tmdbFilters).then((r) =>
-              r.items
-            )
-          );
+          requests.push(discoverTmdb(filter, 1, tmdbFilters).then((r) => r.items));
         } else {
           requests.push(
-            searchTmdb(
-              normalizedQuery,
-              tmdbType,
-              1,
-              tmdbFilters
-            ).then((r) => {
+            searchTmdb(normalizedQuery, tmdbType, 1, tmdbFilters).then((r) => {
               if (currentRequestId === requestIdRef.current) setPreview(r.people ?? []);
               return r.items;
             })
@@ -335,8 +289,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       if (requestIdRef.current !== currentRequestId) return;
 
       const fulfilled = settled.filter(
-        (e): e is PromiseFulfilledResult<NormalizedShow[]> =>
-          e.status === "fulfilled"
+        (e): e is PromiseFulfilledResult<NormalizedShow[]> => e.status === "fulfilled"
       );
       const flat = fulfilled.flatMap((e) => e.value);
       const failedCount = settled.length - fulfilled.length;
@@ -347,11 +300,7 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
       } else {
         const deduped = mergeUniqueShows(flat);
         setResults(rankSearchResults(deduped, normalizedQuery));
-        setError(
-          failedCount > 0
-            ? "Some sources unavailable. Showing partial results."
-            : null
-        );
+        setError(failedCount > 0 ? "Some sources unavailable. Showing partial results." : null);
       }
       setIsLoading(false);
     };
@@ -385,43 +334,57 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
   const isCompactLayout = contentWidth < 640;
 
   const toggleGenre = (genre: string) => {
-    setSelectedGenres((prev) =>
-      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]
-    );
+    setSelectedGenres((prev) => (prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]));
   };
 
   return (
-    <ScreenWrapper>
-      {showBack ? <AppBackButton fallbackHref="/discover" className="mb-3 self-start" /> : null}
-      {/* Header Content */}
+    <ScreenWrapper
+      header={{
+        title: "Search",
+        inline: true,
+        backHref: "/discover",
+        subtitle: "Find shows, anime, movies and the people behind them",
+        icon: "search-outline",
+        className: "mb-4",
+      }}
+    >
       <View className="pb-2">
-        <PageIntro
-          title="Search"
-          subtitle="Find shows, anime, movies and the people behind them"
-          eyebrow="Universal search"
-          icon="search-outline"
-          rightLabel={
-            !people && results.length > 0 && !isLoading
-              ? `${results.length} titles`
-              : undefined
-          }
-          className="mb-4"
-          compact={isCompactLayout}
+        <PageHeading />
+        <FilterControls
+          className="mb-1"
+          search={{
+            value: query,
+            onChangeText: setQuery,
+            autoFocus: true,
+            placeholder: people ? "Search people…" : "Search titles or people…",
+          }}
+          hideFilters={people}
+          resultLabel={isLoading ? undefined : resultLabel}
+          genres={genreOptions}
+          selectedGenres={selectedGenres}
+          onToggleGenre={toggleGenre}
+          onClearGenres={() => setSelectedGenres([])}
+          years={yearOptions}
+          selectedYear={selectedYear}
+          onSelectYear={setSelectedYear}
+          ratings={ratingOptions}
+          selectedRating={selectedRating}
+          onSelectRating={setSelectedRating}
+          statuses={statusOptions}
+          selectedStatus={selectedStatus}
+          onSelectStatus={setSelectedStatus}
+          hasActiveFilters={hasActiveFilters}
+          onClearAll={clearFilters}
         />
-
-        <SearchInput
-          placeholder={people ? "Search actors, directors, voice actors…" : "Search titles or people…"}
-          value={query}
-          onChangeText={setQuery}
-          className="mb-3"
-          autoFocus
-        />
-
         <SegmentedControl
-          options={isCompactLayout ? filterOptions.map(o => o.value === "tv" ? { ...o, label: "TV" } : o) : filterOptions}
+          underline
+          options={
+            isCompactLayout
+              ? filterOptions.map((o) => (o.value === "tv" ? { ...o, label: "TV" } : o))
+              : filterOptions
+          }
           value={people ? "people" : filter}
           onValueChange={(newFilter) => {
-            setOpenDropdown(null);
             setPeople(newFilter === "people");
             if (newFilter === "people") return;
             if (newFilter !== filter) clearFilters();
@@ -431,308 +394,85 @@ export function SearchScreen({ showBack = false }: { showBack?: boolean }) {
           compact={isCompactLayout}
         />
 
-        {!people && <>
-        {/* Filter Buttons */}
-        <ScrollView
-          horizontal
-          keyboardShouldPersistTaps="handled"
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{
-            flexGrow: 1,
-            gap: 8,
-            justifyContent: "center",
-            paddingBottom: 8,
-          }}
-          className="mb-2"
-        >
-          {genreOptions.length > 0 && (
-            <Pressable
-              onPress={() => setOpenDropdown(openDropdown === "genres" ? null : "genres")}
-              className={`flex-row items-center gap-2 rounded-full border px-4 py-2 ${
-                selectedGenres.length > 0
-                  ? "border-primary bg-primary"
-                  : "border-border-default bg-bg-surface"
-              }`}
-            >
-              <Text className={`text-sm font-semibold ${selectedGenres.length > 0 ? "text-white" : "text-text-secondary"}`}>
-                {selectedGenres.length > 0 ? `${selectedGenres.length} Genre${selectedGenres.length > 1 ? "s" : ""}` : "Genre"}
-              </Text>
-              <Text className={selectedGenres.length > 0 ? "text-white" : "text-text-secondary"}>
-                {openDropdown === "genres" ? "▲" : "▼"}
-              </Text>
-            </Pressable>
-          )}
-
-          {yearOptions.length > 0 && (
-            <Pressable
-              onPress={() => setOpenDropdown(openDropdown === "year" ? null : "year")}
-              className={`flex-row items-center gap-2 rounded-full border px-4 py-2 ${
-                selectedYear ? "border-primary bg-primary" : "border-border-default bg-bg-surface"
-              }`}
-            >
-              <Text className={`text-sm font-semibold ${selectedYear ? "text-white" : "text-text-secondary"}`}>
-                {selectedYear || "Year"}
-              </Text>
-              <Text className={selectedYear ? "text-white" : "text-text-secondary"}>
-                {openDropdown === "year" ? "▲" : "▼"}
-              </Text>
-            </Pressable>
-          )}
-
-          {ratingOptions.length > 0 && (
-            <Pressable
-              onPress={() => setOpenDropdown(openDropdown === "rating" ? null : "rating")}
-              className={`flex-row items-center gap-2 rounded-full border px-4 py-2 ${
-                selectedRating ? "border-primary bg-primary" : "border-border-default bg-bg-surface"
-              }`}
-            >
-              <Text className={`text-sm font-semibold ${selectedRating ? "text-white" : "text-text-secondary"}`}>
-                {selectedRating ? `${selectedRating}+ ⭐` : "Rating"}
-              </Text>
-              <Text className={selectedRating ? "text-white" : "text-text-secondary"}>
-                {openDropdown === "rating" ? "▲" : "▼"}
-              </Text>
-            </Pressable>
-          )}
-
-          {statusOptions.length > 0 && (
-            <Pressable
-              onPress={() => setOpenDropdown(openDropdown === "status" ? null : "status")}
-              className={`flex-row items-center gap-2 rounded-full border px-4 py-2 ${
-                selectedStatus ? "border-primary bg-primary" : "border-border-default bg-bg-surface"
-              }`}
-            >
-              <Text className={`text-sm font-semibold ${selectedStatus ? "text-white" : "text-text-secondary"}`}>
-                {selectedStatus ? statusOptions.find((o) => o.value === selectedStatus)?.label || "Status" : "Status"}
-              </Text>
-              <Text className={selectedStatus ? "text-white" : "text-text-secondary"}>
-                {openDropdown === "status" ? "▲" : "▼"}
-              </Text>
-            </Pressable>
-          )}
-
-          {hasActiveFilters && (
-            <Pressable
-              onPress={clearFilters}
-              className="rounded-full border border-border-default bg-bg-surface px-4 py-2"
-            >
-              <Text className="text-sm font-semibold text-text-secondary">Clear</Text>
-            </Pressable>
-          )}
-        </ScrollView>
-
-        {/* Dropdown Content - Inline */}
-        {openDropdown === "genres" && genreOptions.length > 0 && (
-          <View className="mb-4 rounded-xl border border-border-default bg-bg-surface p-3">
-            <Text className="mb-2 text-xs font-bold uppercase text-text-secondary">Select Genres</Text>
-            <View className="flex-row flex-wrap gap-2">
-              {genreOptions.map((option) => (
-                <Pressable
-                  key={option.value}
-                  onPress={() => toggleGenre(option.value)}
-                  className={`rounded-full border px-3 py-1.5 ${
-                    selectedGenres.includes(option.value)
-                      ? "border-primary bg-primary"
-                      : "border-border-default bg-bg-primary"
-                  }`}
-                >
-                  <Text className={`text-xs ${selectedGenres.includes(option.value) ? "text-white" : "text-text-secondary"}`}>
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        )}
-
-        {openDropdown === "year" && yearOptions.length > 0 && (
-          <View className="mb-4 rounded-xl border border-border-default bg-bg-surface p-3">
-            <Text className="mb-2 text-xs font-bold uppercase text-text-secondary">Select Year</Text>
-            <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-2">
-                <Pressable
-                  onPress={() => { setSelectedYear(""); setOpenDropdown(null); }}
-                  className={`rounded-full border px-4 py-2 ${!selectedYear ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-                >
-                  <Text className={`text-sm ${!selectedYear ? "text-white" : "text-text-secondary"}`}>Any</Text>
-                </Pressable>
-                {yearOptions.slice(0, 15).map((option) => (
-                  <Pressable
-                    key={option.value}
-                    onPress={() => { setSelectedYear(option.value); setOpenDropdown(null); }}
-                    className={`rounded-full border px-4 py-2 ${selectedYear === option.value ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-                  >
-                    <Text className={`text-sm ${selectedYear === option.value ? "text-white" : "text-text-secondary"}`}>
-                      {option.label}
-                    </Text>
-                  </Pressable>
-                ))}
+        {!people && (
+          <>
+            {!debouncedQuery.trim() && !hasActiveFilters ? (
+              <Text className="mb-1 text-lg font-bold text-white">Try a search</Text>
+            ) : null}
+            {resultLabel && (!hasActiveFilters || isLoading) ? (
+              <View className="mb-2 flex-row items-center justify-between">
+                <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
+                {isLoading ? <BrandLoader compact /> : null}
               </View>
-            </ScrollView>
-          </View>
+            ) : null}
+
+            {error ? (
+              <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-3">
+                <Text className="text-sm text-warning">{error}</Text>
+              </View>
+            ) : null}
+          </>
         )}
-
-        {openDropdown === "rating" && ratingOptions.length > 0 && (
-          <View className="mb-4 rounded-xl border border-border-default bg-bg-surface p-3">
-            <Text className="mb-2 text-xs font-bold uppercase text-text-secondary">Min Rating</Text>
-            <View className="flex-row gap-2">
-              <Pressable
-                onPress={() => { setSelectedRating(""); setOpenDropdown(null); }}
-                className={`flex-1 rounded-lg border py-2 ${!selectedRating ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-              >
-                <Text className={`text-center text-sm ${!selectedRating ? "text-white" : "text-text-secondary"}`}>Any</Text>
-              </Pressable>
-              {ratingOptions.map((option) => (
-                <Pressable
-                  key={option.value}
-                  onPress={() => { setSelectedRating(option.value); setOpenDropdown(null); }}
-                  className={`flex-1 rounded-lg border py-2 ${selectedRating === option.value ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-                >
-                  <Text className={`text-center text-sm ${selectedRating === option.value ? "text-white" : "text-text-secondary"}`}>
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        )}
-
-        {openDropdown === "status" && statusOptions.length > 0 && (
-          <View className="mb-4 rounded-xl border border-border-default bg-bg-surface p-3">
-            <Text className="mb-2 text-xs font-bold uppercase text-text-secondary">Status</Text>
-            <View className="flex-row flex-wrap gap-2">
-              <Pressable
-                onPress={() => { setSelectedStatus(""); setOpenDropdown(null); }}
-                className={`rounded-full border px-4 py-2 ${!selectedStatus ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-              >
-                <Text className={`text-sm ${!selectedStatus ? "text-white" : "text-text-secondary"}`}>Any</Text>
-              </Pressable>
-              {statusOptions.map((option) => (
-                <Pressable
-                  key={option.value}
-                  onPress={() => { setSelectedStatus(option.value); setOpenDropdown(null); }}
-                  className={`rounded-full border px-4 py-2 ${selectedStatus === option.value ? "border-primary bg-primary" : "border-border-default bg-bg-primary"}`}
-                >
-                  <Text className={`text-sm ${selectedStatus === option.value ? "text-white" : "text-text-secondary"}`}>
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        )}
-
-        {/* Active Filter Tags */}
-        {hasActiveFilters && (
-          <View className="mb-3 flex-row flex-wrap gap-2">
-            {selectedGenres.map((genre) => (
-              <Pressable
-                key={genre}
-                onPress={() => toggleGenre(genre)}
-                className="flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
-              >
-                <Text className="text-xs font-medium text-white">
-                  {genreOptions.find((g) => g.value === genre)?.label || genre}
-                </Text>
-                <Text className="text-xs text-white">×</Text>
-              </Pressable>
-            ))}
-            {selectedYear && (
-              <Pressable
-                onPress={() => setSelectedYear("")}
-                className="flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
-              >
-                <Text className="text-xs font-medium text-white">{selectedYear}</Text>
-                <Text className="text-xs text-white">×</Text>
-              </Pressable>
-            )}
-            {selectedRating && (
-              <Pressable
-                onPress={() => setSelectedRating("")}
-                className="flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
-              >
-                <Text className="text-xs font-medium text-white">{selectedRating}+ ⭐</Text>
-                <Text className="text-xs text-white">×</Text>
-              </Pressable>
-            )}
-            {selectedStatus && (
-              <Pressable
-                onPress={() => setSelectedStatus("")}
-                className="flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
-              >
-                <Text className="text-xs font-medium text-white">
-                  {statusOptions.find((s) => s.value === selectedStatus)?.label}
-                </Text>
-                <Text className="text-xs text-white">×</Text>
-              </Pressable>
-            )}
-          </View>
-        )}
-
-        {resultLabel && (isLoading || isCompactLayout) ? (
-          <View className="mb-3 flex-row items-center justify-between">
-            <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
-            {isLoading ? <BrandLoader compact /> : null}
-          </View>
-        ) : null}
-
-        {error ? (
-          <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-3">
-            <Text className="text-sm text-warning">{error}</Text>
-          </View>
-        ) : null}
-        </>}
       </View>
 
-      {people ? <PeopleSearch query={debouncedQuery.trim()} /> : (
-      <FlashList
-        data={results}
-        ListHeaderComponent={filter === "all" && !hasActiveFilters && debouncedQuery.trim().length >= 2
-          ? <PeopleSearch preview={preview} query={debouncedQuery.trim()} seeAll={() => setPeople(true)} /> : null}
-        key={`search-grid-${columns}`}
-        numColumns={columns}
-        keyExtractor={(item) => `${item.id}-${item.mediaType}`}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
-        contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-        renderItem={({ item, index }) => (
-          <View style={getPosterGridCellStyle(index, columns)}>
-            <MediaPosterCard
-              show={item}
-              href={{
-                pathname: "/show/[id]",
-                params: { id: createShowRouteId(item) },
-              }}
-              className="w-full"
-              posterClassName={isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
-            />
-          </View>
-        )}
-        ListEmptyComponent={
-          !isLoading && !error && !preview.length ? (
-            !debouncedQuery.trim() && !hasActiveFilters ? (
-              <View className="mt-2 items-center rounded-xl border-2 border-border-default bg-bg-surface px-4 py-8">
-                <Text className="text-base font-semibold text-text-primary">
-                  Search for anything
-                </Text>
-                <Text className="mt-1 text-center text-sm text-text-secondary">
-                  Try "The Last of Us", "Frieren", "Oppenheimer"
-                </Text>
-                <Text className="mt-3 text-center text-sm text-text-secondary">
-                  Or use filters to discover new shows
-                </Text>
-              </View>
-            ) : (
-              <View className="mt-2 px-1 py-3">
-                <Text className="text-sm text-text-secondary">
-                  No matching titles.
-                </Text>
-              </View>
-            )
-          ) : null
-        }
-      />
+      {people ? (
+        <PeopleSearch query={debouncedQuery.trim()} />
+      ) : (
+        <FlashList
+          data={results}
+          ListHeaderComponent={
+            filter === "all" && !hasActiveFilters && debouncedQuery.trim().length >= 2 ? (
+              <PeopleSearch preview={preview} query={debouncedQuery.trim()} seeAll={() => setPeople(true)} />
+            ) : null
+          }
+          key={`search-grid-${columns}`}
+          numColumns={columns}
+          keyExtractor={(item) => `${item.id}-${item.mediaType}`}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
+          contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
+          renderItem={({ item, index }) => (
+            <View style={getPosterGridCellStyle(index, columns)}>
+              <MediaPosterCard
+                show={item}
+                routeId={createShowRouteId(item)}
+                className="w-full"
+                posterClassName={isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
+              />
+            </View>
+          )}
+          ListEmptyComponent={
+            !isLoading && !error && !preview.length ? (
+              !debouncedQuery.trim() && !hasActiveFilters ? (
+                <View className="overflow-hidden rounded-[20px] bg-bg-surface px-4">
+                  {["The Last of Us", "Frieren", "Oppenheimer"].map((term, index) => (
+                    <Pressable
+                      key={term}
+                      accessibilityRole="button"
+                      accessibilityLabel={"Search for " + term}
+                      onPress={() => setQuery(term)}
+                      className={`min-h-[52px] flex-row items-center gap-3 active:opacity-60 ${index ? "border-t border-white/10" : ""}`}
+                    >
+                      <Ionicons name="search-outline" size={17} color="#a1a1aa" />
+                      <Text className="flex-1 text-[16px] text-zinc-200">{term}</Text>
+                      <Ionicons
+                        name="arrow-up-outline"
+                        size={17}
+                        color="#a1a1aa"
+                        style={{ transform: [{ rotate: "-45deg" }] }}
+                      />
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+                <View className="mt-2 px-1 py-3">
+                  <Text className="text-sm text-text-secondary">No matching titles.</Text>
+                </View>
+              )
+            ) : null
+          }
+        />
       )}
     </ScreenWrapper>
   );

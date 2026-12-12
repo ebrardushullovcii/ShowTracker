@@ -38,7 +38,7 @@ function columnsForWidth(width: number) {
 // Before the grid measures itself, guess its width from the window so the
 // first paint already has cards (desktop adds the sidebar and page padding).
 function estimateGridWidth(windowWidth: number) {
-  return windowWidth >= 1024 ? Math.min(windowWidth - 180, 860) : windowWidth - 40;
+  return windowWidth >= 1024 ? Math.min(windowWidth - 180, 860) : windowWidth - 32;
 }
 
 function isCharacterCredit(member: ShowCastMember) {
@@ -254,8 +254,8 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
   );
 
   return (
-    <View className="mb-6 rounded-xl border-2 border-border-default bg-bg-surface p-4">
-      <View role="tablist" className="-mx-1 -mt-1 mb-4 flex-row border-b border-border-default">
+    <View className="mb-5">
+      <View role="tablist" className="mb-4 flex-row border-b border-border-default">
         {tabs.map((tab) => {
           const isActive = tab.id === activeTab;
           return (
@@ -268,20 +268,20 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
               }}
               role="tab"
               aria-selected={isActive}
-              className={`-mb-px flex-row items-baseline gap-1 border-b-2 px-3 pb-2.5 pt-1.5 ${
+              className={`-mb-px min-h-12 flex-1 flex-row flex-wrap items-center justify-center gap-1 border-b-2 py-2 ${
                 isActive ? "border-primary" : "border-transparent"
               }`}
               style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
             >
               <Text
-                className={`text-xs font-black uppercase tracking-[1px] ${
+                className={`text-[15px] font-semibold ${
                   isActive ? "text-text-primary" : "text-text-muted"
                 }`}
               >
                 {tab.label}
               </Text>
               {tab.count ? (
-                <Text className="text-[10px] font-bold text-text-muted">{tab.count}</Text>
+                <Text className="text-xs font-medium text-text-muted">{tab.count}</Text>
               ) : null}
             </Pressable>
           );

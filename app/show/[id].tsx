@@ -35,6 +35,8 @@ import { ProgressBar } from "@/components/ProgressBar";
 import { OverlayDetailFrame } from "@/components/OverlayDetailFrame";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
+import { selectionFeedback } from "@/lib/feedback";
+import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
 import { ShowHeader } from "@/components/ShowHeader";
 import { ShowActionBar } from "@/components/ShowActionBar";
 import { ShareModal } from "@/components/sharing/ShareModal";
@@ -898,6 +900,7 @@ export function ShowDetailScreen() {
 
   const [show, setShow] = useState<NormalizedShow | null>(null);
   const [rawSeasons, setSeasons] = useState<NormalizedSeason[]>([]);
+  const [showSummaries, setShowSummaries] = useState(false);
   const [expandedSeasons, setExpandedSeasons] = useState<Record<number, boolean>>({});
   const [expandedSeasonsInitialized, setExpandedSeasonsInitialized] = useState(false);
   const [seasonLoading, setSeasonLoading] = useState<SeasonLoadState>({});
@@ -2595,6 +2598,7 @@ export function ShowDetailScreen() {
           });
         }
       }
+      selectionFeedback();
     } catch (mutationError) {
       console.error("Failed to update episode", mutationError);
       if (action === "toggle") {
@@ -2704,6 +2708,7 @@ export function ShowDetailScreen() {
         );
       }
 
+      selectionFeedback();
       return true;
     } catch (mutationError) {
       console.error("Failed to mark episodes watched", mutationError);
@@ -4286,9 +4291,9 @@ export function ShowDetailScreen() {
   }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show]);
 
   const cleanedShowTitle = cleanRichText(show?.title) || show?.title || "";
+  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, 196);
   const cleanedShowOverview =
     cleanRichText(show?.overview) || "No overview available yet.";
-  const showPosterUrl = toHttpsImageUrl(show?.posterUrl);
 
   const detailScreenEdges: ComponentProps<typeof ScreenWrapper>["edges"] =
     isOverlayDetailRoute ? [] : ["top"];
@@ -4299,7 +4304,7 @@ export function ShowDetailScreen() {
     }
 
     return (
-      <OverlayDetailFrame onClose={closeOverlayDetailRoute}>
+      <OverlayDetailFrame compactTitle={compactTitle} onClose={closeOverlayDetailRoute}>
         {content}
       </OverlayDetailFrame>
     );
@@ -4342,19 +4347,20 @@ export function ShowDetailScreen() {
       <SheetScrollView
         className="flex-1"
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-        showsVerticalScrollIndicator={true}
-        bounces={false}
+        onScroll={isDesktop ? undefined : onDetailScroll}
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
       >
         {/* Hero Section */}
         <ShowHeader
-          backdropUrl={show.backdropUrl}
+          backdropUrl={show.backdropUrl || show.posterUrl}
           posterUrl={show.posterUrl}
           title={cleanedShowTitle}
           mediaType={show.mediaType}
           firstAired={show.firstAired}
           rating={show.rating}
           isDesktop={isDesktop}
-          showBackButton={!isOverlayDetailRoute || isDesktop}
+          showBackButton={isDesktop}
           backButtonVariant={isOverlayDetailRoute ? "close" : "back"}
           backFallbackHref="/home"
           actionSlot={
@@ -4395,7 +4401,7 @@ export function ShowDetailScreen() {
 
         {/* Main Content */}
         <View
-          className={`${isDesktop ? "px-8" : "px-page-gutter"} ${show.mediaType === "movie" ? "pt-4" : "pt-6"} pb-8`}
+          className={`${isDesktop ? "px-8 pt-6" : "-mt-6 rounded-t-[26px] bg-bg-base px-page-gutter pt-3"} pb-8`}
         >
           <View className={`mx-auto w-full ${isDesktop ? "max-w-4xl" : ""}`}>
           {/* Movie Watch & Library Actions - Above the fold, directly below hero */}
@@ -4514,54 +4520,25 @@ export function ShowDetailScreen() {
             isLoadingCredits={isLoadingCredits}
             renderOverview={(inCard) => (
               <>
-                {/* Overview & Poster Row (Mobile Only) */}
-                {!isDesktop && (
-                  <View className={`${inCard ? "mb-4" : "mb-6"} flex-row gap-4`}>
-                    {showPosterUrl && (
-                      <View
-                        className="overflow-hidden rounded-lg border-2 border-border-default shadow-lg"
-                        style={{ width: 100, height: 150 }}
-                      >
-                        <Image
-                          source={{ uri: showPosterUrl }}
-                          className="h-full w-full"
-                          resizeMode="cover"
-                        />
-                      </View>
-                    )}
-                    <View className="flex-1">
-                      <Text className="text-sm leading-relaxed text-text-secondary">
-                        {cleanedShowOverview}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-
-                {/* Desktop Overview */}
-                {isDesktop && (
-                  <View className={inCard ? "mb-5" : "mb-8 max-w-3xl"}>
-                    <Text className="text-base leading-relaxed text-text-secondary">
-                      {cleanedShowOverview}
-                    </Text>
-                  </View>
-                )}
-
+                <Text className="mb-4 max-w-3xl text-[16px] leading-[24px] text-text-secondary">
+                  {cleanedShowOverview}
+                </Text>
                 {/* Stats Row */}
                 <View className={`${inCard ? "" : "mb-6"} flex-row flex-wrap gap-2`}>
                   {show.genres?.slice(0, 4).map((genre) => (
                     <Badge key={genre} label={genre} variant="default" />
                   ))}
                   {show.mediaType !== "movie" && show.totalSeasons && (
-                    <Badge label={`${show.totalSeasons} Seasons`} variant="accent" />
+                    <Badge label={`${show.totalSeasons} Seasons`} variant="default" />
                   )}
                   {show.mediaType !== "movie" && show.totalEpisodes && (
-                    <Badge label={`${show.totalEpisodes} Episodes`} variant="accent" />
+                    <Badge label={`${show.totalEpisodes} Episodes`} variant="default" />
                   )}
                   {show.mediaType === "movie" && show.episodeRuntime && (
                     <Badge label={`${show.episodeRuntime} min`} variant="default" />
                   )}
                   {show.mediaType !== "movie" && show.episodeRuntime && (
-                    <Badge label={`${show.episodeRuntime}m avg`} variant="default" />
+                    <Badge label={`${show.episodeRuntime} min avg`} variant="default" />
                   )}
                 </View>
               </>
@@ -4570,12 +4547,12 @@ export function ShowDetailScreen() {
 
           {/* Progress Section - Hide for movies */}
           {canTrackShow && show.mediaType !== "movie" && (
-            <View className="mb-6 rounded-xl border-2 border-border-default bg-bg-surface p-5">
+            <View className="mb-6 rounded-[20px] bg-bg-surface p-4">
               <View className="mb-3 flex-row items-center justify-between">
-                <Text className="text-sm font-semibold text-text-primary">
-                  Watch Progress
+                <Text className="text-base font-semibold text-text-primary">
+                  Watch progress
                 </Text>
-                <Text className="text-sm font-bold text-primary">
+                <Text className="text-sm font-semibold text-text-secondary">
                   {watchableEpisodeCount
                     ? `${clampedWatchedEpisodesCount}/${watchableEpisodeCount}`
                     : clampedWatchedEpisodesCount}{" "}
@@ -4584,7 +4561,7 @@ export function ShowDetailScreen() {
               </View>
               <ProgressBar
                 progress={watchProgressRatio}
-                height={8}
+                height={5}
                 animated
                 tone={getProgressTone({
                   progress: watchProgressRatio,
@@ -4697,7 +4674,7 @@ export function ShowDetailScreen() {
               <View className="mb-3 flex-row items-center justify-between">
                 <Text
                   className="text-lg text-text-primary"
-                  style={{ fontFamily: "Courier New", fontWeight: "900" }}
+                  style={{ fontWeight: "700", letterSpacing: -0.4 }}
                 >
                   Related Anime
                 </Text>
@@ -4797,7 +4774,7 @@ export function ShowDetailScreen() {
                           </Text>
                           <View className="flex-row flex-wrap gap-1">
                             {relationLabel ? (
-                              <Badge label={relationLabel} variant="accent" />
+                              <Badge label={relationLabel} variant="default" />
                             ) : null}
                             {statusLabel ? <Badge label={statusLabel} variant="default" /> : null}
                           </View>
@@ -4866,9 +4843,9 @@ export function ShowDetailScreen() {
               <View className="mb-4 flex-row flex-wrap items-center justify-between gap-3">
                 <Text
                   className="text-xl text-text-primary"
-                  style={{ fontFamily: "Courier New", fontWeight: "900" }}
+                  style={{ fontWeight: "700", letterSpacing: -0.4 }}
                 >
-                  Seasons & Episodes
+                  Seasons
                 </Text>
                 {canMarkShowWatchedFromActionBar ? (
                   <Pressable
@@ -4876,7 +4853,7 @@ export function ShowDetailScreen() {
                     disabled={!canTrackShow || isMarkingShow}
                     accessibilityRole="button"
                     accessibilityLabel="Mark all episodes watched"
-                    className="min-h-[36px] flex-row items-center gap-1.5 rounded-lg border border-border-default bg-bg-surface px-3 py-2"
+                    className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-bg-surface px-3 py-2"
                     style={({ pressed }) => ({
                       opacity: !canTrackShow || isMarkingShow ? 0.45 : pressed ? 0.84 : 1,
                     })}
@@ -4886,8 +4863,8 @@ export function ShowDetailScreen() {
                     ) : (
                       <Ionicons name="checkmark-done-outline" size={15} color="#a1a1aa" />
                     )}
-                    <Text className="text-[11px] font-bold uppercase text-text-secondary">
-                      {isMarkingShow ? "Saving" : "Mark All Watched"}
+                    <Text className="text-[13px] font-semibold text-text-secondary">
+                      {isMarkingShow ? "Saving" : "Mark all watched"}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -4911,6 +4888,8 @@ export function ShowDetailScreen() {
 
                   return (
                     <SeasonAccordion
+                      showSummaries={showSummaries}
+                      onToggleSummaries={() => setShowSummaries(value => !value)}
                       key={season.seasonNumber}
                       seasonNumber={season.seasonNumber}
                       name={season.name || ""}
@@ -4947,6 +4926,9 @@ export function ShowDetailScreen() {
         </View>
         {drawerBottomInset > 0 ? <View style={{ height: drawerBottomInset }} /> : null}
       </SheetScrollView>
+      {!isDesktop && !isOverlayDetailRoute ? (
+        <DetailTitleBar floating backHref="/home">{compactTitle}</DetailTitleBar>
+      ) : null}
 
       <Sheet
         visible={!!nextSeasonPrompt && !isCatchUpSheetMounted}
@@ -5076,7 +5058,7 @@ export function ShowDetailScreen() {
           closeLabel="Close watch options"
         />
 
-        <View className="gap-2 p-dialog-gutter">
+        <View className="mx-dialog-gutter mb-4 mt-2 overflow-hidden rounded-[20px] bg-bg-elevated">
           {watchActionTarget?.kind === "episode" && watchActionTarget.unwatchOnly ? (
             isWatchActionRunning ? (
               <View className="flex-row items-center justify-center gap-2 py-3.5">
@@ -5088,7 +5070,7 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("rewatch")}
-              className="items-center justify-center rounded-xl border border-border-default bg-bg-base py-3.5 active:bg-bg-elevated"
+              className="min-h-14 justify-center px-4 py-3.5 active:bg-white/10"
             >
               {isWatchActionRunning ? (
                 <View className="flex-row items-center gap-2">
@@ -5096,7 +5078,7 @@ export function ShowDetailScreen() {
                   <Text className="font-semibold text-text-secondary">Processing...</Text>
                 </View>
               ) : (
-                <Text className="font-semibold text-text-primary">Rewatch</Text>
+                <Text className="text-base font-medium text-text-primary">Rewatch</Text>
               )}
             </Pressable>
           )}
@@ -5104,12 +5086,12 @@ export function ShowDetailScreen() {
           <Pressable
             disabled={isWatchActionRunning}
             onPress={() => void handleWatchActionChoice("not_watched")}
-            className="items-center justify-center rounded-xl border border-border-default bg-bg-base py-3.5 active:bg-bg-elevated"
+            className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-white/10"
           >
-            <Text className="font-semibold text-text-secondary">
+            <Text className="text-base font-medium text-text-primary">
               {watchActionTarget?.kind === "show" && show?.mediaType === "anime"
-                ? "Mark This Title Not Watched"
-                : "Mark Not Watched"}
+                ? "Mark title unwatched"
+                : "Mark unwatched"}
             </Text>
           </Pressable>
 
@@ -5117,12 +5099,12 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("not_watched_from")}
-              className="items-center justify-center rounded-xl border border-primary/35 bg-primary/10 py-3 active:bg-primary/15"
+              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
             >
-              <Text className="font-semibold text-primary">
-                Mark This & Later Not Watched
+              <Text className="text-base font-medium text-red-400">
+                Unwatch from here
               </Text>
-              <Text className="mt-0.5 text-xs text-text-secondary">
+              <Text className="mt-0.5 text-sm text-text-secondary">
                 {`Also unwatches ${watchActionTarget.laterWatchedCount} later episode${watchActionTarget.laterWatchedCount === 1 ? "" : "s"}`}
               </Text>
             </Pressable>
@@ -5132,21 +5114,13 @@ export function ShowDetailScreen() {
             <Pressable
               disabled={isWatchActionRunning}
               onPress={() => void handleWatchActionChoice("not_watched_related")}
-              className="items-center justify-center rounded-xl border border-primary/35 bg-primary/10 py-3.5 active:bg-primary/15"
+              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
             >
-              <Text className="font-semibold text-primary">
-                Mark Entire Franchise Not Watched
+              <Text className="text-base font-medium text-red-400">
+                Mark franchise unwatched
               </Text>
             </Pressable>
           ) : null}
-
-          <Pressable
-            disabled={isWatchActionRunning}
-            onPress={() => setWatchActionTarget(null)}
-            className="items-center justify-center rounded-xl py-2"
-          >
-            <Text className="text-sm text-text-muted">Cancel</Text>
-          </Pressable>
         </View>
       </Sheet>
 
@@ -5421,14 +5395,18 @@ export function ShowDetailScreen() {
                   submitBehavior="submit"
                   blurOnSubmit={false}
                   placeholder="Add a person's name"
-                  placeholderTextColor="#71717a"
+                  keyboardAppearance="dark"
+                  selectionColor="#f87171"
+                  autoCorrect={false}
+                  autoCapitalize="words"
+                  placeholderTextColor="#a1a1aa"
                   editable={
                     !isStatusMenuBusy &&
                     watchingWithNamesDraft.length < MAX_WATCHING_WITH_NAMES
                   }
                   accessibilityLabel="Name of person you are watching with"
                   returnKeyType="done"
-                  className="min-w-0 flex-1 rounded-lg border border-border-default bg-bg-base px-3 py-2.5 text-[14px] text-text-primary"
+                  className="min-h-12 min-w-0 flex-1 rounded-2xl border border-border-default bg-bg-base px-3 py-2.5 text-[16px] text-text-primary"
                 />
                 <Pressable
                   disabled={
@@ -5445,7 +5423,7 @@ export function ShowDetailScreen() {
                       !watchingWithNameInput.trim() ||
                       watchingWithNamesDraft.length >= MAX_WATCHING_WITH_NAMES,
                   }}
-                  className="rounded-lg border border-primary/50 bg-primary/10 px-3 py-2.5"
+                  className="min-h-12 min-w-12 items-center justify-center rounded-2xl bg-primary/15 px-3 py-2.5"
                   style={({ pressed }) => ({
                     opacity:
                       isStatusMenuBusy ||

@@ -1,3 +1,5 @@
+import Animated from "react-native-reanimated";
+import { usePressMotion } from "@/hooks/use-press-motion";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -16,19 +18,18 @@ import { Link, useLocalSearchParams } from "expo-router";
 import { useQuery } from "convex/react";
 import { FlashList } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
-import { FilterBar } from "@/components/FilterBar";
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { FilterControls, type FilterOption } from "@/components/FilterControls";
-import { PageIntro } from "@/components/PageIntro";
 import { ShareButton } from "@/components/sharing/ShareButton";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
-import { SearchInput } from "@/components/SearchInput";
 import {
   getPosterGridCellStyle,
+  getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
 import { PosterCardTitle } from "@/components/PosterCardTitle";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { BrandLoader } from "@/components/BrandLoader";
@@ -156,16 +157,6 @@ function parseMediaTab(value: string | string[] | undefined): LibraryMediaTab | 
   return null;
 }
 
-function getHomeColumnCount(width: number, isWeb: boolean) {
-  if (isWeb) {
-    if (width >= 1600) return 6;
-    if (width >= 1300) return 5;
-    if (width >= 1050) return 4;
-    if (width >= 800) return 3;
-    return 2;
-  }
-  return width >= 500 ? 3 : 2;
-}
 
 function LibraryCard({
   item,
@@ -181,10 +172,11 @@ function LibraryCard({
   const progress = Math.max(0, Math.min(100, rawPercent)) / 100;
   const progressTone = getProgressTone({ progress, status: item.status });
 
-  const posterHeight = isCompact ? 206 : 280;
+  const posterHeight = isCompact ? 226 : 280;
 
+  const motion = usePressMotion();
   const card = (
-    <View className="overflow-hidden rounded-xl border-2 border-zinc-800 bg-zinc-900">
+    <View className="overflow-hidden rounded-2xl bg-zinc-900">
       <View className="relative overflow-hidden" style={{ height: posterHeight }}>
         {item.posterUrl ? (
           <Image
@@ -199,25 +191,25 @@ function LibraryCard({
         )}
         <LinearGradient
           pointerEvents="none"
-          colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.62)"]}
+          colors={["transparent", "rgba(0,0,0,0.76)", "rgba(0,0,0,0.97)"]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 96 }}
+          style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 124 }}
         />
         {!isMovie && typeof item.remainingEpisodes === "number" && item.remainingEpisodes > 0 ? (
-          <View className="absolute right-2 top-2 rounded-md border-2 border-white/20 bg-black/80 px-2.5 py-1.5">
-            <Text className="text-[11px] font-black uppercase tracking-wide text-white">
+          <View className="absolute right-2 top-2 rounded-lg bg-black/80 px-2 py-1">
+            <Text className="text-xs font-bold uppercase tracking-wide text-white">
               {item.remainingEpisodes} left
             </Text>
           </View>
         ) : null}
         <View className="absolute bottom-0 left-0 right-0 px-2.5 pb-2.5">
           <PosterCardTitle title={item.title} className="mb-0.5 font-bold text-white" />
-          <Text className="text-xs text-zinc-400" numberOfLines={1}>
+          <Text className="text-xs text-zinc-200" numberOfLines={1}>
             {item.firstAired?.slice(0, 4) ?? "TBA"} · {formatLibraryCardStatus(item)}
           </Text>
           {!isMovie && progress > 0 ? (
-            <View className="mt-1.5 h-1 overflow-hidden bg-white/15">
+            <View className="mt-2 h-1 overflow-hidden rounded-full bg-white/30">
               <View
                 className="h-full"
                 style={{
@@ -239,11 +231,12 @@ function LibraryCard({
   const link = (
     <Link href={{ pathname: "/show/[id]", params: { id: routeId } }} asChild>
       <Pressable
-        style={({ pressed }) =>
-          pressed ? { opacity: 0.95, transform: [{ scale: 0.98 }] } : undefined
-        }
+        accessibilityRole="link"
+        accessibilityLabel={[item.title, formatLibraryCardStatus(item)].join(", ")}
+        {...motion.handlers}
+        style={({ pressed }) => pressed ? { opacity: 0.88 } : undefined}
       >
-        {card}
+        <Animated.View style={motion.style}>{card}</Animated.View>
       </Pressable>
     </Link>
   );
@@ -273,10 +266,7 @@ export default function LibraryScreen() {
   const [gridWidth, setGridWidth] = useState(0);
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 150);
   const libraryQueryArgs = useMemo(
-    () =>
-      activeTab === "all"
-        ? {}
-        : { mediaType: activeTab as "tv" | "anime" | "movie" },
+    () => (activeTab === "all" ? {} : { mediaType: activeTab as "tv" | "anime" | "movie" }),
     [activeTab]
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
@@ -303,10 +293,7 @@ export default function LibraryScreen() {
   // When mediaType is passed server-side, sourceItems is already filtered.
   // Keep a client-side guard for safety during transition.
   const mediaItems = useMemo(
-    () =>
-      activeTab === "all"
-        ? sourceItems
-        : sourceItems.filter((item) => item.mediaType === activeTab),
+    () => (activeTab === "all" ? sourceItems : sourceItems.filter((item) => item.mediaType === activeTab)),
     [activeTab, sourceItems]
   );
 
@@ -343,9 +330,7 @@ export default function LibraryScreen() {
     }
 
     if (selectedGenres.length > 0) {
-      items = items.filter((item) =>
-        selectedGenres.some((genre) => item.genres?.includes(genre))
-      );
+      items = items.filter((item) => selectedGenres.some((genre) => item.genres?.includes(genre)));
     }
 
     if (selectedYear) {
@@ -358,14 +343,7 @@ export default function LibraryScreen() {
     }
 
     return items;
-  }, [
-    debouncedSearchQuery,
-    mediaItems,
-    selectedGenres,
-    selectedRating,
-    selectedYear,
-    statusFilter,
-  ]);
+  }, [debouncedSearchQuery, mediaItems, selectedGenres, selectedRating, selectedYear, statusFilter]);
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres((prev) =>
@@ -374,35 +352,26 @@ export default function LibraryScreen() {
   };
 
   const clearFilters = () => {
-    setSearchQuery("");
+    setStatusFilter("all");
     setSelectedGenres([]);
     setSelectedYear("");
     setSelectedRating("");
   };
 
   const hasActiveFilters =
-    searchQuery.trim().length > 0 ||
-    selectedGenres.length > 0 ||
-    selectedYear !== "" ||
-    selectedRating !== "";
+    statusFilter !== "all" || selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "";
   const isLoading = libraryItems === undefined;
   const showLibraryLoading = useDelayedLoading(isLoading);
 
   const rawStatusOptionsWithCounts = useMemo(() => {
     // Use backend counts when available to avoid iterating all items client-side.
     if (libraryCounts) {
-      const relevantTypes: string[] =
-        activeTab === "all" ? ["tv", "anime", "movie"] : [activeTab];
+      const relevantTypes: string[] = activeTab === "all" ? ["tv", "anime", "movie"] : [activeTab];
 
       const getCountForFilter = (filter: LibraryStatusFilter): number => {
         if (filter === "all") {
           return relevantTypes.reduce(
-            (sum, mt) =>
-              sum +
-              Object.values(libraryCounts[mt] ?? {}).reduce(
-                (s, c) => s + (c as number),
-                0
-              ),
+            (sum, mt) => sum + Object.values(libraryCounts[mt] ?? {}).reduce((s, c) => s + (c as number), 0),
             0
           );
         }
@@ -417,12 +386,7 @@ export default function LibraryScreen() {
                 : [filter];
 
         return relevantTypes.reduce(
-          (sum, mt) =>
-            sum +
-            statusKeys.reduce(
-              (s, sk) => s + ((libraryCounts[mt]?.[sk] as number) ?? 0),
-              0
-            ),
+          (sum, mt) => sum + statusKeys.reduce((s, sk) => s + ((libraryCounts[mt]?.[sk] as number) ?? 0), 0),
           0
         );
       };
@@ -440,14 +404,11 @@ export default function LibraryScreen() {
     }));
   }, [activeTab, libraryCounts, mediaItems, statusOptions]);
   const statusOptionsContextKey = `library-status:${activeTab}`;
-  const stableStatusOptionsWithCounts = useStableDisplayValue(
-    rawStatusOptionsWithCounts,
-    {
-      contextKey: statusOptionsContextKey,
-      isLoading: isLoading || libraryCounts === undefined,
-      shouldHold: (options) => options.some((option) => option.count === 0),
-    }
-  );
+  const stableStatusOptionsWithCounts = useStableDisplayValue(rawStatusOptionsWithCounts, {
+    contextKey: statusOptionsContextKey,
+    isLoading: isLoading || libraryCounts === undefined,
+    shouldHold: (options) => options.some((option) => option.count === 0),
+  });
   const statusOptionsWithCounts =
     stableStatusOptionsWithCounts ??
     (isLoading || libraryCounts === undefined ? statusOptions : rawStatusOptionsWithCounts);
@@ -468,11 +429,11 @@ export default function LibraryScreen() {
     selectedRating,
   ].join(":");
   const stableActiveItemsCount =
-    useStableCount(activeItems.length, activeItemsCountContextKey, isLoading) ??
-    activeItems.length;
+    useStableCount(activeItems.length, activeItemsCountContextKey, isLoading) ?? activeItems.length;
   const effectiveWidth = gridWidth || width;
-  const columns = getHomeColumnCount(effectiveWidth, isWeb);
+  const columns = !isWeb && effectiveWidth >= 500 ? 3 : getPosterGridColumnCount(effectiveWidth, isWeb);
   const isCompactLayout = effectiveWidth < 640;
+  const wideControls = isWeb && effectiveWidth >= 920;
   const pageSize = Math.max(columns * 3, 6);
   const hasMore = visibleCount < activeItems.length;
 
@@ -497,10 +458,7 @@ export default function LibraryScreen() {
     };
   }, []);
 
-  const visibleItems = useMemo(
-    () => activeItems.slice(0, visibleCount),
-    [activeItems, visibleCount]
-  );
+  const visibleItems = useMemo(() => activeItems.slice(0, visibleCount), [activeItems, visibleCount]);
 
   const loadMoreItems = useCallback(() => {
     if (!hasMore || isLoadingMore || isLoading) {
@@ -524,12 +482,7 @@ export default function LibraryScreen() {
         canLoadMoreFromEdgeRef.current = true;
       }
 
-      if (
-        distanceFromBottom <= 180 &&
-        canLoadMoreFromEdgeRef.current &&
-        !isLoadingMore &&
-        !isLoading
-      ) {
+      if (distanceFromBottom <= 180 && canLoadMoreFromEdgeRef.current && !isLoadingMore && !isLoading) {
         canLoadMoreFromEdgeRef.current = false;
         loadMoreItems();
       }
@@ -541,10 +494,7 @@ export default function LibraryScreen() {
     ({ item, index }: { item: LibraryDashboardItem; index: number }) => {
       return (
         <View style={getPosterGridCellStyle(index, columns)}>
-          <LibraryCard
-            item={item}
-            isCompact={isCompactLayout}
-          />
+          <LibraryCard item={item} isCompact={isCompactLayout} />
         </View>
       );
     },
@@ -555,21 +505,53 @@ export default function LibraryScreen() {
     activeTab === "all"
       ? { title: "Library", subtitle: "All tracked TV, anime, and movies" }
       : activeTab === "tv"
-      ? { title: "TV Library", subtitle: "Your tracked TV shows" }
-      : activeTab === "anime"
-        ? { title: "Anime Library", subtitle: "Your tracked anime" }
-        : { title: "Movie Library", subtitle: "Movies in your queue" };
+        ? { title: "TV Library", subtitle: "Your tracked TV shows" }
+        : activeTab === "anime"
+          ? { title: "Anime Library", subtitle: "Your tracked anime" }
+          : { title: "Movie Library", subtitle: "Movies in your queue" };
 
   return (
-    <ScreenWrapper>
+    <ScreenWrapper
+      header={{
+        title: "Library",
+        subtitle: headerText.subtitle,
+        eyebrow: "Your library",
+        icon: "albums-outline",
+        rightSlot: (
+          <ShareButton
+            label="Share library"
+            disabled={isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery}
+            onPress={() =>
+              setShareCollection({
+                title: statusFilter === "plan_to_watch" ? "What should we watch next?" : "My shows",
+                context: [
+                  "Library",
+                  activeTab !== "all" && tabOptions.find((o) => o.value === activeTab)?.label,
+                  statusFilter !== "all" && statusOptions.find((o) => o.value === statusFilter)?.label,
+                  activeItems.length === 1 ? "1 title" : activeItems.length + " titles",
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+                backlog: statusFilter === "plan_to_watch",
+                shows: activeItems.map((item) => toShareShow(item, getRouteId(item) ?? getItemKey(item))),
+              })
+            }
+          />
+        ),
+        className: "mb-4",
+      }}
+    >
       <View className="flex-1" onLayout={onGridLayout}>
         {gridWidth > 0 ? (
           <FlashList
+            {...pageListProps}
             key={activeTab}
             data={visibleItems}
             keyExtractor={getItemKey}
             renderItem={renderLibraryItem}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
+            keyboardDismissMode="interactive"
             numColumns={columns}
             ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
             onEndReached={() => {
@@ -586,89 +568,59 @@ export default function LibraryScreen() {
             contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
             ListHeaderComponent={
               <View className="pb-2">
-                <PageIntro
-                  title={headerText.title}
-                  subtitle={headerText.subtitle}
-                  eyebrow="Your library"
-                  icon={
-                    activeTab === "movie"
-                      ? "film-outline"
-                      : activeTab === "anime"
-                        ? "planet-outline"
-                        : "tv-outline"
-                  }
-                  rightLabel={`${stableActiveItemsCount} matched`}
-                  keepRightSlotOnCompact
-                  rightSlot={<View className="items-end gap-1">
-                    <ShareButton disabled={isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery}
-                      onPress={() => setShareCollection({
-                        title: statusFilter === "plan_to_watch" ? "What should we watch next?" : "My shows",
-                        context: `Library · ${tabOptions.find((o) => o.value === activeTab)?.label} · ${statusOptions.find((o) => o.value === statusFilter)?.label} · ${activeItems.length} matched`,
-                        backlog: statusFilter === "plan_to_watch",
-                        shows: activeItems.map((item) => toShareShow(item, getRouteId(item) ?? getItemKey(item))),
-                      })} />
-                    <Text className="text-[10px] text-text-secondary">{stableActiveItemsCount} matched</Text>
-                  </View>}
-                  className="mb-4"
-                  compact={isCompactLayout}
-                />
+                <PageHeading />
 
-                <FilterBar
-                  options={tabOptions}
-                  value={activeTab}
-                  onValueChange={setActiveTab}
-                  className="mb-3"
-                  align="center"
-                  compact={isCompactLayout}
-                />
+                <View className={wideControls ? "mb-4 flex-row items-start justify-between gap-6" : ""}>
+                  <SegmentedControl
+                    underline
+                    options={tabOptions}
+                    value={activeTab}
+                    onValueChange={setActiveTab}
+                    className={wideControls ? "w-[480px]" : "mb-3"}
+                    compact={isCompactLayout}
+                  />
 
-                <SearchInput
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                  placeholder="Search your library by title or year..."
-                  className="mb-3"
-                />
-
-                <FilterBar
-                  className="mb-3"
-                  options={statusOptionsWithCounts}
-                  value={statusFilter}
-                  onValueChange={(value) => setStatusFilter(value)}
-                  align="center"
-                  showScrollAffordance
-                />
-
-                <FilterControls
-                  className="mb-3"
-                  genres={genreFilterOptions}
-                  selectedGenres={selectedGenres}
-                  onToggleGenre={toggleGenre}
-                  onClearGenres={() => setSelectedGenres([])}
-                  years={LIBRARY_YEAR_OPTIONS}
-                  selectedYear={selectedYear}
-                  onSelectYear={setSelectedYear}
-                  ratings={LIBRARY_RATING_OPTIONS}
-                  selectedRating={selectedRating}
-                  onSelectRating={setSelectedRating}
-                  hasActiveFilters={hasActiveFilters}
-                  onClearAll={clearFilters}
-                  resultLabel={`${activeItems.length} ${activeItems.length === 1 ? "title" : "titles"}`}
-                />
-
+                  <FilterControls
+                    className={wideControls ? "w-[380px]" : "mb-2"}
+                    search={{
+                      value: searchQuery,
+                      onChangeText: setSearchQuery,
+                      placeholder: "Search by title or year",
+                    }}
+                    statuses={statusOptionsWithCounts.map((option) => ({
+                      ...option,
+                      value: option.value === "all" ? "" : option.value,
+                      label: option.value === "all" ? "All statuses" : option.label,
+                    }))}
+                    selectedStatus={statusFilter === "all" ? "" : statusFilter}
+                    onSelectStatus={(value) =>
+                      setStatusFilter(statusOptions.find((option) => option.value === value)?.value ?? "all")
+                    }
+                    genres={genreFilterOptions}
+                    selectedGenres={selectedGenres}
+                    onToggleGenre={toggleGenre}
+                    onClearGenres={() => setSelectedGenres([])}
+                    years={LIBRARY_YEAR_OPTIONS}
+                    selectedYear={selectedYear}
+                    onSelectYear={setSelectedYear}
+                    ratings={LIBRARY_RATING_OPTIONS}
+                    selectedRating={selectedRating}
+                    onSelectRating={setSelectedRating}
+                    hasActiveFilters={hasActiveFilters}
+                    onClearAll={clearFilters}
+                    resultLabel={`${stableActiveItemsCount} ${stableActiveItemsCount === 1 ? "title" : "titles"}`}
+                  />
+                </View>
                 {showLibraryLoading ? (
                   <View className="items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
                     <BrandLoader compact />
-                    <Text className="text-sm text-text-secondary">
-                      Loading your library
-                    </Text>
+                    <Text className="text-sm text-text-secondary">Loading your library</Text>
                   </View>
                 ) : null}
 
                 {!isLoading && !activeItems.length ? (
                   <View className="rounded-xl border-2 border-border-default bg-bg-surface px-4 py-6">
-                    <Text className="text-lg font-bold text-text-primary">
-                      No titles for these filters
-                    </Text>
+                    <Text className="text-lg font-bold text-text-primary">No titles for these filters</Text>
                     <Text className="mt-1 text-sm leading-relaxed text-text-secondary">
                       Try adjusting your search, status, or filter selections.
                     </Text>

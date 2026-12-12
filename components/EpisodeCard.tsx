@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { Pressable, View, Text, Image, Platform } from "react-native";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import { BrandLoader } from "@/components/BrandLoader";
@@ -9,14 +10,12 @@ interface EpisodeAvailability {
   stateClassName: string;
 }
 
-interface EpisodeCardProps {
-  id: string;
+export interface EpisodeCardProps {
   episodeNumber: number;
   seasonNumber: number;
   name?: string;
   overview?: string;
   stillUrl?: string;
-  airDate?: string;
   runtime?: number;
   watched: boolean;
   isUpdating: boolean;
@@ -40,154 +39,53 @@ export function EpisodeCard({
 }: EpisodeCardProps) {
   const canToggle = availability.isReleased || watched;
 
-  const statusText = isUpdating
-    ? "Saving..."
-    : watched
-      ? watchCount && watchCount > 1 
-        ? `Watched (${watchCount}x)`
-        : "Watched"
-      : !availability.isReleased
-        ? "Upcoming"
-        : "Watch";
+  const title = name || `Episode ${episodeNumber}`;
+  const count = watchCount && watchCount > 1 ? ` · ${watchCount}×` : "";
+  const status = watched ? "Watched" + count : canToggle ? "Unwatched" : "Upcoming";
 
   return (
     <Pressable
       onPress={onToggle}
       disabled={isUpdating || !canToggle}
-      className="overflow-hidden rounded-xl border-2 border-border-default bg-bg-surface active:bg-bg-elevated active:scale-[0.98] disabled:opacity-40"
+      accessibilityRole="button"
+      accessibilityLabel={`Season ${seasonNumber}, episode ${episodeNumber}. ${title}. ${status}. ${availability.dateLabel}`}
+      accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
+      accessibilityHint={watched ? "Show rewatch and unwatch options" : canToggle ? "Mark watched" : undefined}
+      className="bg-bg-surface px-4 py-3.5 active:bg-bg-elevated"
     >
-      {/* Episode Image */}
-      <View className="relative h-32 w-full overflow-hidden">
+      <View className="flex-row items-center gap-3">
         {stillUrl ? (
           <Image
             source={{ uri: toHttpsImageUrl(stillUrl) }}
-            className="h-full w-full"
+            className="h-[54px] w-[82px] rounded-[10px] bg-bg-elevated"
             resizeMode="cover"
             {...(Platform.OS === "web" ? { loading: "lazy", decoding: "async" } : {})}
           />
-        ) : (
-          <View className="h-full w-full items-center justify-center bg-bg-elevated">
-            <Text className="text-4xl font-black text-text-secondary/30">
-              E{String(episodeNumber).padStart(2, "0")}
-            </Text>
-          </View>
-        )}
-
-        {/* Episode Number Badge */}
-        <View className="absolute left-3 top-3 rounded-md border border-white/20 bg-black/60 px-2.5 py-1">
-          <Text className="text-[11px] font-black uppercase tracking-wide text-white">
-            S{String(seasonNumber).padStart(2, "0")}E
-            {String(episodeNumber).padStart(2, "0")}
+        ) : null}
+        <View className="flex-1 gap-0.5">
+          <Text className="text-[13px] font-semibold text-text-secondary">
+            E{episodeNumber}
+            {runtime ? ` · ${runtime} min` : ""}
+            {watched ? count : ""}
           </Text>
-        </View>
-
-        {/* Runtime Badge */}
-        {runtime && runtime > 0 && (
-          <View className="absolute right-3 top-3 rounded-md border border-white/20 bg-black/60 px-2 py-1">
-            <Text className="text-[11px] font-bold text-text-secondary">
-              {runtime}m
-            </Text>
-          </View>
-        )}
-      </View>
-
-      {/* Content */}
-      <View className="p-3">
-        {/* Title Row with Watch Button */}
-        <View className="mb-2 flex-row items-start justify-between gap-2">
-          <Text
-            className="flex-1 text-sm font-semibold text-text-primary"
-            numberOfLines={2}
-          >
-            {name || `Episode ${episodeNumber}`}
-          </Text>
-
-          {/* Watch Radio Button */}
-          <Pressable
-            onPress={(event) => {
-              event.stopPropagation();
-              onToggle();
-            }}
-            disabled={isUpdating || !canToggle}
-            className="relative h-6 w-6 shrink-0 items-center justify-center active:scale-90 disabled:opacity-40"
-          >
-            {/* Outer ring */}
-            <View
-              className={`absolute h-6 w-6 rounded-full border-2 ${
-                watched
-                    ? "border-success"
-                    : !availability.isReleased
-                      ? "border-border-default"
-                      : "border-border-bright"
-              }`}
-            />
-
-            {/* Loading indicator - shows during update, replaces watched state */}
-            {isUpdating ? (
-              <BrandLoader micro />
-            ) : (
-              <>
-                {/* Fill circle - shown when watched */}
-                {watched && (
-                  <View className="h-3.5 w-3.5 rounded-full bg-success" />
-                )}
-
-                {/* Checkmark */}
-                {watched && (
-                  <View className="absolute inset-0 items-center justify-center">
-                    <Text className="text-[10px] font-bold text-white">✓</Text>
-                  </View>
-                )}
-              </>
-            )}
-          </Pressable>
-        </View>
-
-        {/* Overview */}
-        {overview && (
-          <Text
-            className="mb-2 text-xs leading-relaxed text-text-secondary"
-            numberOfLines={2}
-          >
-            {overview}
-          </Text>
-        )}
-
-        {/* Meta Row */}
-        <View className="flex-row items-center justify-between">
-          <Text
-            className={`text-xs ${availability.isReleased ? "text-text-secondary" : "text-warning"}`}
-          >
+          <Text className="text-[15px] font-semibold leading-5 text-text-primary">{title}</Text>
+          <Text className={canToggle ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
             {availability.dateLabel}
           </Text>
-
-          <View className="flex-row items-center gap-2">
-            <Text
-              className={`text-xs font-medium ${
-                watched
-                  ? "text-success"
-                  : !availability.isReleased
-                    ? "text-warning"
-                    : "text-text-secondary"
-              }`}
-            >
-              {statusText}
-            </Text>
-          </View>
         </View>
+        {isUpdating ? (
+          <BrandLoader micro />
+        ) : (
+          <Ionicons
+            name={watched ? "checkmark-circle" : canToggle ? "ellipse-outline" : "time-outline"}
+            size={26}
+            color={watched ? "#34d399" : "#a1a1aa"}
+          />
+        )}
       </View>
-
-      {/* Status Indicator Bar */}
-      <View
-        className="absolute bottom-0 left-0 right-0 h-1"
-        style={{
-          backgroundColor: watched
-            ? "#34d399"
-            : !availability.isReleased
-              ? "#fbbf24"
-              : "transparent",
-        }}
-      />
+      {overview ? (
+        <Text className="mt-2.5 text-[15px] leading-[22px] text-text-secondary">{overview}</Text>
+      ) : null}
     </Pressable>
   );
 }

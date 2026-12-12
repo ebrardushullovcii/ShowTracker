@@ -27,7 +27,7 @@ export function AuthFormCard({ children }: PropsWithChildren) {
             keyboardShouldPersistTaps="handled"
             contentContainerClassName="grow items-center justify-center px-page-gutter py-6"
           >
-            <View className="w-full max-w-md overflow-hidden rounded-xl border-2 border-border-default bg-bg-surface p-page-gutter">
+            <View className="w-full max-w-md overflow-hidden rounded-[26px] border border-white/10 bg-bg-base/70 p-page-gutter">
               <CardTopGlow />
               {children}
             </View>

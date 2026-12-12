@@ -15,13 +15,13 @@ type ButtonProps = {
 };
 
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: "bg-primary border-2 border-primary px-5 py-3",
-  secondary: "rounded-lg px-5 py-3 border-2 border-border-bright",
-  ghost: "rounded-lg px-5 py-3",
+  primary: "rounded-full bg-primary px-5 py-3",
+  secondary: "rounded-full px-5 py-3 border border-border-bright",
+  ghost: "rounded-full px-5 py-3",
 };
 
 const variantTextClasses: Record<ButtonVariant, string> = {
-  primary: "text-white font-black text-sm uppercase tracking-wide",
+  primary: "text-white font-bold text-[15px]",
   secondary: "text-text-primary font-bold text-sm",
   ghost: "text-primary font-bold text-sm",
 };
@@ -41,7 +41,7 @@ export function Button({
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
-      className={`items-center justify-center ${variantClasses[variant]} ${
+      className={`min-h-12 items-center justify-center ${variantClasses[variant]} ${
         disabled ? "opacity-50" : ""
       } ${className ?? ""}`.trim()}
       style={({ pressed }) =>

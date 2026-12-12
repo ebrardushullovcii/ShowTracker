@@ -11,103 +11,98 @@ export default function TabsLayout() {
   const isMobileWeb = Platform.OS === "web" && !isDesktop;
   const mobileWebBottomInset = isMobileWeb ? 16 : 0;
   const mobileTabBarPaddingBottom =
-    Platform.OS === "ios" ? insets.bottom : isMobileWeb ? mobileWebBottomInset : 8;
+    Platform.OS === "ios" ? insets.bottom : isMobileWeb ? mobileWebBottomInset : Math.max(insets.bottom, 8);
   const mobileTabBarPaddingTop = Platform.OS === "ios" ? 2 : isMobileWeb ? 0 : 6;
   const mobileTabBarHeight =
     Platform.OS === "ios"
       ? 50 + mobileTabBarPaddingTop + mobileTabBarPaddingBottom
       : isMobileWeb
         ? 58 + mobileWebBottomInset
-        : 64;
+        : 56 + mobileTabBarPaddingBottom;
 
   return (
     <View className="flex-1" style={{ backgroundColor: "#09090b" }}>
       <Tabs
-          screenOptions={{
-            headerShown: false,
-            tabBarHideOnKeyboard: true,
-            tabBarStyle: isDesktop
-              ? { display: "none" }
-              : {
-                  backgroundColor: "#09090b",
-                  borderTopWidth: 2,
-                  borderTopColor: "#27272a",
-                  height: mobileTabBarHeight,
-                  paddingBottom: mobileTabBarPaddingBottom,
-                  paddingTop: mobileTabBarPaddingTop,
-                },
-            tabBarItemStyle: isMobileWeb ? { height: 58 } : undefined,
-            tabBarActiveTintColor: "#ef4444",
-            tabBarInactiveTintColor: "#a1a1aa",
-            tabBarIconStyle: Platform.OS === "ios" ? { marginTop: -2 } : undefined,
-            tabBarLabelStyle: {
-              fontSize: 10,
-              fontWeight: "900",
-              textTransform: "uppercase" as const,
-              letterSpacing: 0.5,
-              marginBottom: Platform.OS === "ios" ? 2 : 0,
-            },
-            tabBarShowLabel: true,
+        backBehavior="history"
+        screenOptions={{
+          headerShown: false,
+          tabBarHideOnKeyboard: true,
+          tabBarStyle: isDesktop
+            ? { display: "none" }
+            : {
+                backgroundColor: "#09090b",
+                borderTopWidth: 1,
+                borderTopColor: "#27272a",
+                height: mobileTabBarHeight,
+                paddingBottom: mobileTabBarPaddingBottom,
+                paddingTop: mobileTabBarPaddingTop,
+              },
+          tabBarItemStyle: isMobileWeb ? { height: 58 } : undefined,
+          tabBarActiveTintColor: "#ef4444",
+          tabBarInactiveTintColor: "#a1a1aa",
+          tabBarIconStyle: Platform.OS === "ios" ? { marginTop: -2 } : undefined,
+          tabBarLabelStyle: {
+            fontSize: 11,
+            fontWeight: "600",
+            marginBottom: Platform.OS === "ios" ? 2 : 0,
+          },
+          tabBarShowLabel: true,
+        }}
+      >
+        <Tabs.Screen
+          name="home"
+          options={{
+            title: "Home",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "home" : "home-outline"} size={22} color={color} />
+            ),
           }}
-        >
-          <Tabs.Screen
-            name="home/index"
-            options={{
-              title: "Home",
-              tabBarIcon: ({ color, focused }) => (
-                <Ionicons name={focused ? "home" : "home-outline"} size={22} color={color} />
-              ),
-            }}
-          />
-          <Tabs.Screen
-            name="discover/index"
-            options={{
-              title: "Discover",
-              tabBarIcon: ({ color, focused }) => (
-                <Ionicons name={focused ? "compass" : "compass-outline"} size={22} color={color} />
-              ),
-            }}
-          />
-          <Tabs.Screen
-            name="recommendations"
-            options={{
-              title: "For You",
-              tabBarIcon: ({ color, focused }) => (
-                <Ionicons name={focused ? "sparkles" : "sparkles-outline"} size={22} color={color} />
-              ),
-            }}
-          />
-          <Tabs.Screen
-            name="search"
-            options={{
-              title: "Search",
-              href: isDesktop ? undefined : null,
-              tabBarIcon: ({ color }) => <Feather name="search" size={20} color={color} />,
-            }}
-          />
-          <Tabs.Screen
-            name="library/index"
-            options={{
-              title: "Library",
-              tabBarIcon: ({ color, focused }) => (
-                <Ionicons
-                  name={focused ? "albums" : "albums-outline"}
-                  size={22}
-                  color={color}
-                />
-              ),
-            }}
-          />
-          <Tabs.Screen
-            name="profile"
-            options={{
-              title: "Profile",
-              tabBarIcon: ({ color, focused }) => (
-                <Ionicons name={focused ? "person" : "person-outline"} size={22} color={color} />
-              ),
-            }}
-          />
-        </Tabs>
+        />
+        <Tabs.Screen
+          name="discover"
+          options={{
+            title: "Discover",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "compass" : "compass-outline"} size={22} color={color} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="recommendations"
+          options={{
+            title: "For You",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "sparkles" : "sparkles-outline"} size={22} color={color} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="search"
+          options={{
+            title: "Search",
+            href: isDesktop ? undefined : null,
+            tabBarIcon: ({ color }) => <Feather name="search" size={20} color={color} />,
+          }}
+        />
+        <Tabs.Screen
+          name="library"
+          options={{
+            title: "Library",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "albums" : "albums-outline"} size={22} color={color} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="profile"
+          options={{
+            title: "Profile",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "person" : "person-outline"} size={22} color={color} />
+            ),
+          }}
+        />
+      </Tabs>
     </View>
   );
 }

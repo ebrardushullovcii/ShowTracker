@@ -22,7 +22,7 @@ export function HeroSection({
 }: HeroSectionProps) {
   const isWeb = Platform.OS === "web";
   const { width } = useWindowDimensions();
-  const heroHeight = isWeb ? Math.max(280, Math.round(width * 0.25)) : mobileHeight;
+  const heroHeight = isWeb && width >= 720 ? Math.max(280, Math.round(width * 0.25)) : mobileHeight;
   const heroImageUrl = toHttpsImageUrl(imageUrl);
 
   return (
@@ -41,15 +41,15 @@ export function HeroSection({
         <View className="absolute inset-0 bg-gray-800" />
       )}
 
-      <View className="mt-auto p-6">
+      <View className="mt-auto p-5">
         <LinearGradient
           pointerEvents="none"
-          colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.72)", "rgba(0,0,0,0.94)"]}
+          colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.56)", "rgba(0,0,0,0.88)"]}
           locations={[0, 0.2, 1]}
           style={{ position: "absolute", top: -32, right: 0, bottom: 0, left: 0 }}
         />
         {title ? (
-          <Text className="text-white text-[28px] font-extrabold tracking-[-0.5px]" numberOfLines={2}>
+          <Text className="text-white text-[26px] font-bold tracking-[-0.5px]" numberOfLines={2}>
             {title}
           </Text>
         ) : null}

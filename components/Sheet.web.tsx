@@ -19,7 +19,7 @@ export type { SheetProps, SheetRouteFrameProps, SheetSize } from "@/components/s
 // vaul already lets a scrolled element keep the drag until it reaches its top edge, and content in an
 // iframe (the share composer) never reaches vaul, so `contentDraggable` needs no web handling.
 export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function SheetScrollView(props, ref) {
-  return <ScrollView ref={ref} {...props} />;
+  return <ScrollView ref={ref} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" {...props} />;
 });
 
 const SheetDismissContext = createContext<(() => void) | null>(null);
@@ -54,14 +54,15 @@ const srOnly: CSSProperties = {
   border: 0,
 };
 
-function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => void }) {
-  const bar = <div aria-hidden style={{ width: 40, height: 5, borderRadius: 999, background: "rgba(255,255,255,0.25)" }} />;
+function Grabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; compactTitle?: ReactNode; onClose: () => void }) {
+  const bar = <div aria-hidden style={{ zIndex: 1, width: 40, height: 5, borderRadius: 999, background: "rgba(255,255,255,0.25)" }} />;
   if (!closeLabel) {
-    return <div style={{ display: "flex", justifyContent: "center", padding: "8px 0 6px", flexShrink: 0 }}>{bar}</div>;
+    return <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 4px", flexShrink: 0 }}>{bar}</div>;
   }
   // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <div style={{ position: "relative", height: 44, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+    <div style={{ position: "relative", height: 56, paddingTop: 10, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
+      {compactTitle}
       {bar}
       <button
         type="button"
@@ -69,9 +70,9 @@ function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => 
         onClick={onClose}
         style={{
           position: "absolute",
-          right: 12,
-          width: 32,
-          height: 32,
+          right: 12, top: 8,
+          width: 44,
+          height: 44,
           borderRadius: 999,
           border: "none",
           background: "rgba(255,255,255,0.1)",
@@ -82,7 +83,7 @@ function Grabber({ closeLabel, onClose }: { closeLabel?: string; onClose: () => 
           justifyContent: "center",
         }}
       >
-        <Ionicons name="close" size={18} color="#e4e4e7" />
+        <Ionicons name="close" size={22} color="#e4e4e7" />
       </button>
     </div>
   );
@@ -96,6 +97,7 @@ type MobileDrawerProps = {
   size: SheetSize;
   dismissible: boolean;
   background: string;
+  compactTitle?: ReactNode;
   closeLabel?: string;
   /** Route content already pads its own bottom safe area. */
   padBottom?: boolean;
@@ -112,6 +114,7 @@ function MobileDrawer({
   dismissible,
   background,
   closeLabel,
+  compactTitle,
   padBottom = true,
   hidden = false,
   children,
@@ -201,14 +204,13 @@ function MobileDrawer({
             background,
             borderTopLeftRadius: SHEET_CORNER_RADIUS,
             borderTopRightRadius: SHEET_CORNER_RADIUS,
-            border: "1px solid rgba(255,255,255,0.12)",
-            borderBottom: "none",
+            borderTop: "1px solid rgba(255,255,255,0.12)",
             overflow: "hidden",
             outline: "none",
           }}
         >
           <Drawer.Title style={srOnly}>{label}</Drawer.Title>
-          <Grabber closeLabel={closeLabel} onClose={requestClose} />
+          <Grabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
           <div style={{ display: "flex", flexDirection: "column", flexGrow: size === "tall" ? 1 : 0, flexShrink: 1, minHeight: 0 }}>
             <SheetDepthContext.Provider value={depth + 1}>
               <SheetDismissContext.Provider value={requestClose}>{children}</SheetDismissContext.Provider>
@@ -318,7 +320,7 @@ function useRouteFocused() {
   return focused;
 }
 
-export function SheetRouteFrame({ children, onClose, label, maxWidth = 1024, alignEnd, closeLabel }: SheetRouteFrameProps) {
+export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWidth = 1024, alignEnd, closeLabel }: SheetRouteFrameProps) {
   const { isDesktop } = useSheetMetrics();
   const [open, setOpen] = useState(true);
   const focused = useRouteFocused();
@@ -346,6 +348,7 @@ export function SheetRouteFrame({ children, onClose, label, maxWidth = 1024, ali
       dismissible
       background="#09090b"
       closeLabel={closeLabel}
+      compactTitle={compactTitle}
       padBottom={false}
     >
       {children}

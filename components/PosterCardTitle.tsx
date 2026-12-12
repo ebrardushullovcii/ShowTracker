@@ -1,6 +1,6 @@
 import { Text } from "react-native";
 
-export const POSTER_TITLE_LINE_HEIGHT = 18;
+export const POSTER_TITLE_LINE_HEIGHT = 19;
 export const POSTER_TITLE_LINES = 2;
 
 export function PosterCardTitle({
@@ -14,7 +14,7 @@ export function PosterCardTitle({
     <Text
       accessibilityLabel={title}
       className={`min-w-0 w-full ${className}`}
-      style={{ fontSize: 14, lineHeight: POSTER_TITLE_LINE_HEIGHT }}
+      style={{ fontSize: 15, lineHeight: POSTER_TITLE_LINE_HEIGHT }}
       numberOfLines={POSTER_TITLE_LINES}
       ellipsizeMode="tail"
     >
