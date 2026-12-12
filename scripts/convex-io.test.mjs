@@ -342,6 +342,7 @@ test("bounded backfill changes only missing coordinate summaries and resumes saf
 
 test("real watch, rewatch, unwatch and multi-episode undo keep coordinate summaries current", async () => {
   const seed = librarySeed();
+  seed.users = [{ _id: "u" }];
   seed.userShows[0].watchedEpisodeRanges = buildWatchedEpisodeRanges(seed.watchedEpisodes);
   const instance = database(seed);
   const ctx = { ...instance, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };

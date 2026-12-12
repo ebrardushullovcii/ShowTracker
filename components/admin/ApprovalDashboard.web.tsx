@@ -59,7 +59,7 @@ export default function ApprovalDashboard() {
             disabled={!policy || busy !== null} onChange={(event) => void changePolicy(event.target.value === "approval")}>
             <option value="approval">Require my approval</option><option value="open">Approve new accounts automatically</option>
           </select>
-          <p>Existing accounts keep access. Pending requests stay pending until you approve them. Guest sign-in is available only when new accounts are approved automatically.</p>
+          <p>This setting applies to new email accounts. Pending requests stay pending until you approve them. Guest access is disabled.</p>
         </section>
         <nav aria-label="User filter">
           <button aria-pressed={filter === "pending"} onClick={() => { setFilter("pending"); setMessage(""); }}>Pending requests</button>
@@ -70,8 +70,8 @@ export default function ApprovalDashboard() {
           <thead><tr><th scope="col">User</th><th scope="col">Created</th><th scope="col">Access</th><th scope="col">Action</th></tr></thead>
           <tbody>{results.map((user) => <tr key={user.id}>
             <td>{user.email ?? (user.isAnonymous ? "Guest account" : "No email")}{user.name ? <small>{user.name}</small> : null}</td>
-            <td>{new Date(user.createdAt).toLocaleDateString()}</td><td>{user.status === "approved" ? "Approved" : "Pending"}</td>
-            <td>{user.status === "pending" ? <button disabled={busy !== null} onClick={() => void approve(user.id, user.email ?? "account")}
+            <td>{new Date(user.createdAt).toLocaleDateString()}</td><td>{user.isAnonymous ? "Blocked" : user.status === "approved" ? "Approved" : "Pending"}</td>
+            <td>{!user.isAnonymous && user.status === "pending" ? <button disabled={busy !== null} onClick={() => void approve(user.id, user.email ?? "account")}
               aria-label={`Approve ${user.email ?? "account"}`}>{busy === user.id ? "Approving..." : "Approve"}</button> : "—"}</td>
           </tr>)}</tbody>
         </table></div>

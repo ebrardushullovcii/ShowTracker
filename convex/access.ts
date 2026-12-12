@@ -1,8 +1,8 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { internalQuery, mutation, query } from "./_generated/server";
-import { approvalStatus, isOwner, registrationRequiresApproval, requireOwner } from "./lib/accessPolicy";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { approvalStatus, getApprovalStatusForUser, isOwner, registrationRequiresApproval, requireOwner } from "./lib/accessPolicy";
 
 const statusValidator = v.union(v.literal("pending"), v.literal("approved"));
 const userSummary = v.object({
@@ -14,33 +14,29 @@ const userSummary = v.object({
 export const current = query({
   args: {},
   returns: v.union(v.null(), v.object({
-    status: statusValidator, email: v.optional(v.string()), isAdmin: v.boolean(),
+    status: statusValidator, email: v.optional(v.string()), isAdmin: v.boolean(), isGuest: v.boolean(),
   })),
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const user = await ctx.db.get(userId);
     if (!user) return null;
-    const owner = isOwner(userId);
-    return { status: owner ? "approved" as const : approvalStatus(user), email: user.email, isAdmin: owner };
+    return { status: approvalStatus(user), email: user.email, isAdmin: !user.isAnonymous && isOwner(userId),
+      isGuest: user.isAnonymous ?? false };
   },
 });
 
-const registrationPolicyDefinition = {
+export const registrationPolicy = query({
   args: {}, returns: v.object({ requireApproval: v.boolean() }),
-  handler: async (ctx: Parameters<typeof registrationRequiresApproval>[0]) => ({
+  handler: async (ctx) => ({
     requireApproval: await registrationRequiresApproval(ctx),
   }),
-};
-
-export const registrationPolicy = query(registrationPolicyDefinition);
-export const getRegistrationPolicy = internalQuery(registrationPolicyDefinition);
+});
 
 export const getApprovalStatus = internalQuery({
   args: { userId: v.id("users") }, returns: v.union(statusValidator, v.null()),
   handler: async (ctx, { userId }): Promise<"pending" | "approved" | null> => {
-    const user = await ctx.db.get(userId);
-    return user ? approvalStatus(user) : null;
+    return getApprovalStatusForUser(ctx, userId);
   },
 });
 
@@ -73,9 +69,22 @@ export const approveUser = mutation({
       ctx.db.get(userId),
       ctx.db.query("accountDeletions").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
     ]);
-    if (!user || deletion) throw new ConvexError("This account is unavailable.");
+    if (!user || user.isAnonymous || deletion) throw new ConvexError("This account is unavailable.");
     if (approvalStatus(user) === "approved") return null;
     await ctx.db.patch(userId, { approvalStatus: "approved", approvedAt: Date.now(), approvedBy: ownerId });
+    return null;
+  },
+});
+
+// Return a specific account to the owner's review queue without changing its data.
+export const requireReview = internalMutation({
+  args: { userId: v.id("users") }, returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    const user = await ctx.db.get(userId);
+    if (!user || user.isAnonymous || isOwner(userId)) {
+      throw new ConvexError("Only non-owner email accounts can be moved to pending.");
+    }
+    await ctx.db.patch(userId, { approvalStatus: "pending", approvedAt: undefined, approvedBy: undefined });
     return null;
   },
 });

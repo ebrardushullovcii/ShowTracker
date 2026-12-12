@@ -5,7 +5,9 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 
-export function AccountApprovalScreen({ email, unavailable = false }: { email?: string; unavailable?: boolean }) {
+export function AccountApprovalScreen({ email, unavailable = false, guest = false }: {
+  email?: string; unavailable?: boolean; guest?: boolean;
+}) {
   const { signOut } = useAuthActions();
   const deleteAccount = useMutation(api.accountDeletion.request);
   const [deleting, setDeleting] = useState(false);
@@ -29,10 +31,12 @@ export function AccountApprovalScreen({ email, unavailable = false }: { email?: 
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <View style={styles.card}>
           <Text style={styles.brand}>ShowTracker</Text>
-          <Text style={styles.title} accessibilityRole="header">{unavailable ? "Account unavailable" : "Awaiting approval"}</Text>
+          <Text style={styles.title} accessibilityRole="header">{unavailable ? "Account unavailable" : guest ? "Guest access has ended" : "Awaiting approval"}</Text>
           {email ? <Text style={styles.text}>{email}</Text> : null}
           <Text style={styles.text}>{unavailable
             ? "Your account may be being deleted. Sign out to continue."
+            : guest
+            ? "Sign out, then use an email account to request access."
             : "New accounts require approval during our limited rollout. This screen updates when your access is approved. You can also sign in again later to check."}</Text>
           {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
           <Pressable style={styles.button} disabled={busy} onPress={() => void leave(false)} accessibilityRole="button">

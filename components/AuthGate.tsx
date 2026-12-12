@@ -55,7 +55,7 @@ export function AuthGate({ children }: PropsWithChildren) {
 
   // Do not mount the app's data hooks until access has been checked.
   if (isAuthenticated && !isShareRoute && (!access || access.status === "pending")) {
-    return <AccountApprovalScreen email={access?.email} unavailable={!access} />;
+    return <AccountApprovalScreen email={access?.email} unavailable={!access} guest={access?.isGuest} />;
   }
 
   return <>{children}</>;
