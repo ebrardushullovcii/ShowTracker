@@ -81,9 +81,21 @@ jobs:
           fi
           app_version=$(plutil -extract CFBundleShortVersionString raw "$upload_dir/Info.plist")
           build_number=$(plutil -extract CFBundleVersion raw "$upload_dir/Info.plist")
+          unzip -p "$ipa_path" 'Payload/ShowTracker.app/Expo.plist' > "$upload_dir/Expo.plist"
+          runtime=$(plutil -extract EXUpdatesRuntimeVersion raw "$upload_dir/Expo.plist")
+          channel=$(plutil -extract EXUpdatesRequestHeaders.expo-channel-name raw "$upload_dir/Expo.plist")
+          updates_url=$(plutil -extract EXUpdatesURL raw "$upload_dir/Expo.plist")
+          if [[ "$app_version" != "$(node -p "require('./app.json').expo.version")" ||
+                "$runtime" != "$app_version" || "$channel" != "testflight" ||
+                "$updates_url" != "https://u.expo.dev/$(node -p "require('./app.json').expo.extra.eas.projectId")" ]]; then
+            echo '::error::The archive has the wrong app version, update runtime, channel or Expo project.'
+            exit 1
+          fi
+          echo "Verified ShowTracker $app_version ($build_number), channel $channel, runtime $runtime."
           npx --yes eas-cli@27.10.0 env:pull production --non-interactive --path "$upload_dir/eas.env" >/dev/null
           convex_url=$(sed -n 's/^EXPO_PUBLIC_CONVEX_URL=//p' "$upload_dir/eas.env" | tr -d '"' | head -1)
-          if [[ -z "$convex_url" ]] || ! unzip -p "$ipa_path" 'Payload/ShowTracker.app/main.jsbundle' | grep -aFq "$convex_url"; then
+          unzip -p "$ipa_path" 'Payload/ShowTracker.app/main.jsbundle' > "$upload_dir/main.jsbundle"
+          if [[ -z "$convex_url" ]] || ! grep -aFq "$convex_url" "$upload_dir/main.jsbundle"; then
             echo '::error::The production Convex URL was not embedded in main.jsbundle.'
             exit 1
           fi
