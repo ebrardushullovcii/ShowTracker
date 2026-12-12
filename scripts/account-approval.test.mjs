@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { approveUser, listUsers, setRegistrationPolicy } from "../convex/access.ts";
+import { approveUser, current, getApprovalStatus, listUsers, requireReview, setRegistrationPolicy } from "../convex/access.ts";
 import { initializeAccountAccess, registrationRequiresApproval, requireApproved } from "../convex/lib/accessPolicy.ts";
 import * as shows from "../convex/shows.ts";
 import * as schedule from "../convex/schedule.ts";
@@ -50,10 +50,17 @@ function fixture() {
   return { db, rows, context };
 }
 
-test("legacy JWTs and approved JWTs avoid additional per-request user reads", async () => {
-  for (const claim of [undefined, "approved"]) {
-    await requireApproved({ auth: { getUserIdentity: async () => ({ subject: "existing|session", showtrackerApproval: claim }) },
-      get db() { assert.fail("Approved requests must not read the users table again"); } });
+test("a stale or missing token claim cannot override current account access", async () => {
+  const f = fixture();
+  for (const claim of [undefined, "approved", "pending"]) {
+    await requireApproved(f.context("existing", claim));
+    for (const userId of ["pending", "deleted"]) {
+      const ctx = f.context(userId, claim);
+      await assert.rejects(requireApproved(ctx), /awaiting approval/);
+      await assert.rejects(requireApproved({
+        auth: ctx.auth, runQuery: (_ref, args) => getApprovalStatus._handler(ctx, args),
+      }), /awaiting approval/);
+    }
   }
   await assert.rejects(requireApproved({ auth: { getUserIdentity: async () => null } }), /Sign in/);
 });
@@ -73,16 +80,45 @@ test("every app data query, mutation and action rejects pending users before ent
   assert.ok(checked >= 60, `Expected coverage of public app endpoints, got ${checked}`);
 });
 
-test("existing accounts remain approved; new registrations obey policy and cannot create restricted guests", async () => {
+test("legacy and auto-approved guest sessions stay blocked even when registration is open", async () => {
+  const f = fixture();
+  const previous = process.env.SHOWTRACKER_ADMIN_USER_IDS;
+  process.env.SHOWTRACKER_ADMIN_USER_IDS = "owner";
+  try {
+    const owner = f.context("owner", "approved");
+    await setRegistrationPolicy._handler(owner, { requireApproval: false });
+    for (const approvalStatus of [undefined, "approved"]) {
+      f.rows.set("guest", { _id: "guest", isAnonymous: true, approvalStatus });
+      const guest = f.context("guest", approvalStatus);
+      const access = await current._handler(guest, {});
+      assert.equal(access.isGuest, true);
+      assert.equal(access.status, "pending");
+      await assert.rejects(lists.getUserLists._handler(guest, {}), /awaiting approval/);
+      await assert.rejects(approveUser._handler(owner, { userId: "guest" }), /unavailable/);
+    }
+    const account = f.context("existing", "approved");
+    await requireApproved(account);
+    await requireReview._handler(owner, { userId: "existing" });
+    await assert.rejects(requireApproved(account), /awaiting approval/);
+    await approveUser._handler(owner, { userId: "existing" });
+    await requireApproved(account);
+    await assert.rejects(requireReview._handler(owner, { userId: "owner" }), /non-owner/);
+  } finally {
+    if (previous === undefined) delete process.env.SHOWTRACKER_ADMIN_USER_IDS;
+    else process.env.SHOWTRACKER_ADMIN_USER_IDS = previous;
+  }
+});
+
+test("existing email accounts keep access and new registrations obey policy", async () => {
   const f = fixture();
   await initializeAccountAccess(f.context(null), { userId: "existing", existingUserId: "existing", provider: { id: "password" } });
   assert.equal(f.rows.get("existing").approvalStatus, undefined);
   await initializeAccountAccess(f.context(null), { userId: "pending", existingUserId: null, provider: { id: "password" } });
   assert.equal(f.rows.get("pending").approvalStatus, "pending");
-  await assert.rejects(initializeAccountAccess(f.context(null), { userId: "pending", existingUserId: null, provider: { id: "anonymous" } }), /require approval/);
+  await assert.rejects(initializeAccountAccess(f.context(null), { userId: "pending", existingUserId: null, provider: { id: "anonymous" } }), /Guest access is disabled/);
 });
 
-test("open rollout default keeps old clients working until the owner enables approval", async () => {
+test("the obsolete rollout flag cannot open registration without an owner decision", async () => {
   const previousDefault = process.env.SHOWTRACKER_REQUIRE_APPROVAL_BY_DEFAULT;
   const previousOwner = process.env.SHOWTRACKER_ADMIN_USER_IDS;
   process.env.SHOWTRACKER_REQUIRE_APPROVAL_BY_DEFAULT = "false";
@@ -90,13 +126,17 @@ test("open rollout default keeps old clients working until the owner enables app
   try {
     const f = fixture();
     const owner = f.context("owner", "approved");
-    assert.equal(await registrationRequiresApproval(owner), false);
-    await initializeAccountAccess(owner, { userId: "existing", existingUserId: null, provider: { id: "anonymous" } });
-    assert.equal(f.rows.get("existing").approvalStatus, "approved");
+    assert.equal(await registrationRequiresApproval(owner), true);
+    await initializeAccountAccess(owner, { userId: "existing", existingUserId: null, provider: { id: "password" } });
+    assert.equal(f.rows.get("existing").approvalStatus, "pending");
+    await assert.rejects(initializeAccountAccess(owner, { userId: "pending", existingUserId: null, provider: { id: "anonymous" } }), /Guest access is disabled/);
 
+    await setRegistrationPolicy._handler(owner, { requireApproval: false });
+    assert.equal(await registrationRequiresApproval(owner), false);
+    await assert.rejects(initializeAccountAccess(owner, { userId: "guest", existingUserId: null, provider: { id: "anonymous" } }), /Guest access is disabled/);
     await setRegistrationPolicy._handler(owner, { requireApproval: true });
     assert.equal(await registrationRequiresApproval(owner), true);
-    await assert.rejects(initializeAccountAccess(owner, { userId: "pending", existingUserId: null, provider: { id: "anonymous" } }), /require approval/);
+    await assert.rejects(initializeAccountAccess(owner, { userId: "pending", existingUserId: null, provider: { id: "anonymous" } }), /Guest access is disabled/);
   } finally {
     if (previousDefault === undefined) delete process.env.SHOWTRACKER_REQUIRE_APPROVAL_BY_DEFAULT;
     else process.env.SHOWTRACKER_REQUIRE_APPROVAL_BY_DEFAULT = previousDefault;

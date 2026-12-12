@@ -27,8 +27,6 @@ export function LoginScreen() {
     success,
     isPending,
     handleSignIn,
-    handleAnonymousSignIn,
-    guestAllowed,
   } = useSignInForm();
 
   return (
@@ -87,17 +85,6 @@ export function LoginScreen() {
           <Text className="text-sm font-black uppercase tracking-wide text-white">Sign In</Text>
         )}
       </Pressable>
-
-      {guestAllowed && (
-        <Pressable
-          onPress={handleAnonymousSignIn}
-          disabled={isPending}
-          className="mt-2 flex-row items-center justify-center gap-2 min-h-12 rounded-full border border-border-bright bg-bg-elevated/70 py-3 active:opacity-90"
-        >
-          <Ionicons name="person-outline" size={15} color="#a1a1aa" />
-          <Text className="text-sm font-semibold text-text-primary">Continue as guest</Text>
-        </Pressable>
-      )}
 
       <View className="mt-4 flex-row items-center justify-center gap-1">
         <Text className="text-sm text-text-secondary">Need an account?</Text>
