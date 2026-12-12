@@ -254,11 +254,11 @@ function SectionHeader({ title, actionHref }: { title: string; actionHref: strin
         accessibilityLabel={"Show all " + title}
         className="mb-2 min-h-11 flex-row items-center justify-between gap-2 active:opacity-60"
       >
-        <Text accessibilityRole="header" className="min-w-0 shrink text-xl font-bold tracking-tight text-white">
+        <Text accessibilityRole="header" className="min-w-0 shrink text-xl font-display tracking-tight text-white">
           {title}
         </Text>
         <View className="flex-row items-center gap-1">
-          <Text className="text-[15px] font-semibold text-red-400">Show all</Text>
+          <Text className="text-[15px] font-title text-red-400">Show all</Text>
           <Ionicons name="chevron-forward" size={16} color="#f87171" />
         </View>
       </Pressable>
@@ -282,13 +282,13 @@ function Favorites({ title, items, isDesktop }: { title: string; items: RailItem
         onPress={() => setExpanded((value) => !value)}
         className="mb-2 min-h-11 flex-row items-center justify-between gap-2 active:opacity-60"
       >
-        <Text className="min-w-0 shrink text-xl font-bold tracking-tight text-white">
+        <Text className="min-w-0 shrink text-xl font-display tracking-tight text-white">
           {title}
-          <Text className="text-base font-normal text-text-secondary"> {items.length}</Text>
+          <Text className="text-base font-normal text-text-secondary">{"\u2002"}{items.length}</Text>
         </Text>
         {canExpand ? (
           <View className="flex-row items-center gap-1">
-            <Text className="text-[15px] font-semibold text-red-400">{open ? "Show less" : "Show all"}</Text>
+            <Text className="text-[15px] font-title text-red-400">{open ? "Show less" : "Show all"}</Text>
             <Ionicons name={open ? "chevron-up" : "chevron-down"} size={16} color="#f87171" />
           </View>
         ) : null}
@@ -356,7 +356,7 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
           <Text className="text-[13px] font-semibold text-zinc-300">Total watch time</Text>
         </View>
         <Text
-          className={`${isMobile ? "text-[32px]" : "text-4xl"} mt-1 font-bold tracking-tight text-white`}
+          className={`${isMobile ? "text-[32px]" : "text-4xl"} mt-1 font-display tracking-tight text-white`}
           style={{ fontVariant: ["tabular-nums"] }}
         >
           {stats.totalWatchTimeFormatted ?? "0min"}
@@ -381,11 +381,11 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
             >
               <View className="flex-row items-center gap-2">
                 <Ionicons name={metric.icon} size={17} color="#a1a1aa" />
-                <Text className="text-[15px] font-semibold text-text-primary">{metric.title}</Text>
+                <Text className="text-[15px] font-title text-text-primary">{metric.title}</Text>
               </View>
               <Text className="text-[13px] text-text-secondary">{metric.meta}</Text>
               <Text
-                className="ml-auto text-[15px] font-semibold text-white"
+                className="ml-auto text-[15px] font-title text-white"
                 style={{ fontVariant: ["tabular-nums"] }}
               >
                 {metric.value}
@@ -453,7 +453,7 @@ function PosterRail({
           />
 
           <View className="absolute bottom-0 left-0 right-0 px-2 pb-2">
-            <PosterCardTitle title={item.title} className="font-semibold text-white" />
+            <PosterCardTitle title={item.title} className="text-white" />
             {item.meta ? (
               <Text className="text-xs text-zinc-200" numberOfLines={1}>
                 {item.meta}
@@ -861,9 +861,23 @@ export default function ProfileScreen() {
         <View className="px-page-gutter">
           <PageHeading />
         </View>
-        <View style={{ height: isDesktop ? 240 : 144 }}>
+        <View
+          className={isDesktop ? "mx-page-gutter overflow-hidden rounded-t-[24px] bg-[#23171b]" : ""}
+          style={{ height: isDesktop ? 252 : 144 }}
+        >
           {heroBackdropUrl ? (
-            <Image source={{ uri: heroBackdropUrl }} className="absolute inset-0" resizeMode="cover" />
+            <View className={isDesktop ? "absolute top-0 h-full w-full max-w-[920px] self-center" : "absolute inset-0"}>
+              <Image source={{ uri: heroBackdropUrl }} className="absolute inset-0" resizeMode="cover" />
+              {isDesktop ? (
+                <LinearGradient
+                  colors={["#23171b", "#23171b00", "#23171b00", "#23171b"]}
+                  locations={[0, 0.28, 0.72, 1]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={{ flex: 1 }}
+                />
+              ) : null}
+            </View>
           ) : null}
           <LinearGradient
             colors={heroBackdropUrl ? ["#09090b11", "#09090b99"] : ["#47151e", "#18181b"]}
@@ -892,7 +906,7 @@ export default function ProfileScreen() {
               <Text className="text-sm font-semibold text-white">Edit profile</Text>
             </Pressable>
           </View>
-          <Text className="mt-2 text-2xl font-bold tracking-tight text-white">
+          <Text className="mt-2 text-2xl font-display tracking-tight text-white">
             {profileIdentity?.username || "ShowTracker User"}
           </Text>
           {profileIdentity?.bio ? (
@@ -930,10 +944,10 @@ export default function ProfileScreen() {
 
           <View className="mt-4">
             <View className="mb-2 flex-row items-center justify-between">
-              <Text accessibilityRole="header" className="text-xl font-bold text-white">
+              <Text accessibilityRole="header" className="text-xl font-display text-white">
                 Lists
                 {stableListCount ? (
-                  <Text className="text-base font-normal text-text-secondary"> {stableListCount}</Text>
+                  <Text className="text-base font-normal text-text-secondary">{"\u2002"}{stableListCount}</Text>
                 ) : null}
               </Text>
               <Link href="/list/create" asChild>
@@ -942,7 +956,7 @@ export default function ProfileScreen() {
                   accessibilityLabel="New list"
                 >
                   <Ionicons name="add" size={20} color="#f87171" />
-                  <Text className="text-[15px] font-semibold text-red-400">New list</Text>
+                  <Text className="text-[15px] font-title text-red-400">New list</Text>
                 </Pressable>
               </Link>
             </View>
@@ -954,7 +968,7 @@ export default function ProfileScreen() {
                       className={`min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-bg-elevated ${index ? "border-t border-white/10" : ""}`}
                     >
                       <Ionicons name="list-outline" size={21} color="#f87171" />
-                      <Text className="min-w-0 flex-1 text-base font-semibold text-white" numberOfLines={2}>
+                      <Text className="min-w-0 flex-1 text-base font-title text-white" numberOfLines={2}>
                         {list.name}
                       </Text>
                       <Text className="text-sm text-text-secondary">{list.itemCount}</Text>

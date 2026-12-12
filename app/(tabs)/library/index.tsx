@@ -1,11 +1,8 @@
-import Animated from "react-native-reanimated";
-import { usePressMotion } from "@/hooks/use-press-motion";
+import { TrackedPosterCard } from "@/components/TrackedPosterCard";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Image,
   Platform,
-  Pressable,
   Text,
   View,
   useWindowDimensions,
@@ -13,8 +10,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
-import { Link, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { useQuery } from "convex/react";
 import { FlashList } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
@@ -25,13 +21,12 @@ import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
 import {
   getPosterGridCellStyle,
+  getTrackedCardHeight,
   getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
 import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
-import { PosterCardTitle } from "@/components/PosterCardTitle";
-import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import {
@@ -43,8 +38,7 @@ import {
   matchesStatusFilter,
   type TrackingStatusFilter,
 } from "@/lib/filters/tracking-filters";
-import { toHttpsImageUrl } from "@/lib/image-url";
-import { getProgressTone, PROGRESS_TONE_COLORS } from "@/lib/progress-tone";
+import { getProgressTone } from "@/lib/progress-tone";
 
 type LibraryMediaTab = "all" | "tv" | "anime" | "movie";
 type LibraryStatusFilter = TrackingStatusFilter;
@@ -132,7 +126,7 @@ function getItemKey(item: LibraryItem) {
 function formatStatus(status: string) {
   const normalized = status.trim().toLowerCase();
   if (normalized === "watching") return "Watching";
-  if (normalized === "plan_to_watch") return "Plan to Watch";
+  if (normalized === "plan_to_watch") return "Planned";
   const spaced = normalized.replaceAll("_", " ");
   return spaced.slice(0, 1).toUpperCase() + spaced.slice(1);
 }
@@ -160,10 +154,10 @@ function parseMediaTab(value: string | string[] | undefined): LibraryMediaTab | 
 
 function LibraryCard({
   item,
-  isCompact,
+  minHeight,
 }: {
   item: LibraryDashboardItem;
-  isCompact: boolean;
+  minHeight: number;
 }) {
   const routeId = getRouteId(item);
   const isMovie = item.mediaType === "movie";
@@ -172,76 +166,22 @@ function LibraryCard({
   const progress = Math.max(0, Math.min(100, rawPercent)) / 100;
   const progressTone = getProgressTone({ progress, status: item.status });
 
-  const posterHeight = isCompact ? 226 : 280;
-
-  const motion = usePressMotion();
-  const card = (
-    <View className="overflow-hidden rounded-2xl bg-zinc-900">
-      <View className="relative overflow-hidden" style={{ height: posterHeight }}>
-        {item.posterUrl ? (
-          <Image
-            source={{ uri: toHttpsImageUrl(item.posterUrl) }}
-            className="absolute inset-0"
-            resizeMode="cover"
-          />
-        ) : (
-          <View className="flex-1 items-center justify-center bg-zinc-800 px-3">
-            <PosterCardTitle title={item.title} className="text-center font-semibold text-zinc-400" />
-          </View>
-        )}
-        <LinearGradient
-          pointerEvents="none"
-          colors={["transparent", "rgba(0,0,0,0.76)", "rgba(0,0,0,0.97)"]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 124 }}
-        />
-        {!isMovie && typeof item.remainingEpisodes === "number" && item.remainingEpisodes > 0 ? (
-          <View className="absolute right-2 top-2 rounded-lg bg-black/80 px-2 py-1">
-            <Text className="text-xs font-bold uppercase tracking-wide text-white">
-              {item.remainingEpisodes} left
-            </Text>
-          </View>
-        ) : null}
-        <View className="absolute bottom-0 left-0 right-0 px-2.5 pb-2.5">
-          <PosterCardTitle title={item.title} className="mb-0.5 font-bold text-white" />
-          <Text className="text-xs text-zinc-200" numberOfLines={1}>
-            {item.firstAired?.slice(0, 4) ?? "TBA"} · {formatLibraryCardStatus(item)}
-          </Text>
-          {!isMovie && progress > 0 ? (
-            <View className="mt-2 h-1 overflow-hidden rounded-full bg-white/30">
-              <View
-                className="h-full"
-                style={{
-                  backgroundColor: PROGRESS_TONE_COLORS[progressTone],
-                  width: `${Math.round(progress * 100)}%`,
-                }}
-              />
-            </View>
-          ) : null}
-        </View>
-      </View>
-    </View>
+  return (
+    <TrackedPosterCard
+      minHeight={minHeight}
+      title={item.title}
+      routeId={routeId}
+      posterUrl={item.posterUrl}
+      caption={`${item.firstAired?.slice(0, 4) ?? "TBA"} · ${formatLibraryCardStatus(item)}`}
+      remainingLabel={
+        !isMovie && item.remainingEpisodes != null && item.remainingEpisodes > 0
+          ? `${item.remainingEpisodes} left`
+          : undefined
+      }
+      progress={isMovie ? 0 : progress}
+      tone={progressTone}
+    />
   );
-
-  if (!routeId) {
-    return card;
-  }
-
-  const link = (
-    <Link href={{ pathname: "/show/[id]", params: { id: routeId } }} asChild>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={[item.title, formatLibraryCardStatus(item)].join(", ")}
-        {...motion.handlers}
-        style={({ pressed }) => pressed ? { opacity: 0.88 } : undefined}
-      >
-        <Animated.View style={motion.style}>{card}</Animated.View>
-      </Pressable>
-    </Link>
-  );
-
-  return <PosterQuickActions routeId={routeId} tracked>{link}</PosterQuickActions>;
 }
 
 const LIBRARY_YEAR_OPTIONS: FilterOption[] = Array.from({ length: 30 }, (_, index) => {
@@ -432,6 +372,7 @@ export default function LibraryScreen() {
     useStableCount(activeItems.length, activeItemsCountContextKey, isLoading) ?? activeItems.length;
   const effectiveWidth = gridWidth || width;
   const columns = !isWeb && effectiveWidth >= 500 ? 3 : getPosterGridColumnCount(effectiveWidth, isWeb);
+  const cardHeight = getTrackedCardHeight(effectiveWidth, columns);
   const isCompactLayout = effectiveWidth < 640;
   const wideControls = isWeb && effectiveWidth >= 920;
   const pageSize = Math.max(columns * 3, 6);
@@ -494,11 +435,11 @@ export default function LibraryScreen() {
     ({ item, index }: { item: LibraryDashboardItem; index: number }) => {
       return (
         <View style={getPosterGridCellStyle(index, columns)}>
-          <LibraryCard item={item} isCompact={isCompactLayout} />
+          <LibraryCard item={item} minHeight={cardHeight} />
         </View>
       );
     },
-    [columns, isCompactLayout]
+    [cardHeight, columns]
   );
 
   const headerText =
@@ -572,7 +513,6 @@ export default function LibraryScreen() {
 
                 <View className={wideControls ? "mb-4 flex-row items-start justify-between gap-6" : ""}>
                   <SegmentedControl
-                    underline
                     options={tabOptions}
                     value={activeTab}
                     onValueChange={setActiveTab}
@@ -620,7 +560,7 @@ export default function LibraryScreen() {
 
                 {!isLoading && !activeItems.length ? (
                   <View className="rounded-xl border-2 border-border-default bg-bg-surface px-4 py-6">
-                    <Text className="text-lg font-bold text-text-primary">No titles for these filters</Text>
+                    <Text className="text-lg font-title text-text-primary">No titles for these filters</Text>
                     <Text className="mt-1 text-sm leading-relaxed text-text-secondary">
                       Try adjusting your search, status, or filter selections.
                     </Text>

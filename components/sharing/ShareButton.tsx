@@ -18,7 +18,7 @@ export function ShareButton({
       onPress={onPress}
       className="min-h-12 min-w-12 items-center justify-center px-1 active:opacity-60"
     >
-      <Text className={`text-[16px] font-semibold ${disabled ? "text-text-muted" : "text-red-400"}`}>
+      <Text className={`text-[16px] font-title ${disabled ? "text-text-muted" : "text-red-400"}`}>
         Share
       </Text>
     </Pressable>

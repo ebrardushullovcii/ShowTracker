@@ -4,6 +4,7 @@ import { Drawer } from "vaul";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { DialogBackdrop, TallDialog } from "@/components/DialogBackdrop";
+import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
 import {
   SHEET_CORNER_RADIUS,
   SheetDepthContext,
@@ -61,7 +62,7 @@ function Grabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; c
   }
   // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <div style={{ position: "relative", height: 56, paddingTop: 10, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
+    <div style={{ position: "relative", zIndex: 1, height: 56, paddingTop: 10, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
       {compactTitle}
       {bar}
       <button
@@ -223,15 +224,15 @@ function MobileDrawer({
 }
 
 /** Corner close button for the centered desktop dialog, which has no grabber row. */
-function DesktopCloseButton({ label, onPress }: { label: string; onPress: () => void }) {
+function DesktopCloseButton({ label, onPress, side = "right" }: { label: string; onPress: () => void; side?: "left" | "right" }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      className="absolute right-3 top-3 h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+      className={`absolute ${side === "left" ? "left-4" : "right-3"} top-3 z-10 h-11 w-11 items-center justify-center rounded-full bg-zinc-800/90 hover:bg-zinc-700 active:opacity-80`}
     >
-      <Ionicons name="close" size={18} color="#e4e4e7" />
+      <Ionicons name="close" size={21} color="#fafafa" />
     </Pressable>
   );
 }
@@ -320,7 +321,7 @@ function useRouteFocused() {
   return focused;
 }
 
-export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWidth = 1024, alignEnd, closeLabel }: SheetRouteFrameProps) {
+export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWidth = 1024, alignEnd, closeLabel, desktopCloseSide }: SheetRouteFrameProps) {
   const { isDesktop } = useSheetMetrics();
   const [open, setOpen] = useState(true);
   const focused = useRouteFocused();
@@ -328,9 +329,14 @@ export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWid
   if (isDesktop) {
     return (
       <TallDialog onClose={onClose} alignEnd={alignEnd} maxWidth={maxWidth}>
-        {closeLabel ? <View className="h-3" /> : null}
+        {closeLabel && desktopCloseSide !== "left" ? <View className="h-3" /> : null}
         {children}
-        {closeLabel ? <DesktopCloseButton label={closeLabel} onPress={onClose} /> : null}
+        {compactTitle ? (
+          <View pointerEvents="none" className="absolute inset-x-0 top-0" style={{ height: TITLE_BAR_HEIGHT }}>
+            {compactTitle}
+          </View>
+        ) : null}
+        {closeLabel ? <DesktopCloseButton label={closeLabel} side={desktopCloseSide} onPress={onClose} /> : null}
       </TallDialog>
     );
   }

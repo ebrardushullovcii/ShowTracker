@@ -44,7 +44,7 @@ export const Field = forwardRef<TextInput, FieldProps>(function Field(
             onPress={() => input.current?.focus()}
             className="flex-row items-center justify-between pr-4"
           >
-            <Text className={`text-[13px] font-semibold ${focused ? "text-red-400" : "text-zinc-400"}`}>
+            <Text className={`text-[13px] font-title ${focused ? "text-red-400" : "text-zinc-400"}`}>
               {label}
             </Text>
             {hint ? <Text className="text-xs text-text-secondary">{hint}</Text> : null}
@@ -107,7 +107,7 @@ export const Field = forwardRef<TextInput, FieldProps>(function Field(
               accessibilityRole="button"
               className="min-h-11 justify-center px-5"
             >
-              <Text className="text-base font-bold text-red-400">Done</Text>
+              <Text className="text-base font-title text-red-400">Done</Text>
             </Pressable>
           </View>
         </InputAccessoryView>

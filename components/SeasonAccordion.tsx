@@ -210,7 +210,7 @@ export function SeasonAccordion({
           className="min-h-[68px] flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-bg-elevated"
         >
           <View className="flex-1 gap-1">
-            <Text className="text-base font-semibold text-text-primary">{displayName}</Text>
+            <Text className="text-base font-title text-text-primary">{displayName}</Text>
             <Text className="text-[13px] text-text-secondary">
               {episodeCount ? `${episodeCount} episodes` : "Episode count unavailable"}
               {watchedCount > 0 && ` · ${watchedCount} watched`}

@@ -49,6 +49,7 @@
   "dependencies": {
     "@bacons/apple-targets": "^5.0.0",
     "@convex-dev/auth": "^0.0.96",
+    "@expo-google-fonts/manrope": "^0.4.3",
     "@expo/vector-icons": "^15.0.3",
     "@shopify/flash-list": "2.0.2",
     "convex": "^1.14.4",

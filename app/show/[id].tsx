@@ -38,6 +38,7 @@ import { SheetHeader } from "@/components/SheetHeader";
 import { selectionFeedback } from "@/lib/feedback";
 import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
 import { ShowHeader } from "@/components/ShowHeader";
+import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
@@ -875,7 +876,7 @@ export function ShowDetailScreen() {
   const parsedId = useMemo(() => parseShowRouteId(id), [id]);
   const { width } = useWindowDimensions();
   const { isAuthenticated } = useConvexAuth();
-  const isDesktop = Platform.OS === "web" && width >= 1024;
+  const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   // Freeze this screen's presentation. Pushing a person must not reparent the
   // existing title and discard its selected tab and scroll position.
   const navigation = useNavigation();
@@ -4291,7 +4292,9 @@ export function ShowDetailScreen() {
   }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show]);
 
   const cleanedShowTitle = cleanRichText(show?.title) || show?.title || "";
-  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, 196);
+  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, isDesktop ? 330 : 196, {
+    floating: isDesktop || !isOverlayDetailRoute,
+  });
   const cleanedShowOverview =
     cleanRichText(show?.overview) || "No overview available yet.";
 
@@ -4325,7 +4328,7 @@ export function ShowDetailScreen() {
     return wrapShowDetail(
       <ScreenWrapper contentClassName="px-page-gutter py-6" edges={detailScreenEdges}>
         <View className="rounded-xl border-2 border-primary/30 bg-primary/10 p-6">
-          <Text className="text-lg font-semibold text-primary">Error</Text>
+          <Text className="text-lg font-title text-primary">Error</Text>
           <Text className="mt-2 text-sm text-text-secondary">{error}</Text>
         </View>
       </ScreenWrapper>
@@ -4347,7 +4350,7 @@ export function ShowDetailScreen() {
       <SheetScrollView
         className="flex-1"
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-        onScroll={isDesktop ? undefined : onDetailScroll}
+        onScroll={onDetailScroll}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
       >
@@ -4360,9 +4363,6 @@ export function ShowDetailScreen() {
           firstAired={show.firstAired}
           rating={show.rating}
           isDesktop={isDesktop}
-          showBackButton={isDesktop}
-          backButtonVariant={isOverlayDetailRoute ? "close" : "back"}
-          backFallbackHref="/home"
           actionSlot={
             canTrackShow ? (
               <ShowActionBar
@@ -4549,7 +4549,7 @@ export function ShowDetailScreen() {
           {canTrackShow && show.mediaType !== "movie" && (
             <View className="mb-6 rounded-[20px] bg-bg-surface p-4">
               <View className="mb-3 flex-row items-center justify-between">
-                <Text className="text-base font-semibold text-text-primary">
+                <Text className="text-base font-title text-text-primary">
                   Watch progress
                 </Text>
                 <Text className="text-sm font-semibold text-text-secondary">
@@ -4674,7 +4674,7 @@ export function ShowDetailScreen() {
               <View className="mb-3 flex-row items-center justify-between">
                 <Text
                   className="text-lg text-text-primary"
-                  style={{ fontWeight: "700", letterSpacing: -0.4 }}
+                  style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
                 >
                   Related Anime
                 </Text>
@@ -4843,7 +4843,7 @@ export function ShowDetailScreen() {
               <View className="mb-4 flex-row flex-wrap items-center justify-between gap-3">
                 <Text
                   className="text-xl text-text-primary"
-                  style={{ fontWeight: "700", letterSpacing: -0.4 }}
+                  style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
                 >
                   Seasons
                 </Text>
@@ -4926,7 +4926,7 @@ export function ShowDetailScreen() {
         </View>
         {drawerBottomInset > 0 ? <View style={{ height: drawerBottomInset }} /> : null}
       </SheetScrollView>
-      {!isDesktop && !isOverlayDetailRoute ? (
+      {!isOverlayDetailRoute ? (
         <DetailTitleBar floating backHref="/home">{compactTitle}</DetailTitleBar>
       ) : null}
 
@@ -5295,7 +5295,7 @@ export function ShowDetailScreen() {
                   Remove from Library
                 </Text>
               </View>
-              <Text className="mt-3 text-lg font-black text-text-primary">
+              <Text className="mt-3 text-lg font-title text-text-primary">
                 Remove this title?
               </Text>
               <Text className="mt-2 text-sm leading-relaxed text-text-secondary">

@@ -68,7 +68,7 @@ export function EpisodeCard({
             {runtime ? ` · ${runtime} min` : ""}
             {watched ? count : ""}
           </Text>
-          <Text className="text-[15px] font-semibold leading-5 text-text-primary">{title}</Text>
+          <Text className="text-[15px] font-title leading-5 text-text-primary">{title}</Text>
           <Text className={canToggle ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
             {availability.dateLabel}
           </Text>

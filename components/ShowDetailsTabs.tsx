@@ -4,6 +4,7 @@ import { parsePersonId } from "@/lib/people";
 import { PersonPhoto } from "./PersonPhoto";
 import { useEffect, useState, type ReactNode } from "react";
 import { Image, Platform, Pressable, Text, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
+import { SegmentedControl, type SegmentOption } from "@/components/SegmentedControl";
 import { BrandLoader } from "@/components/BrandLoader";
 import type { ShowCastMember, ShowCredits, ShowCrewMember } from "@/lib/api/credits";
 
@@ -119,7 +120,7 @@ function CreditCard({
       </View>
       <View className="min-w-0 flex-1 pt-0.5">
         <Text
-          className={`${isSingleColumn ? "text-sm" : "text-[13px]"} font-bold leading-snug text-text-primary`}
+          className={`${isSingleColumn ? "text-sm" : "text-[13px]"} font-title leading-snug text-text-primary`}
           numberOfLines={2}
         >
           {title}
@@ -239,10 +240,10 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
   }
 
   const castLabel = cast.some(isCharacterCredit) ? "Characters" : "Cast";
-  const tabs: { id: DetailsTab; label: string; count?: number }[] = [
-    { id: "overview", label: "Overview" },
-    ...(hasCastTab ? [{ id: "cast" as const, label: castLabel, count: cast.length || undefined }] : []),
-    ...(hasCrewTab ? [{ id: "crew" as const, label: "Crew", count: crew.length || undefined }] : []),
+  const tabs: SegmentOption<DetailsTab>[] = [
+    { value: "overview", label: "Overview" },
+    ...(hasCastTab ? [{ value: "cast" as const, label: castLabel, count: cast.length || undefined }] : []),
+    ...(hasCrewTab ? [{ value: "crew" as const, label: "Crew", count: crew.length || undefined }] : []),
   ];
   const credit = creditLine(crew);
 
@@ -255,38 +256,17 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
 
   return (
     <View className="mb-5">
-      <View role="tablist" className="mb-4 flex-row border-b border-border-default">
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTab;
-          return (
-            <Pressable
-              key={tab.id}
-              onPress={() => {
-                setActiveTab(tab.id);
-                // Browser Back can reconstruct the initial deep link from its URL.
-                if (Platform.OS === "web") router.setParams({ creditsTab: tab.id });
-              }}
-              role="tab"
-              aria-selected={isActive}
-              className={`-mb-px min-h-12 flex-1 flex-row flex-wrap items-center justify-center gap-1 border-b-2 py-2 ${
-                isActive ? "border-primary" : "border-transparent"
-              }`}
-              style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
-            >
-              <Text
-                className={`text-[15px] font-semibold ${
-                  isActive ? "text-text-primary" : "text-text-muted"
-                }`}
-              >
-                {tab.label}
-              </Text>
-              {tab.count ? (
-                <Text className="text-xs font-medium text-text-muted">{tab.count}</Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
-      </View>
+      <SegmentedControl
+        tabs
+        className="mb-4"
+        options={tabs}
+        value={activeTab}
+        onValueChange={(tab) => {
+          setActiveTab(tab);
+          // Browser Back can reconstruct the initial deep link from its URL.
+          if (Platform.OS === "web") router.setParams({ creditsTab: tab });
+        }}
+      />
 
       {activeTab === "overview" ? renderOverview(true) : null}
 
@@ -301,7 +281,7 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
                 {credit.members.map(member => parsePersonId(member.id) ? (
                   <Link push key={member.id} href={{ pathname: "/person/[id]", params: { id: member.id } }} asChild>
                     <Pressable accessibilityRole="link" className="min-h-11 min-w-11 justify-center">
-                      <Text className="text-[13px] font-bold text-text-primary underline">{member.name}</Text>
+                      <Text className="text-[13px] font-title text-text-primary underline">{member.name}</Text>
                     </Pressable>
                   </Link>
                 ) : <Text key={member.id} className="text-text-primary">{member.name}</Text>)}

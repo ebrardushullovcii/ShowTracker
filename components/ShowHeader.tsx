@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import { Image, View, Text } from "react-native";
-import type { Href } from "expo-router";
 import { toHttpsImageUrl } from "@/lib/image-url";
-import { AppBackButton } from "@/components/AppBackButton";
 
 interface ShowHeaderProps {
   backdropUrl?: string | null;
@@ -13,9 +11,6 @@ interface ShowHeaderProps {
   firstAired?: string | null;
   rating?: number | null;
   isDesktop: boolean;
-  showBackButton?: boolean;
-  backFallbackHref?: Href;
-  backButtonVariant?: "back" | "close";
   actionSlot?: ReactNode;
 }
 
@@ -38,9 +33,6 @@ export function ShowHeader({
   firstAired,
   rating,
   isDesktop,
-  showBackButton = false,
-  backFallbackHref = "/home",
-  backButtonVariant = "back",
   actionSlot,
 }: ShowHeaderProps) {
   const heroHeight = isDesktop ? 420 : 316;
@@ -75,14 +67,8 @@ export function ShowHeader({
         style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
       />
 
-      {showBackButton ? (
-        <View className={`absolute left-4 ${isDesktop ? "top-5" : "top-1.5"} z-10`}>
-          <AppBackButton fallbackHref={backFallbackHref} variant={backButtonVariant} />
-        </View>
-      ) : null}
-
       {actionSlot ? (
-        <View className={`absolute right-4 ${isDesktop ? "top-5" : "top-1.5"} z-20`}>
+        <View className={`absolute right-4 ${isDesktop ? "top-3" : "top-1.5"} z-20`}>
           {actionSlot}
         </View>
       ) : null}
@@ -95,7 +81,7 @@ export function ShowHeader({
           {/* Poster - Only visible on desktop, floating over the hero */}
           {isDesktop && posterUrl && (
             <View
-              className="overflow-hidden rounded-lg border-2 border-border-default shadow-2xl"
+              className="overflow-hidden rounded-2xl shadow-2xl"
               style={{
                 width: 160,
                 height: 240,
@@ -106,8 +92,8 @@ export function ShowHeader({
                 elevation: 20,
               }}
             >
-                <Image
-                  source={{ uri: toHttpsImageUrl(posterUrl) }}
+              <Image
+                source={{ uri: toHttpsImageUrl(posterUrl) }}
                 className="h-full w-full"
                 resizeMode="cover"
               />
@@ -130,7 +116,7 @@ export function ShowHeader({
               className={`text-text-primary ${isDesktop ? "text-5xl" : "text-3xl"}`}
               style={{
                 letterSpacing: -0.8,
-                fontWeight: "700",
+                fontFamily: "Manrope_800ExtraBold",
                 textShadowColor: "rgba(0,0,0,0.5)",
                 textShadowOffset: { width: 0, height: 2 },
                 textShadowRadius: 20,

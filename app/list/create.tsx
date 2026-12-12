@@ -79,7 +79,7 @@ export default function CreateListScreen() {
           ) : (
             <Text
               className={
-                name.trim() ? "text-base font-bold text-white" : "text-base font-bold text-text-secondary"
+                name.trim() ? "text-base font-title text-white" : "text-base font-title text-text-secondary"
               }
             >
               Create list

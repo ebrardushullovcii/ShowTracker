@@ -14,7 +14,7 @@ import { ScreenWrapper, PageHeading } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { PeopleSearch } from "./PeopleSearch";
-import { getMainContentWidth } from "@/constants/navigation";
+import { DESKTOP_SIDEBAR_BREAKPOINT, getMainContentWidth } from "@/constants/navigation";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { searchAniList, type AniListFilterParams } from "@/lib/api/anilist";
 import { searchJikan } from "@/lib/api/jikan";
@@ -163,7 +163,8 @@ export function SearchScreen() {
   const [query, setQuery] = useState("");
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
-  const contentWidth = getMainContentWidth(width, isWeb, false);
+  const isDesktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
+  const contentWidth = getMainContentWidth(width, isWeb, true) - 32;
   const [people, setPeople] = useState(false);
   const [filter, setFilter] = useState<SearchFilter>("all");
 
@@ -342,7 +343,7 @@ export function SearchScreen() {
       header={{
         title: "Search",
         inline: true,
-        backHref: "/discover",
+        backHref: isDesktop ? undefined : "/discover",
         subtitle: "Find shows, anime, movies and the people behind them",
         icon: "search-outline",
         className: "mb-4",
@@ -350,54 +351,55 @@ export function SearchScreen() {
     >
       <View className="pb-2">
         <PageHeading />
-        <FilterControls
-          className="mb-1"
-          search={{
-            value: query,
-            onChangeText: setQuery,
-            autoFocus: true,
-            placeholder: people ? "Search people…" : "Search titles or people…",
-          }}
-          hideFilters={people}
-          resultLabel={isLoading ? undefined : resultLabel}
-          genres={genreOptions}
-          selectedGenres={selectedGenres}
-          onToggleGenre={toggleGenre}
-          onClearGenres={() => setSelectedGenres([])}
-          years={yearOptions}
-          selectedYear={selectedYear}
-          onSelectYear={setSelectedYear}
-          ratings={ratingOptions}
-          selectedRating={selectedRating}
-          onSelectRating={setSelectedRating}
-          statuses={statusOptions}
-          selectedStatus={selectedStatus}
-          onSelectStatus={setSelectedStatus}
-          hasActiveFilters={hasActiveFilters}
-          onClearAll={clearFilters}
-        />
-        <SegmentedControl
-          underline
-          options={
-            isCompactLayout
-              ? filterOptions.map((o) => (o.value === "tv" ? { ...o, label: "TV" } : o))
-              : filterOptions
-          }
-          value={people ? "people" : filter}
-          onValueChange={(newFilter) => {
-            setPeople(newFilter === "people");
-            if (newFilter === "people") return;
-            if (newFilter !== filter) clearFilters();
-            setFilter(newFilter);
-          }}
-          className="mb-3"
-          compact={isCompactLayout}
-        />
+        <View className={isDesktop ? "mb-4 w-full max-w-[1180px] flex-row items-start gap-5" : ""}>
+          <FilterControls
+            className={isDesktop ? "min-w-0 flex-1" : "mb-3"}
+            search={{
+              value: query,
+              onChangeText: setQuery,
+              autoFocus: true,
+              placeholder: people ? "Search people…" : "Search titles or people…",
+            }}
+            hideFilters={people}
+            resultLabel={isLoading ? undefined : resultLabel}
+            genres={genreOptions}
+            selectedGenres={selectedGenres}
+            onToggleGenre={toggleGenre}
+            onClearGenres={() => setSelectedGenres([])}
+            years={yearOptions}
+            selectedYear={selectedYear}
+            onSelectYear={setSelectedYear}
+            ratings={ratingOptions}
+            selectedRating={selectedRating}
+            onSelectRating={setSelectedRating}
+            statuses={statusOptions}
+            selectedStatus={selectedStatus}
+            onSelectStatus={setSelectedStatus}
+            hasActiveFilters={hasActiveFilters}
+            onClearAll={clearFilters}
+          />
+          <SegmentedControl
+            options={
+              isCompactLayout
+                ? filterOptions.map((o) => (o.value === "tv" ? { ...o, label: "TV" } : o))
+                : filterOptions
+            }
+            value={people ? "people" : filter}
+            onValueChange={(newFilter) => {
+              setPeople(newFilter === "people");
+              if (newFilter === "people") return;
+              if (newFilter !== filter) clearFilters();
+              setFilter(newFilter);
+            }}
+            className={isDesktop ? "w-[500px]" : "mb-3"}
+            compact={isCompactLayout}
+          />
+        </View>
 
         {!people && (
           <>
             {!debouncedQuery.trim() && !hasActiveFilters ? (
-              <Text className="mb-1 text-lg font-bold text-white">Try a search</Text>
+              <Text className="mb-1 text-lg font-title text-white">Try a search</Text>
             ) : null}
             {resultLabel && (!hasActiveFilters || isLoading) ? (
               <View className="mb-2 flex-row items-center justify-between">
@@ -438,14 +440,14 @@ export function SearchScreen() {
                 show={item}
                 routeId={createShowRouteId(item)}
                 className="w-full"
-                posterClassName={isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
+                posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
               />
             </View>
           )}
           ListEmptyComponent={
             !isLoading && !error && !preview.length ? (
               !debouncedQuery.trim() && !hasActiveFilters ? (
-                <View className="overflow-hidden rounded-[20px] bg-bg-surface px-4">
+                <View className="w-full max-w-[660px] overflow-hidden rounded-[20px] bg-bg-surface px-4">
                   {["The Last of Us", "Frieren", "Oppenheimer"].map((term, index) => (
                     <Pressable
                       key={term}

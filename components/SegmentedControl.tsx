@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
-import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { selectionFeedback } from "@/lib/feedback";
 
 export interface SegmentOption<T extends string = string> {
@@ -16,7 +16,6 @@ interface SegmentedControlProps<T extends string> {
   className?: string;
   compact?: boolean;
   tabs?: boolean;
-  underline?: boolean;
   disabled?: boolean;
 }
 
@@ -28,7 +27,6 @@ export function SegmentedControl<T extends string>({
   compact,
   tabs,
   disabled,
-  underline,
 }: SegmentedControlProps<T>) {
   const [width, setWidth] = useState(0);
   const { fontScale } = useWindowDimensions();
@@ -36,25 +34,62 @@ export function SegmentedControl<T extends string>({
   const index = options.findIndex((o) => o.value === value);
   const slot = width / Math.max(options.length, 1);
   const stack = width > 0 && (fontScale > 1.5 || slot / fontScale < 51);
-  const motion = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateX: reduce
-          ? Math.max(0, index) * slot
-          : withSpring(Math.max(0, index) * slot, {
-              mass: 0.7,
-              stiffness: 390,
-              damping: 24,
-            }),
+  const startIndex = useRef(0);
+  const startX = useRef(0);
+  const drag = useSharedValue<number | null>(null);
+  const select = useCallback((i: number) => {
+    if (disabled || i === index || !options[i]) return;
+    selectionFeedback();
+    onValueChange(options[i].value);
+  }, [disabled, index, onValueChange, options]);
+
+  // Claim deliberate horizontal drags before Home's page swipe. Vertical
+  // motion stays with the list, and browsing through choices fires no queries.
+  const responder = useMemo(() => {
+    if (stack || disabled || !slot || options.length < 2) return;
+    const position = (x: number) =>
+      Math.max(0, Math.min(options.length - 1, startIndex.current + (x - startX.current) / slot));
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: (event) => {
+        startX.current = event.nativeEvent.pageX;
+        return false;
       },
-    ],
-  }));
+      onMoveShouldSetPanResponderCapture: (_, { dx, dy }) =>
+        Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.5,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (event) => {
+        drag.value = position(event.nativeEvent.pageX);
+      },
+      onPanResponderRelease: (event) => {
+        drag.value = null;
+        select(Math.round(position(event.nativeEvent.pageX)));
+      },
+      onPanResponderTerminate: () => {
+        drag.value = null;
+      },
+    });
+  }, [disabled, drag, options.length, select, slot, stack]);
+  const selection = {
+    backgroundColor: "#50232b",
+    borderWidth: 1,
+    borderColor: "#f66a7370",
+    borderRadius: 16,
+    borderCurve: "continuous" as const,
+  };
+  const motion = useAnimatedStyle(() => {
+    const target = (drag.value ?? Math.max(0, index)) * slot;
+    const translateX = reduce || drag.value !== null
+      ? target
+      : withSpring(target, { mass: 0.7, stiffness: 390, damping: 24 });
+    return { transform: [{ translateX }] };
+  });
   return (
     <View
-      className={`${underline ? "border-b border-white/10" : "rounded-[20px] bg-bg-surface p-1"} ${className ?? ""}`}
+      className={`rounded-[20px] bg-bg-surface p-1 ${className ?? ""}`}
       style={{ opacity: disabled ? 0.5 : 1 }}
     >
       <View
+        {...responder?.panHandlers}
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
         accessibilityRole={tabs ? "tablist" : undefined}
         style={{ flexDirection: stack ? "column" : "row" }}
@@ -63,28 +98,8 @@ export function SegmentedControl<T extends string>({
           <Animated.View
             pointerEvents="none"
             style={[
-              underline
-                ? {
-                    position: "absolute",
-                    height: 3,
-                    left: slot * 0.15,
-                    bottom: -1,
-                    width: slot * 0.7,
-                    borderRadius: 2,
-                    backgroundColor: "#ef4444",
-                  }
-                : {
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    bottom: 0,
-                    width: slot,
-                    borderRadius: 16,
-                    borderCurve: "continuous",
-                    backgroundColor: "#50232b",
-                    borderWidth: 1,
-                    borderColor: "#f66a7370",
-                  },
+              { position: "absolute", top: 0, left: 0, bottom: 0, width: slot },
+              selection,
               motion,
             ]}
           />
@@ -97,17 +112,17 @@ export function SegmentedControl<T extends string>({
             accessibilityState={{ selected: i === index, disabled }}
             aria-selected={tabs ? i === index : undefined}
             aria-pressed={tabs ? undefined : i === index}
-            onPress={() => {
-              if (i === index) return;
-              selectionFeedback();
-              onValueChange(option.value);
+            onStartShouldSetResponderCapture={() => {
+              startIndex.current = i;
+              return false;
             }}
-            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${stack ? (i === index ? "bg-[#50232b]" : "") : "flex-1"}`}
-            style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
+            onPress={() => select(i)}
+            className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${stack ? "" : "flex-1"}`}
+            style={[{ minHeight: Platform.OS === "android" ? 48 : 44 }, stack && i === index && selection]}
           >
             <Text
-              className={`text-center font-semibold ${i === index ? (underline ? "text-red-400" : "text-white") : "text-zinc-400"}`}
-              style={{ fontSize: compact && options.length >= 5 ? 13 : underline ? 15 : 14 }}
+              className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
+              style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}
             >
               {option.label}
               {option.count != null ? (

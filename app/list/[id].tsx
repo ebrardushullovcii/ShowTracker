@@ -7,7 +7,6 @@ import { useLocalSearchParams, router } from "expo-router";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Ionicons } from "@expo/vector-icons";
-import { ShareButton } from "@/components/sharing/ShareButton";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
 import {
@@ -71,7 +70,7 @@ function EditableListRow({
         )}
       </View>
       <View className="min-w-0 flex-1">
-        <Text className="text-[16px] font-semibold text-text-primary" numberOfLines={2}>
+        <Text className="text-[16px] font-title text-text-primary" numberOfLines={2}>
           {show.title}
         </Text>
         <View className="-ml-2 flex-row items-center">
@@ -96,58 +95,6 @@ function EditableListRow({
             </Pressable>
           ))}
         </View>
-      </View>
-    </View>
-  );
-}
-
-function EditModeHeader({
-  editedName,
-  setEditedName,
-  editedDescription,
-  setEditedDescription,
-  isSaving,
-  onSave,
-  onCancel,
-}: {
-  editedName: string;
-  setEditedName: (name: string) => void;
-  editedDescription: string;
-  setEditedDescription: (desc: string) => void;
-  isSaving: boolean;
-  onSave: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <View className="gap-4">
-      <ListFields
-        name={editedName}
-        setName={setEditedName}
-        description={editedDescription}
-        setDescription={setEditedDescription}
-        busy={isSaving}
-      />
-      <View className="flex-row gap-3 pt-2">
-        <Pressable
-          onPress={onSave}
-          accessibilityRole="button"
-          disabled={isSaving || !editedName.trim()}
-          className={`min-h-12 flex-1 items-center justify-center rounded-full py-3 active:opacity-75 ${editedName.trim() ? "bg-primary" : "bg-bg-elevated"}`}
-        >
-          {isSaving ? (
-            <BrandLoader compact onPrimary />
-          ) : (
-            <Text className="text-base font-semibold text-white">Save changes</Text>
-          )}
-        </Pressable>
-        <Pressable
-          onPress={onCancel}
-          disabled={isSaving}
-          accessibilityRole="button"
-          className="min-h-12 flex-1 items-center justify-center rounded-full bg-bg-surface py-3 active:bg-bg-elevated"
-        >
-          <Text className="text-base font-semibold text-text-primary">Cancel</Text>
-        </Pressable>
       </View>
     </View>
   );
@@ -184,7 +131,7 @@ export function ListDetailScreen() {
   }, []);
 
   const isWeb = Platform.OS === "web";
-  const columns = getPosterGridColumnCount(getMainContentWidth(windowWidth, isWeb, false), isWeb);
+  const columns = getPosterGridColumnCount(getMainContentWidth(windowWidth, isWeb, true) - 32, isWeb);
 
   // Initialize local state when entering edit mode
   const startEditing = () => {
@@ -311,53 +258,45 @@ export function ListDetailScreen() {
       <View className="gap-3 pb-4">
         <PageHeading />
         {isEditing ? (
-          // Edit Mode Header
-          <EditModeHeader
-            editedName={editedName}
-            setEditedName={setEditedName}
-            editedDescription={editedDescription}
-            setEditedDescription={setEditedDescription}
-            isSaving={isSaving}
-            onSave={saveChanges}
-            onCancel={cancelEditing}
+          <ListFields
+            name={editedName}
+            setName={setEditedName}
+            description={editedDescription}
+            setDescription={setEditedDescription}
+            busy={isSaving}
           />
         ) : (
-          // View Mode Header
           <>
             {list.description ? (
               <Text className="text-base leading-6 text-text-secondary">{list.description}</Text>
             ) : null}
-            <View className="flex-row flex-wrap items-center gap-2">
-              {shows.length ? (
+            {shows.length ? (
+              <View className="flex-row flex-wrap gap-3" style={{ maxWidth: 420 }}>
                 <Pressable
                   onPress={() => setIsSearchModalVisible(true)}
                   accessibilityRole="button"
                   accessibilityLabel="Add shows to list"
-                  className="min-h-12 flex-row items-center justify-center gap-1 rounded-full bg-primary px-5 active:opacity-75"
+                  className="min-h-12 grow flex-row items-center justify-center gap-1 rounded-full bg-primary px-4 py-2 active:opacity-75"
                 >
                   <Ionicons name="add" size={20} color="#fff" />
-                  <Text className="text-[15px] font-semibold text-white">Add shows</Text>
+                  <Text className="text-[15px] font-title text-white">Add shows</Text>
                 </Pressable>
-              ) : null}
-              <Pressable
-                onPress={startEditing}
-                accessibilityRole="button"
-                accessibilityLabel="Edit list"
-                className="ml-auto h-12 w-12 items-center justify-center rounded-full bg-bg-surface active:opacity-60"
-              >
-                <Ionicons name="create-outline" size={20} color="#a1a1aa" />
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  handleDeleteList();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Delete list"
-                className="h-12 w-12 items-center justify-center rounded-full bg-bg-surface active:opacity-60"
-              >
-                <Ionicons name="trash-outline" size={20} color="#ef4444" />
-              </Pressable>
-            </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Share list"
+                  onPress={() =>
+                    setShareCollection({
+                      title: list.name,
+                      context: `Custom list · ${list.name}`,
+                      shows: shows.map((item) => toShareShow(item, item.externalId)),
+                    })
+                  }
+                  className="min-h-12 grow items-center justify-center rounded-full bg-bg-surface px-4 py-2 active:bg-bg-elevated"
+                >
+                  <Text className="text-[15px] font-title text-text-primary">Share</Text>
+                </Pressable>
+              </View>
+            ) : null}
           </>
         )}
 
@@ -374,14 +313,14 @@ export function ListDetailScreen() {
     return (
       <View className="items-center gap-2 rounded-[20px] bg-bg-surface px-6 py-9">
         <Ionicons name="albums-outline" size={30} color="#f87171" />
-        <Text className="text-lg font-semibold text-text-primary">No shows yet</Text>
+        <Text className="text-lg font-title text-text-primary">No shows yet</Text>
         {!isEditing ? (
           <Pressable
             accessibilityRole="button"
             onPress={() => setIsSearchModalVisible(true)}
             className="mt-2 min-h-12 justify-center rounded-full bg-primary px-6 active:opacity-80"
           >
-            <Text className="text-base font-semibold text-white">Choose shows</Text>
+            <Text className="text-base font-title text-white">Choose shows</Text>
           </Pressable>
         ) : null}
       </View>
@@ -413,20 +352,34 @@ export function ListDetailScreen() {
       header={{
         title: isEditing ? "Edit list" : list.name,
         backHref: "/profile",
-        rightSlot:
-          !isEditing && shows.length ? (
-            <ShareButton
-              label="Share list"
-              disabled={!shows.length}
-              onPress={() =>
-                setShareCollection({
-                  title: list.name,
-                  context: `Custom list · ${list.name}`,
-                  shows: shows.map((item) => toShareShow(item, item.externalId)),
-                })
-              }
-            />
-          ) : null,
+        leftSlot: isEditing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel editing"
+            disabled={isSaving || isConfirmingAction}
+            onPress={cancelEditing}
+            className="min-h-11 justify-center px-1 active:opacity-60"
+          >
+            <Text className="text-base font-label text-zinc-200">Cancel</Text>
+          </Pressable>
+        ) : null,
+        rightSlot: (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isEditing ? "Save changes" : "Edit list"}
+            onPress={isEditing ? saveChanges : startEditing}
+            disabled={isEditing && (isSaving || isConfirmingAction || !editedName.trim())}
+            className="min-h-12 min-w-12 items-end justify-center px-1 active:opacity-60"
+          >
+            {isSaving ? (
+              <BrandLoader compact />
+            ) : (
+              <Text className={`text-base font-title ${isEditing && !editedName.trim() ? "text-text-muted" : "text-red-400"}`}>
+                {isEditing ? "Save" : "Edit"}
+              </Text>
+            )}
+          </Pressable>
+        ),
       }}
     >
       {isEditing ? (
@@ -440,6 +393,18 @@ export function ListDetailScreen() {
           ItemSeparatorComponent={() => <View className="h-px bg-white/10" />}
           ListHeaderComponent={renderHeader()}
           ListEmptyComponent={renderEmptyList}
+          ListFooterComponent={
+            <Pressable
+              onPress={handleDeleteList}
+              disabled={isSaving || isConfirmingAction}
+              accessibilityRole="button"
+              accessibilityLabel="Delete list"
+              className="mt-5 min-h-12 flex-row items-center justify-center gap-2 rounded-2xl bg-bg-surface active:bg-bg-elevated"
+            >
+              <Ionicons name="trash-outline" size={18} color="#f87171" />
+              <Text className="text-base font-title text-red-400">Delete list</Text>
+            </Pressable>
+          }
           renderItem={({ item, index }) => (
             <View
               className={`overflow-hidden ${index === 0 ? "rounded-t-[20px]" : ""} ${index === shows.length - 1 ? "rounded-b-[20px]" : ""}`}
@@ -527,7 +492,7 @@ export function ListDetailScreen() {
                 <Ionicons name="trash-outline" size={32} color="#ef4444" />
               </View>
 
-              <Text className="text-xl font-black text-text-primary">{confirmTitle}</Text>
+              <Text className="text-xl font-display text-text-primary">{confirmTitle}</Text>
               <Text className="mt-2 text-center text-sm text-text-secondary">{confirmMessage}</Text>
               {actionError ? (
                 <Text accessibilityRole="alert" className="mt-2 text-sm text-red-400">
@@ -543,7 +508,7 @@ export function ListDetailScreen() {
                   accessibilityLabel="Cancel destructive action"
                   className="flex-1 items-center justify-center rounded-full bg-bg-elevated py-3.5"
                 >
-                  <Text className="text-[15px] font-semibold text-text-primary">Cancel</Text>
+                  <Text className="text-[15px] font-title text-text-primary">Cancel</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {
@@ -561,7 +526,7 @@ export function ListDetailScreen() {
                   {isConfirmingAction ? (
                     <BrandLoader compact onPrimary />
                   ) : (
-                    <Text className="text-[15px] font-bold text-white">{confirmButtonLabel}</Text>
+                    <Text className="text-[15px] font-title text-white">{confirmButtonLabel}</Text>
                   )}
                 </Pressable>
               </View>

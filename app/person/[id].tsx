@@ -14,6 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { SheetHeader } from "@/components/SheetHeader";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { getPosterGridCellStyle, getPosterGridColumnCount } from "@/constants/layout";
+import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { usePeoplePages } from "@/hooks/use-people-pages";
 import { getProfile } from "@/lib/api/people";
 import type { MediaType } from "@/lib/api/types";
@@ -26,7 +27,7 @@ function Biography({ person }: { person: Person }) {
       <View className="flex-row items-center gap-4 pr-6">
         <PersonPhoto width={88} height={120} fallbackName={person.name} uri={person.photo} />
         <View className="min-w-0 flex-1 gap-1.5">
-          <Text accessibilityRole="header" className="text-[28px] font-bold tracking-tight text-text-primary">
+          <Text accessibilityRole="header" className="text-[28px] font-display tracking-tight text-text-primary">
             {person.name}
           </Text>
           {person.detail ? (
@@ -195,7 +196,7 @@ function Profile({
           <Biography key={id} person={person} />
           {known.length ? (
             <View className="mb-5">
-              <Text accessibilityRole="header" className="mb-3 text-lg font-black text-text-primary">
+              <Text accessibilityRole="header" className="mb-3 text-lg font-title text-text-primary">
                 {maze ? "Highlights" : "Known for"}
               </Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
@@ -210,7 +211,7 @@ function Profile({
               className="flex-row items-center justify-between"
               style={{ paddingRight: width >= 1024 ? 36 : 0 }}
             >
-              <Text accessibilityRole="header" className="text-lg font-black text-text-primary">
+              <Text accessibilityRole="header" className="text-lg font-title text-text-primary">
                 Filmography
               </Text>
               {!maze && works.length > 1 ? (
@@ -244,7 +245,6 @@ function Profile({
             ) : null}
             {types.length > 1 ? (
               <SegmentedControl<MediaType | "All">
-                underline
                 className="mt-1"
                 value={type}
                 onValueChange={(v) => {
@@ -274,7 +274,7 @@ function Profile({
                   onPress={() => setRolesOpen(true)}
                   className="min-h-11 flex-row items-center gap-1 active:opacity-60"
                 >
-                  <Text className="text-[15px] font-semibold text-red-400">
+                  <Text className="text-[15px] font-title text-red-400">
                     {role === "All" ? "All roles" : role}
                   </Text>
                   <Ionicons name="chevron-down" size={16} color="#f87171" />
@@ -343,7 +343,10 @@ export default function PersonRoute() {
   const navigation = useNavigation();
   const [overlay] = useState(() => (navigation.getState()?.index ?? 0) > 0);
   const [name, setName] = useState("");
-  const { compactTitle, onScroll } = useDetailTitle(name, 64);
+  const { width } = useWindowDimensions();
+  const { compactTitle, onScroll } = useDetailTitle(name, 64, {
+    floating: Platform.OS === "web" && overlay && width >= DESKTOP_SIDEBAR_BREAKPOINT,
+  });
   const body = parsePersonId(id) ? (
     <Profile key={id} id={id} onName={setName} onScroll={onScroll} />
   ) : (

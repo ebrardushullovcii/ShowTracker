@@ -189,7 +189,7 @@ function SheetGrabber({ closeLabel, compactTitle, onClose }: { closeLabel?: stri
   }
   // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <View className="h-14 flex-row items-start justify-center pt-2.5">
+    <View className="z-10 h-14 flex-row items-start justify-center pt-2.5">
       {compactTitle}
       <View className="h-[5px] w-10 rounded-full bg-white/25" accessible={false} />
       <Pressable
@@ -435,7 +435,7 @@ function SheetBody({
           <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
         ) : (
           <GestureDetector gesture={pan}>
-            <View>
+            <View className="z-10">
               <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
             </View>
           </GestureDetector>

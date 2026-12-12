@@ -734,11 +734,11 @@ export function DiscoverScreen() {
           rank={index < 3 ? index + 1 : undefined}
           stateLabel={getTrackedStateLabel(item)}
           className="w-full"
-          posterClassName={isCompactLayout ? "h-56" : isWeb ? "h-56" : "h-64"}
+          posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout || isWeb ? "h-56" : "h-64"}
         />
       </View>
     ),
-    [columns, getTrackedStateLabel, isCompactLayout, isWeb]
+    [columns, getTrackedStateLabel, isCompactLayout, isDesktop, isWeb]
   );
 
   const renderFooter = useCallback(() => {
@@ -808,7 +808,7 @@ export function DiscoverScreen() {
                 mobileHeight={254}
               >
                 <View className="min-h-12 self-start justify-center rounded-full bg-primary px-5 py-3">
-                  <Text className="text-[15px] font-bold text-white">View details</Text>
+                  <Text className="text-[15px] font-title text-white">View details</Text>
                 </View>
               </HeroSection>
             </Pressable>
@@ -816,7 +816,6 @@ export function DiscoverScreen() {
         ) : null}
 
         <SegmentedControl
-          underline
           options={tabOptions}
           value={activeTab}
           onValueChange={(newTab) => {
@@ -829,10 +828,10 @@ export function DiscoverScreen() {
 
         <View className={isDesktop ? "mb-4 flex-row flex-wrap items-center justify-between gap-3" : ""}>
           {isDesktop ? (
-            <Text accessibilityRole="header" className="text-xl font-bold tracking-tight text-white">
+            <Text accessibilityRole="header" className="text-xl font-display tracking-tight text-white">
               {hasActiveFilters ? "Filtered results" : "Trending"}
               <Text className="text-sm font-normal text-text-secondary">
-                {" "}
+                {"\u2002"}
                 {stableDiscoverCount ?? activeState.items.length} titles
               </Text>
             </Text>

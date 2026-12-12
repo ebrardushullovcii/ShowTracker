@@ -1,4 +1,8 @@
 import "@/global.css";
+import { Manrope_600SemiBold } from "@expo-google-fonts/manrope/600SemiBold";
+import { Manrope_700Bold } from "@expo-google-fonts/manrope/700Bold";
+import { Manrope_800ExtraBold } from "@expo-google-fonts/manrope/800ExtraBold";
+import { useFonts } from "expo-font";
 import { Stack, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { ClearWatchlistWidget } from "@/components/WatchlistWidgetSnapshot";
@@ -100,6 +104,9 @@ function RootLayoutContent() {
 }
 
 export function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({ Manrope_600SemiBold, Manrope_700Bold, Manrope_800ExtraBold });
+  if (!fontsLoaded && !fontError && Platform.OS !== "web") return null;
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ConvexAuthProvider

@@ -76,7 +76,7 @@ export function MediaPosterCard({
               />
             ) : (
               <View className="h-full w-full items-center justify-center bg-bg-surface px-3">
-                <PosterCardTitle title={show.title} className="text-center font-semibold text-text-primary" />
+                <PosterCardTitle title={show.title} className="text-center text-text-primary" />
               </View>
             )}
 
@@ -108,7 +108,7 @@ export function MediaPosterCard({
         </Animated.View>
 
         <View className="mt-2 gap-0.5 px-0.5">
-          <PosterCardTitle title={show.title} className="font-semibold text-text-primary" />
+          <PosterCardTitle title={show.title} className="text-text-primary" />
           <Text className="text-[13px] leading-[18px] text-text-secondary">
             {mediaTypeLabel[show.mediaType]} · {year}
           </Text>

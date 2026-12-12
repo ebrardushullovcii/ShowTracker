@@ -74,7 +74,7 @@ function SettingsRow({
       <View className="min-w-0 flex-1">
         <Text
           className={
-            danger ? "text-base font-semibold text-red-400" : "text-base font-semibold text-text-primary"
+            danger ? "text-base font-title text-red-400" : "text-base font-title text-text-primary"
           }
         >
           {title}
@@ -111,7 +111,7 @@ function PreferenceControl({
     <View>
       <View className="mb-2 flex-row items-center gap-2">
         <Ionicons name={icon} size={18} color="#a1a1aa" />
-        <Text className="flex-1 text-base font-semibold text-white">{title}</Text>
+        <Text className="flex-1 text-base font-title text-white">{title}</Text>
       </View>
       <SegmentedControl
         options={options.map((o) => ({ value: o.title, label: o.shortLabel }))}
@@ -638,7 +638,7 @@ export default function ProfileSettingsScreen() {
                 <View className="mb-4 h-16 w-16 items-center justify-center rounded-full bg-primary/10">
                   <Ionicons name="log-out-outline" size={32} color="#ef4444" />
                 </View>
-                <Text className="text-xl font-black text-text-primary">Sign Out?</Text>
+                <Text className="text-xl font-display text-text-primary">Sign Out?</Text>
                 <Text className="mt-2 text-center text-sm text-text-secondary">
                   Are you sure you want to sign out of your account?
                 </Text>
@@ -681,7 +681,7 @@ export default function ProfileSettingsScreen() {
                 contentContainerClassName="gap-4 p-dialog-gutter"
                 keyboardShouldPersistTaps="handled"
               >
-                <Text className="text-xl font-black text-text-primary">Delete your account?</Text>
+                <Text className="text-xl font-display text-text-primary">Delete your account?</Text>
                 <Text className="text-sm leading-5 text-text-secondary">
                   This permanently removes your account, library, watched history, favorites, lists, preferences
                   and shared links. It cannot be undone.

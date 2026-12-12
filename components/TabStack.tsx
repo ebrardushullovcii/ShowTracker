@@ -11,9 +11,9 @@ export const nativePageOptions = {
   headerBackButtonDisplayMode: "minimal",
   headerShadowVisible: false,
   headerLargeTitleShadowVisible: false,
-  headerTitleStyle: { color: "#fafafa" },
-  headerLargeTitleStyle: { color: "#fafafa", fontWeight: "800" },
-  headerBlurEffect: Number.parseInt(String(Platform.Version), 10) < 26 ? "systemChromeMaterialDark" : undefined,
+  headerTitleStyle: { color: "#fafafa", fontFamily: "Manrope_700Bold" },
+  headerLargeTitleStyle: { color: "#fafafa", fontFamily: "Manrope_800ExtraBold" },
+  headerBlurEffect: Number.parseInt(String(Platform.Version), 10) < 26 ? "systemThinMaterialDark" : undefined,
   scrollEdgeEffects: { top: "soft", bottom: "automatic", left: "automatic", right: "automatic" },
   contentStyle: { backgroundColor: "#09090b" },
 } as const;

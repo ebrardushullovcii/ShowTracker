@@ -4,6 +4,7 @@ import {
   forwardRef,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +22,7 @@ import {
 import Animated, {
   useAnimatedRef,
   useAnimatedStyle,
+  useDerivedValue,
   useReducedMotion,
   useScrollOffset,
   useSharedValue,
@@ -28,7 +30,9 @@ import Animated, {
 } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppBackButton } from "@/components/AppBackButton";
+import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
+import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
 import { nativePageOptions } from "@/components/TabStack";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
@@ -45,7 +49,7 @@ export function PageHeading() {
     return (
       <PageIntro
         {...header}
-        leftSlot={header.backHref ? <AppBackButton fallbackHref={header.backHref} /> : undefined}
+        leftSlot={header.leftSlot ?? (header.backHref ? <AppBackButton fallbackHref={header.backHref} /> : undefined)}
       />
     );
   }
@@ -58,8 +62,12 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
   const scrollRef = useAnimatedRef<ScrollView>();
   const offset = page?.offset;
   const attached = useRef<ScrollView | null>(null);
-  const track = Platform.OS !== "ios" && !page?.desktop && !!offset;
+  const track = Platform.OS !== "ios" && !!offset;
   useScrollOffset(track ? scrollRef : null, offset);
+  // The monthly calendar takes over from the watchlist with a fixed heading.
+  useEffect(() => {
+    if (page?.desktop && offset) return () => { offset.value = 0; };
+  }, [page?.desktop, offset]);
   const attach = useCallback(
     (node: ScrollView | null) => {
       if (node && track && node !== attached.current) {
@@ -82,10 +90,18 @@ export const pageListProps =
     ? { contentInsetAdjustmentBehavior: "automatic" as const }
     : { renderScrollComponent: PageScrollView, scrollEventThrottle: 16 };
 
-const BAR_HEIGHT = 56;
+function DesktopTitle({ header, offset }: PageContext) {
+  const threshold = header.eyebrow ? 72 : 52;
+  const fade = useDerivedValue(() => Math.max(0, Math.min(1, (offset.value - threshold) / 32)));
+  return (
+    <View pointerEvents="none" style={[styles.bar, { height: BAR_HEIGHT }]}>
+      <CompactTitle title={header.title} opacity={fade} floating />
+    </View>
+  );
+}
 
 function FloatingTitle({ header, offset, space }: PageContext) {
-  const { title, rightSlot, backHref, inline } = header;
+  const { title, leftSlot, rightSlot, backHref, inline } = header;
   const reduce = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
   const [titleWidth, setTitleWidth] = useState(0);
@@ -101,9 +117,7 @@ function FloatingTitle({ header, offset, space }: PageContext) {
       ],
     };
   });
-  const edge = useAnimatedStyle(() => ({
-    opacity: inline ? 1 : Math.max(0, Math.min(1, (offset.value - travel + 12) / 12)),
-  }));
+  const edge = useDerivedValue(() => Math.max(0, Math.min(1, offset.value / travel)));
   const actionStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: backHref || inline ? 0 : Math.max(0, travel - 8 - offset.value) }],
   }));
@@ -113,10 +127,10 @@ function FloatingTitle({ header, offset, space }: PageContext) {
       style={[styles.bar, { height: space, paddingBottom: travel }]}
       onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
     >
-      <Animated.View pointerEvents="none" style={[styles.edge, edge]} />
-      {backHref ? (
+      {!inline ? <ScrollEdge opacity={edge} /> : null}
+      {leftSlot || backHref ? (
         <View style={[styles.back, { top: (BAR_HEIGHT - 44) / 2 }]}>
-          <AppBackButton fallbackHref={backHref} />
+          {leftSlot ?? <AppBackButton fallbackHref={backHref} />}
         </View>
       ) : null}
       <Animated.Text
@@ -136,25 +150,17 @@ function FloatingTitle({ header, offset, space }: PageContext) {
 
 const styles = StyleSheet.create({
   bar: { position: "absolute", top: 0, left: 0, right: 0, justifyContent: "center" },
-  edge: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    height: BAR_HEIGHT,
-    backgroundColor: Platform.OS === "web" ? "rgba(9,9,11,0.86)" : "#09090b",
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#ffffff1c",
-    ...Platform.select({ web: { backdropFilter: "blur(24px)" } }),
-  },
   title: {
     marginLeft: 16,
     alignSelf: "flex-start",
     fontSize: 34,
     lineHeight: 42,
     color: "#fafafa",
-    fontWeight: "700",
-    letterSpacing: -0.85,
+    fontFamily: "Manrope_800ExtraBold",
+    letterSpacing: -1.05,
+    textShadowColor: "rgba(0,0,0,0.85)",
+    textShadowRadius: 7,
+    textShadowOffset: { width: 0, height: 1 },
   },
   action: { position: "absolute", top: 0, height: BAR_HEIGHT, justifyContent: "center", right: 16 },
   back: { position: "absolute", left: 12 },
@@ -167,7 +173,7 @@ interface ScreenWrapperProps extends PropsWithChildren {
   header?: Heading;
 }
 
-function NativeTitle({ title, rightSlot, backHref, inline }: Heading) {
+function NativeTitle({ title, leftSlot, rightSlot, backHref, inline }: Heading) {
   const router = useRouter();
   const fallback = backHref && !router.canGoBack() ? backHref : undefined;
   const options = useMemo(
@@ -178,10 +184,10 @@ function NativeTitle({ title, rightSlot, backHref, inline }: Heading) {
       headerLargeTitleEnabled: !inline,
       headerBlurEffect: inline ? undefined : nativePageOptions.headerBlurEffect,
       headerStyle: inline ? { backgroundColor: "#09090b" } : undefined,
-      headerLeft: fallback ? () => <AppBackButton fallbackHref={fallback} /> : undefined,
+      headerLeft: leftSlot ? () => leftSlot : fallback ? () => <AppBackButton fallbackHref={fallback} /> : undefined,
       headerRight: rightSlot ? () => rightSlot : undefined,
     }),
-    [fallback, inline, rightSlot, title]
+    [fallback, inline, leftSlot, rightSlot, title]
   );
   return <Stack.Screen options={options} />;
 }
@@ -210,6 +216,7 @@ export function ScreenWrapper({ children, className, contentClassName, edges, he
             {children}
           </View>
           {nativeBar ? <NativeTitle {...header} /> : page && !desktop ? <FloatingTitle {...page} /> : null}
+          {page && desktop && !header?.inline ? <DesktopTitle {...page} /> : null}
         </View>
       </Page.Provider>
     </SafeAreaView>

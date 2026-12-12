@@ -1040,11 +1040,10 @@ export function RecommendationsScreen() {
               <PageHeading />
 
               <SegmentedControl
-                underline
                 options={tabOptions}
                 value={activeTab}
                 onValueChange={setActiveTab}
-                className="mb-4"
+                className={effectiveWidth >= 860 ? "mb-4 w-[480px]" : "mb-4"}
                 compact={isCompactLayout}
               />
 
@@ -1107,7 +1106,7 @@ export function RecommendationsScreen() {
                 routeId={createShowRouteId(item)}
                 stateLabel={getTrackedStateLabel(item)}
                 className="w-full"
-                posterClassName={isCompactLayout ? "h-56" : isWeb ? "h-56" : "h-64"}
+                posterClassName={isWeb && effectiveWidth >= 860 ? "aspect-[2/3]" : isCompactLayout ? "h-56" : "h-64"}
               />
             </View>
           )}

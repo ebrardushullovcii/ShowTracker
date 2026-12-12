@@ -3,6 +3,12 @@ export const PAGE_SCROLL_CONTENT_STYLE = { paddingBottom: 24 } as const;
 
 export const POSTER_GRID_GAP = 12;
 
+// Leave a square of visible artwork above a one-line title and progress.
+export function getTrackedCardHeight(width: number, columns: number) {
+  const cellWidth = (width - POSTER_GRID_GAP * (columns - 1)) / columns;
+  return Math.round(Math.max(240, Math.min(360, cellWidth + 76)));
+}
+
 export function getPosterGridCellStyle(index: number, columns: number) {
   const column = index % columns;
   // FlashList gives each column an equal slot. Distribute the gap across

@@ -41,7 +41,7 @@ export function SheetHeader({
           <Text
             accessibilityRole="header"
             numberOfLines={2}
-            className="shrink text-[22px] font-bold tracking-tight text-text-primary"
+            className="shrink text-[22px] font-display tracking-tight text-text-primary"
           >
             {title}
           </Text>
@@ -60,7 +60,7 @@ export function SheetHeader({
             hitSlop={8}
             className="min-h-11 justify-center rounded-full bg-bg-elevated px-4 active:bg-white/20"
           >
-            <Text className="text-[15px] font-bold text-red-400">{actionLabel}</Text>
+            <Text className="text-[15px] font-title text-red-400">{actionLabel}</Text>
           </Pressable>
         ) : null}
         {onClose ? (

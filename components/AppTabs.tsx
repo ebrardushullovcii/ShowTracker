@@ -42,8 +42,8 @@ export default function TabsLayout() {
           tabBarInactiveTintColor: "#a1a1aa",
           tabBarIconStyle: Platform.OS === "ios" ? { marginTop: -2 } : undefined,
           tabBarLabelStyle: {
-            fontSize: 11,
-            fontWeight: "600",
+            fontSize: 12,
+            fontFamily: "Manrope_600SemiBold",
             marginBottom: Platform.OS === "ios" ? 2 : 0,
           },
           tabBarShowLabel: true,

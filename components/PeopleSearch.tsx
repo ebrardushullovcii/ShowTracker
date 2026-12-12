@@ -15,19 +15,18 @@ function PersonRow({ person, compact }: { person: Person; compact: boolean }) {
       <Pressable
         accessibilityRole="link"
         accessibilityLabel={[person.name, context, source, person.detail, person.known, "Open profile"].filter(Boolean).join(", ")}
-        className="min-h-20 flex-row items-center gap-3 rounded-xl border border-border-default bg-bg-surface p-2.5 hover:border-primary/60 active:opacity-75"
-        style={compact ? { width: 276 } : undefined}
+        className={`min-h-20 flex-row items-center gap-3 rounded-2xl bg-bg-surface p-3 hover:bg-bg-elevated active:opacity-75 ${compact ? "w-[276px] web:lg:w-[352px]" : ""}`}
       >
         <PersonPhoto uri={person.photo} fallbackName={person.name} width={46} height={62} />
         <View className="min-w-0 flex-1 gap-1">
-          <Text className="text-[15px] font-bold text-text-primary" numberOfLines={1}>
+          <Text className="text-base font-title text-text-primary" numberOfLines={1}>
             {person.name}
           </Text>
-          <Text className="text-xs text-text-secondary" numberOfLines={1}>
+          <Text className="text-[13px] text-text-secondary" numberOfLines={1}>
             {[compact ? context : person.detail, source].filter(Boolean).join(" · ")}
           </Text>
           {person.known ? (
-            <Text className="text-xs text-text-secondary" numberOfLines={1}>
+            <Text className="text-[13px] text-text-secondary" numberOfLines={1}>
               {person.known}
             </Text>
           ) : null}
@@ -46,8 +45,8 @@ function Group({ source, query }: { source: PeopleSource; query: string }) {
   const { pages, loading, more, failed, fetchPage } = usePeoplePages(load);
   const people = [...new Map(pages.flatMap((page) => page.items).map((p) => [p.id, p])).values()];
   return (
-    <View className="mb-5 gap-2">
-      <Text accessibilityRole="header" className="mb-1 text-sm font-black text-text-primary">
+    <View className="mb-5 gap-2 web:lg:min-w-0 web:lg:flex-1">
+      <Text accessibilityRole="header" className="mb-1 text-base font-title text-text-primary">
         {source === "TMDB" ? "Film & TV" : "Anime voice & staff"} · {source}
       </Text>
       {people.map((p) => (
@@ -91,21 +90,27 @@ function Preview({ query, people, seeAll }: { query: string; people: Person[]; s
         onPress={seeAll}
         accessibilityRole="button"
         accessibilityLabel="See all people"
-        className="min-h-11 flex-row items-center justify-between"
+        className="min-h-11 flex-row items-center justify-between web:lg:justify-start web:lg:gap-5"
       >
-        <Text className="text-base font-black text-text-primary">People</Text>
-        <Text className="text-xs font-bold text-primary">See all ›</Text>
+        <Text className="text-lg font-title text-text-primary">People</Text>
+        <Text className="text-sm font-title text-red-400">See all ›</Text>
       </Pressable>
-      <ScrollView
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 10 }}
-      >
-        {items.map((p) => (
-          <PersonRow key={p.id} person={p} compact />
-        ))}
-      </ScrollView>
+      {items.length === 1 ? (
+        <View className="max-w-[660px]">
+          <PersonRow person={items[0]} compact={false} />
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10 }}
+        >
+          {items.map((p) => (
+            <PersonRow key={p.id} person={p} compact />
+          ))}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -131,9 +136,11 @@ export function PeopleSearch({
       </View>
     );
   return (
-    <ScrollView key={query} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 32 }}>
-      <Group source="TMDB" query={query} />
-      <Group source="AniList" query={query} />
+    <ScrollView key={query} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
+      <View className="w-full max-w-[1180px] web:lg:flex-row web:lg:gap-5">
+        <Group source="TMDB" query={query} />
+        <Group source="AniList" query={query} />
+      </View>
     </ScrollView>
   );
 }

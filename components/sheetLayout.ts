@@ -51,6 +51,8 @@ export type SheetRouteFrameProps = {
   closeLabel?: string;
   /** Desktop web only: dock the panel to the right edge. */
   alignEnd?: boolean;
+  /** Keep the close control opposite any actions over the artwork. */
+  desktopCloseSide?: "left" | "right";
 };
 
 export function useSheetMetrics() {

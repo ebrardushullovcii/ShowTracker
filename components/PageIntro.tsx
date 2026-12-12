@@ -37,7 +37,7 @@ export function PageIntro({
         ) : null}
         <Text
           accessibilityRole="header"
-          className="text-[34px] font-bold tracking-tight text-white"
+          className="text-[34px] font-display tracking-tight text-white"
           numberOfLines={2}
         >
           {title}
