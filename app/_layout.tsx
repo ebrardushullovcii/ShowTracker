@@ -61,7 +61,7 @@ function RootLayoutContent() {
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const pathname = usePathname();
   const isShellPath =
-    SHELL_PATHS.has(pathname) || pathname.startsWith("/list/") || pathname.startsWith("/show/");
+    SHELL_PATHS.has(pathname) || pathname.startsWith("/list/") || pathname.startsWith("/show/") || pathname.startsWith("/person/");
   const shouldShowDesktopSidebar =
     isDesktop && isShellPath && access?.status === "approved";
   const clearWatchlistWidget =
@@ -88,6 +88,7 @@ function RootLayoutContent() {
                 <Stack.Screen name="(tabs)" />
                 <Stack.Screen name="find" />
                 <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
+                <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
               </Stack.Protected>
               <Stack.Screen name="profile/settings" options={SHEET_ROUTE_OPTIONS} />
             </Stack>

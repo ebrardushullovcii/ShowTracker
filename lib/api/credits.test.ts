@@ -121,6 +121,8 @@ test("AniList credits pair characters with voice actors and drop placeholder art
     },
   });
 
+  assert.equal(credits.cast[0].id, "anilist:character:10");
+  assert.equal(credits.cast[0].voiceActorId, "anilist:staff:20");
   assert.equal(credits.cast[0].character, "Frieren");
   assert.equal(credits.cast[0].name, "Atsumi Tanezaki");
   assert.equal(credits.cast[0].photoUrl, undefined);

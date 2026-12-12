@@ -16,7 +16,8 @@ function getWebStorage() {
 
 const inMemoryWebStorage = new Map<string, string>();
 
-export const tokenStorage: TokenStorage = {
+// Shared device storage also serves small, non-sensitive preferences.
+export const deviceStorage: TokenStorage = {
   async getItem(key) {
     if (Platform.OS === "web") {
       try {
@@ -73,3 +74,5 @@ export const tokenStorage: TokenStorage = {
     }
   },
 };
+
+export const tokenStorage = deviceStorage;
