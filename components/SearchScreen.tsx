@@ -180,6 +180,9 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
 
   const input = useRef<TextInput>(null);
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, undefined>>>();
+  const focusExpandedField = useCallback(() => {
+    if (!isWeb && navigation.isFocused()) input.current?.focus();
+  }, [isWeb, navigation]);
   useEffect(() => {
     if (Platform.OS !== "ios" || fromY !== undefined) return;
     // Let UIKit finish presenting the sheet before the keyboard resizes it.
@@ -385,7 +388,7 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
         inputRef: input,
         onChangeText: changeQuery,
         onSubmit: submit,
-        autoFocus: fromY !== undefined || Platform.OS !== "ios",
+        autoFocus: isWeb || (fromY === undefined && Platform.OS !== "ios"),
         placeholder: people ? "Search people…" : width < 390 ? "Titles or people…" : "Search titles or people…",
       }}
       hideFilters={people}
@@ -485,7 +488,7 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
 
   if (fromY !== undefined) {
     return (
-      <ExpandingSearch fromY={fromY} field={field}>
+      <ExpandingSearch fromY={fromY} field={field} onExpanded={focusExpandedField}>
         {scopes}
         {messages}
         {resultsView}

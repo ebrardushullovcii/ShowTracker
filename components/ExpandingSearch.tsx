@@ -1,12 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import { BackHandler, Keyboard, Platform, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { Easing, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-type Props = { fromY: number; field: ReactNode; children: ReactNode };
+type Props = { fromY: number; field: ReactNode; children: ReactNode; onExpanded: () => void };
 
 function leaveSearch() {
   if (router.canGoBack()) router.back();
@@ -14,20 +14,30 @@ function leaveSearch() {
 }
 
 // The route is transparent, so Discover stays exactly where it was. Only
-// the background grows. The native input and results keep their focus and
-// layout throughout the transition and when returning from a result.
-export function ExpandingSearch({ fromY, field, children }: Props) {
+// the background grows. The input stays mounted when returning from a result.
+export function ExpandingSearch({ fromY, field, children, onExpanded }: Props) {
   const { top, bottom } = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const reduce = useReducedMotion();
   const targetY = top + 16;
   const origin = Number.isFinite(fromY) && fromY >= 0 && fromY < height - 50 ? fromY : targetY;
   const progress = useSharedValue(reduce ? 1 : 0);
+  const started = useRef(false);
   const closing = useRef(false);
 
-  useEffect(() => {
-    if (!reduce) progress.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.cubic) });
-  }, [progress, reduce]);
+  // Starting the keyboard while UIKit mounts the route can use up nearly
+  // the entire first animation. Wait for layout, then focus on completion.
+  const finishOpening = useCallback(() => {
+    if (!closing.current) onExpanded();
+  }, [onExpanded]);
+  const open = () => {
+    if (started.current || closing.current) return;
+    started.current = true;
+    if (reduce) return finishOpening();
+    progress.value = withTiming(1, { duration: 280, easing: Easing.bezier(0.22, 0.1, 0.2, 1) }, (done) => {
+      if (done) runOnJS(finishOpening)();
+    });
+  };
 
   const close = useCallback(() => {
     if (closing.current) return;
@@ -76,10 +86,13 @@ export function ExpandingSearch({ fromY, field, children }: Props) {
     transform: [{ translateY: (origin - targetY) * (1 - progress.value) }],
   }));
   const row = useAnimatedStyle(() => ({ paddingRight: progress.value * 52 }));
+  const closePosition = useAnimatedStyle(() => ({
+    transform: [{ translateX: (1 - progress.value) * 52 }],
+  }));
   const fade = useAnimatedStyle(() => ({ opacity: Math.max(0, (progress.value - 0.35) / 0.65) }));
 
   return (
-    <View style={styles.fill} accessibilityViewIsModal onAccessibilityEscape={close}>
+    <View style={styles.fill} onLayout={open} accessibilityViewIsModal onAccessibilityEscape={close}>
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dark, dim]} />
       <Animated.View pointerEvents="none" style={[styles.surface, backdrop]} />
       <Animated.View style={[styles.fill, { paddingTop: top, paddingBottom: bottom }, movement]}>
@@ -87,7 +100,7 @@ export function ExpandingSearch({ fromY, field, children }: Props) {
           <Animated.View style={[styles.toolbar, row]}>
             <Animated.View style={[styles.handle, fade]} />
             {field}
-            <Animated.View style={[styles.close, fade]}>
+            <Animated.View style={[styles.close, fade, closePosition]}>
               <Pressable accessibilityRole="button" accessibilityLabel="Close search" onPress={close}
                 className="h-11 w-11 items-center justify-center rounded-full bg-bg-surface active:opacity-60">
                 <Ionicons name="close" size={23} color="#fafafa" />
