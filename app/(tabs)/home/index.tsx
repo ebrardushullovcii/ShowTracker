@@ -1,7 +1,7 @@
 import { TrackedPosterCard, TrackedPosterSkeleton } from "@/components/TrackedPosterCard";
 import { CountBadge } from "@/components/CountBadge";
 import { SelectionFill } from "@/components/SelectionFill";
-import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
@@ -27,7 +27,7 @@ import { FlashList, type ListRenderItem } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { getPosterGridCellStyle, getPosterGridColumnCount, getTrackedCardHeight, PAGE_SCROLL_CONTENT_STYLE, POSTER_GRID_GAP } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, PageScrollView, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, PageScrollView, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
 import { WatchlistWidgetSnapshot } from "@/components/WatchlistWidgetSnapshot";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useHorizontalSectionSwipe } from "@/hooks/use-horizontal-section-swipe";
@@ -1047,6 +1047,10 @@ function MobileUpcomingCalendar({
 export function HomeScreen() {
   const [activeTab, setActiveTab] = useState<HomeTab>("watchlist");
   const [mediaFilter, setMediaFilter] = useState<HomeMediaFilter>("all");
+  // Watchlist and Schedule use different scrollers. Retain the slider positions
+  // across that swap, including while the watchlist changes from skeleton to list.
+  const modePosition = useSharedValue(0);
+  const mediaPosition = useSharedValue(0);
   const [watchlistVisibleCount, setWatchlistVisibleCount] = useState(0);
   const [pausedVisibleCount, setPausedVisibleCount] = useState(0);
   const [watchingWithOthersVisibleCount, setWatchingWithOthersVisibleCount] = useState(0);
@@ -1974,6 +1978,7 @@ export function HomeScreen() {
         tabs
         className={wideControls ? "w-[360px]" : "mb-2"}
         options={homeModeOptions}
+        position={modePosition}
         value={activeTab}
         onValueChange={setHomeMode}
         compact={isCompactHomeLayout}
@@ -1982,6 +1987,7 @@ export function HomeScreen() {
       <SegmentedControl
         className={wideControls ? "w-[400px]" : "mb-3"}
         options={homeMediaFilterOptions}
+        position={mediaPosition}
         value={mediaFilter}
         onValueChange={setMediaFilter}
         compact={isCompactHomeLayout}
@@ -2115,7 +2121,7 @@ export function HomeScreen() {
           flex: 1,
           ...(isWeb && swipeBetweenViews ? { touchAction: "pan-y pinch-zoom" } : {}),
         }}
-        onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
+        onLayout={(e) => setGridWidth(pageGridWidth(e.nativeEvent.layout.width))}
         {...homeSwipeHandlers}
       >
         {gridWidth > 0 ? (
@@ -2220,6 +2226,7 @@ export function HomeScreen() {
               <FlashList
                 {...pageListProps}
                 key={`watchlist-${columns}`}
+                maintainVisibleContentPosition={{ disabled: true }}
                 data={displayWatchlistItems}
                 keyExtractor={(item: WatchlistItem) => `${item.mediaType}-${item.id}`}
                 renderItem={renderWatchlistItem}

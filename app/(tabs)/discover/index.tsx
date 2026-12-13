@@ -23,7 +23,7 @@ import {
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
@@ -264,7 +264,7 @@ export function DiscoverScreen() {
   );
 
   const onGridLayout = useCallback((e: LayoutChangeEvent) => {
-    setGridWidth(e.nativeEvent.layout.width);
+    setGridWidth(pageGridWidth(e.nativeEvent.layout.width));
   }, []);
 
   const effectiveWidth = gridWidth || Math.max(width - 32, 0);
@@ -292,11 +292,13 @@ export function DiscoverScreen() {
     [selectedGenres, selectedYear, selectedRating]
   );
 
-  const clearFilters = () => {
-    setSelectedGenres([]);
+  const clearFilters = useCallback(() => {
+    // The initial fetch depends on this array. Replacing an already empty
+    // array cleared all three loaded feeds on every category tap.
+    setSelectedGenres((genres) => genres.length ? [] : genres);
     setSelectedYear("");
     setSelectedRating("");
-  };
+  }, []);
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres((prev) => (prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]));
@@ -795,7 +797,11 @@ export function DiscoverScreen() {
           </Link>
         ) : null}
 
-        {heroShow && !hasActiveFilters ? (
+        {!hasActiveFilters && !heroShow && activeState.isLoading ? (
+          <View className="mb-4 overflow-hidden rounded-[22px]" aria-hidden>
+            <HeroSection mobileHeight={254} />
+          </View>
+        ) : heroShow && !hasActiveFilters ? (
           <Link href={{ pathname: "/show/[id]", params: { id: createShowRouteId(heroShow) } }} asChild>
             <Pressable
               accessibilityLabel={"View details for " + heroShow.title}
@@ -820,7 +826,7 @@ export function DiscoverScreen() {
           value={activeTab}
           onValueChange={(newTab) => {
             setActiveTab(newTab);
-            clearFilters();
+            if (hasActiveFilters) clearFilters();
           }}
           className={isDesktop ? "mb-2 w-[480px]" : "mb-3"}
           compact={isCompactLayout}
@@ -862,6 +868,8 @@ export function DiscoverScreen() {
     ),
     [
       heroShow,
+      activeState.isLoading,
+      clearFilters,
       activeTab,
       activeState.items.length,
       hasActiveFilters,
@@ -895,6 +903,7 @@ export function DiscoverScreen() {
           renderItem={renderItem}
           keyExtractor={getMediaItemKey}
           key={`discover-grid-${columns}`}
+          maintainVisibleContentPosition={{ disabled: true }}
           numColumns={columns}
           showsVerticalScrollIndicator={false}
           ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}

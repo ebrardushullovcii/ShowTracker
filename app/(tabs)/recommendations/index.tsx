@@ -23,7 +23,7 @@ import {
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import {
   getMovieRecommendations,
@@ -396,7 +396,7 @@ export function RecommendationsScreen() {
   const columns = getPosterGridColumnCount(effectiveWidth, isWeb);
 
   const onGridLayout = useCallback((event: LayoutChangeEvent) => {
-    setGridWidth(event.nativeEvent.layout.width);
+    setGridWidth(pageGridWidth(event.nativeEvent.layout.width));
   }, []);
 
   const [recommendations, setRecommendations] = useState<NormalizedShow[]>([]);
@@ -1001,6 +1001,13 @@ export function RecommendationsScreen() {
         subtitle: headerSubtitle,
         eyebrow: "Personalized",
         icon: "sparkles-outline",
+        iosAction: {
+          type: "button",
+          label: refreshing ? "Refreshing recommendations" : "Refresh recommendations",
+          icon: { type: "sfSymbol", name: "arrow.clockwise" },
+          disabled: !canRefresh,
+          onPress: refresh,
+        },
         rightSlot: (
           <Pressable
             accessibilityRole="button"

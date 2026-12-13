@@ -1,19 +1,19 @@
 import { Slot, Stack } from "expo-router";
 import { Platform } from "react-native";
 
-// Let UIKit own both sizes of the title and the transition between them.
-// iOS 26 draws its own scroll edge, so only older bars need a material.
+// One transparent UIKit toolbar. Its title and action share the same row.
+// The scroll view supplies the soft edge on iOS 26, older bars use a material.
+export const glass = Platform.OS === "ios" && Number.parseInt(String(Platform.Version), 10) >= 26;
 export const nativePageOptions = {
   headerShown: true,
-  headerLargeTitleEnabled: true,
+  headerLargeTitleEnabled: false,
   headerTransparent: true,
   headerTintColor: "#fafafa",
   headerBackButtonDisplayMode: "minimal",
   headerShadowVisible: false,
   headerLargeTitleShadowVisible: false,
   headerTitleStyle: { color: "#fafafa", fontFamily: "Manrope_700Bold" },
-  headerLargeTitleStyle: { color: "#fafafa", fontFamily: "Manrope_800ExtraBold" },
-  headerBlurEffect: Number.parseInt(String(Platform.Version), 10) < 26 ? "systemThinMaterialDark" : undefined,
+  headerBlurEffect: glass ? undefined : "systemChromeMaterialDark",
   scrollEdgeEffects: { top: "soft", bottom: "automatic", left: "automatic", right: "automatic" },
   contentStyle: { backgroundColor: "#09090b" },
 } as const;

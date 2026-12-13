@@ -1,6 +1,8 @@
 import { SearchShortcuts } from "@/components/SearchShortcuts";
 import { FilterControls } from "@/components/FilterControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigation } from "expo-router";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Keyboard, Platform, Text, View, useWindowDimensions, type TextInput } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
@@ -176,6 +178,18 @@ export function SearchScreen() {
   const [selectedStatus, setSelectedStatus] = useState<string>("");
 
   const input = useRef<TextInput>(null);
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, undefined>>>();
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    // Let UIKit finish presenting the sheet before the keyboard resizes it.
+    // Only focus on first presentation, never when returning from a result.
+    const unsubscribe = navigation.addListener("transitionEnd", ({ data }) => {
+      if (data.closing || !navigation.isFocused()) return;
+      unsubscribe();
+      input.current?.focus();
+    });
+    return unsubscribe;
+  }, [navigation]);
   useOnTabReselect(useCallback(() => input.current?.focus(), []));
   const { recent, remember } = useRecentSearches();
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -383,7 +397,7 @@ export function SearchScreen() {
               inputRef: input,
               onChangeText: changeQuery,
               onSubmit: submit,
-              autoFocus: true,
+              autoFocus: Platform.OS !== "ios",
               placeholder: people ? "Search people…" : "Search titles or people…",
             }}
             hideFilters={people}

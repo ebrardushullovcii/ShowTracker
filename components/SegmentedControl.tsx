@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import { CountBadge } from "@/components/CountBadge";
 import { SelectionFill } from "@/components/SelectionFill";
 import { selectionFeedback } from "@/lib/feedback";
@@ -21,7 +21,11 @@ interface SegmentedControlProps<T extends string> {
   compact?: boolean;
   tabs?: boolean;
   disabled?: boolean;
+  // For controls that move between two different scrolling containers.
+  position?: SharedValue<number>;
 }
+
+const spring = { mass: 0.7, stiffness: 390, damping: 27, overshootClamping: true };
 
 export function SegmentedControl<T extends string>({
   options,
@@ -31,6 +35,7 @@ export function SegmentedControl<T extends string>({
   compact,
   tabs,
   disabled,
+  position,
 }: SegmentedControlProps<T>) {
   const [width, setWidth] = useState(0);
   const { fontScale } = useWindowDimensions();
@@ -43,7 +48,17 @@ export function SegmentedControl<T extends string>({
   const countsBelow = !stack && slot / fontScale < (longLabel ? 128 : 90);
   const startIndex = useRef(0);
   const startX = useRef(0);
-  const drag = useSharedValue<number | null>(null);
+  // Animate in slots, not pixels. A new layout (or a remount at a nonzero
+  // selection) must never look like a user change from the first option.
+  const initial = Math.max(0, index);
+  const localPosition = useSharedValue(initial);
+  const indicator = position ?? localPosition;
+  const settle = useCallback((i: number) => {
+    indicator.value = reduce ? i : withSpring(i, spring);
+  }, [indicator, reduce]);
+  useLayoutEffect(() => {
+    settle(initial);
+  }, [initial, settle]);
   const select = useCallback((i: number) => {
     if (disabled || i === index || !options[i]) return;
     selectionFeedback();
@@ -65,24 +80,21 @@ export function SegmentedControl<T extends string>({
         Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.5,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (event) => {
-        drag.value = position(event.nativeEvent.pageX);
+        indicator.value = position(event.nativeEvent.pageX);
       },
       onPanResponderRelease: (event) => {
-        drag.value = null;
-        select(Math.round(position(event.nativeEvent.pageX)));
+        const next = Math.round(position(event.nativeEvent.pageX));
+        settle(next);
+        select(next);
       },
       onPanResponderTerminate: () => {
-        drag.value = null;
+        settle(initial);
       },
     });
-  }, [disabled, drag, options.length, select, slot, stack]);
-  const motion = useAnimatedStyle(() => {
-    const target = (drag.value ?? Math.max(0, index)) * slot;
-    const translateX = reduce || drag.value !== null
-      ? target
-      : withSpring(target, { mass: 0.7, stiffness: 390, damping: 24 });
-    return { transform: [{ translateX }] };
-  });
+  }, [disabled, indicator, initial, options.length, select, settle, slot, stack]);
+  const motion = useAnimatedStyle(() => ({
+    transform: [{ translateX: indicator.value * slot }],
+  }));
   return (
     <View
       className={`rounded-[20px] bg-bg-surface p-1 ${className ?? ""}`}
@@ -128,7 +140,7 @@ export function SegmentedControl<T extends string>({
             className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"}`}
             style={{ minHeight: Platform.OS === "android" ? 48 : 44, borderCurve: "continuous" }}
           >
-            {stack && i === index ? <SelectionFill /> : null}
+            {(stack || !slot) && i === index ? <SelectionFill /> : null}
             <Text
               className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
               style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}

@@ -1,4 +1,6 @@
-import { Stack, useRouter, type Href } from "expo-router";
+import { Stack, useNavigation, useRouter, type Href } from "expo-router";
+import { HeaderHeightContext } from "@react-navigation/elements";
+import type { NativeStackHeaderItemButton, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import {
   createContext,
   forwardRef,
@@ -33,13 +35,33 @@ import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
 import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
-import { nativePageOptions } from "@/components/TabStack";
+import { glass, nativePageOptions } from "@/components/TabStack";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
-type Heading = PageIntroProps & { backHref?: Href; inline?: boolean };
-type PageContext = { header: Heading; desktop: boolean; offset: SharedValue<number>; space: number };
+type Heading = PageIntroProps & { backHref?: Href; inline?: boolean; iosAction?: NativeStackHeaderItemButton };
+type PageContext = {
+  header: Heading;
+  desktop: boolean;
+  offset: SharedValue<number>;
+  space: number;
+  insetContent: boolean;
+  onScrollMount: () => void;
+};
 const Page = createContext<PageContext | null>(null);
+const ios = Platform.OS === "ios";
+const gutter = 16;
+
+// Full-width native scroll views let UIKit feather to the edges. The posters
+// still use the same inner width that the padded container measures elsewhere.
+export function pageGridWidth(width: number) {
+  return Math.max(0, width - (ios ? gutter * 2 : 0));
+}
+
+export function usePageTopOffset() {
+  const height = useContext(HeaderHeightContext);
+  return ios ? -(height ?? 0) : 0;
+}
 
 // This stays in the list, so all filters and secondary controls can scroll out.
 export function PageHeading() {
@@ -63,7 +85,10 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
   const scrollRef = useAnimatedRef<ScrollView>();
   const offset = page?.offset;
   const attached = useRef<ScrollView | null>(null);
-  const track = Platform.OS !== "ios" && !!offset;
+  const track = !!offset;
+  const onScrollMount = page?.onScrollMount;
+  const restOffset = usePageTopOffset();
+  useEffect(() => { onScrollMount?.(); }, [onScrollMount]);
   const reduce = useReducedMotion();
   useOnTabReselect(useCallback(() => {
     attached.current?.scrollTo({ y: 0, animated: !reduce });
@@ -77,23 +102,26 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
     (node: ScrollView | null) => {
       if (node && track && node !== attached.current) {
         attached.current = node;
-        offset.value = 0;
+        offset.value = restOffset;
         scrollRef(node);
       }
       if (typeof ref === "function") ref(node);
       else if (ref) ref.current = node;
     },
-    [offset, ref, scrollRef, track]
+    [offset, ref, restOffset, scrollRef, track]
   );
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" scrollEventThrottle={16} {...props} ref={attach} />
+    <ScrollView
+      contentInsetAdjustmentBehavior={ios ? "always" : "automatic"}
+      scrollEventThrottle={16}
+      {...props}
+      contentContainerStyle={[page?.insetContent && { paddingHorizontal: gutter }, props.contentContainerStyle]}
+      ref={attach}
+    />
   );
 });
 
-export const pageListProps =
-  Platform.OS === "ios"
-    ? { contentInsetAdjustmentBehavior: "automatic" as const }
-    : { renderScrollComponent: PageScrollView, scrollEventThrottle: 16 };
+export const pageListProps = { renderScrollComponent: PageScrollView, scrollEventThrottle: 16 };
 
 function DesktopTitle({ header, offset }: PageContext) {
   const threshold = header.eyebrow ? 72 : 52;
@@ -154,6 +182,8 @@ function FloatingTitle({ header, offset, space }: PageContext) {
 }
 
 const styles = StyleSheet.create({
+  leading: { fontSize: 32, color: "#fafafa", fontFamily: "Manrope_800ExtraBold", letterSpacing: -1 },
+  compact: { fontSize: 17, color: "#fafafa", fontFamily: "Manrope_700Bold", letterSpacing: -0.3 },
   bar: { position: "absolute", top: 0, left: 0, right: 0, justifyContent: "center" },
   title: {
     marginLeft: 16,
@@ -178,21 +208,61 @@ interface ScreenWrapperProps extends PropsWithChildren {
   header?: Heading;
 }
 
-function NativeTitle({ title, leftSlot, rightSlot, backHref, inline }: Heading) {
+function NativeBarTitle({ title, offset, compact }: { title: string; offset: SharedValue<number>; compact?: boolean }) {
+  const reduce = useReducedMotion();
+  const { width } = useWindowDimensions();
+  const transition = useAnimatedStyle(() => {
+    // Both labels live in the same fixed-height bar. Crossfade whole glyphs
+    // instead of letting the bar crop the large title as it changes height.
+    const progress = Math.min(1, Math.max(0, offset.value / 42));
+    const fade = compact ? (progress - 0.3) / 0.7 : 1 - progress / 0.7;
+    return {
+      opacity: Math.max(0, Math.min(1, fade)),
+      transform: [{ translateY: reduce ? 0 : compact ? 4 * (1 - progress) : -4 * progress }],
+    };
+  });
+  return (
+    <Animated.Text
+      accessibilityRole="header"
+      accessibilityElementsHidden={compact}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      maxFontSizeMultiplier={1.12}
+      style={[
+        compact ? styles.compact : [styles.leading, { maxWidth: width * 0.37 }],
+        transition,
+      ]}
+    >
+      {title}
+    </Animated.Text>
+  );
+}
+
+function NativeTitle({ header, offset }: PageContext) {
+  const { title, leftSlot, rightSlot, backHref, inline, iosAction } = header;
   const router = useRouter();
   const fallback = backHref && !router.canGoBack() ? backHref : undefined;
-  const options = useMemo(
+  const restOffset = usePageTopOffset();
+  const distance = useDerivedValue(() => Math.max(0, offset.value - restOffset));
+  const collapsing = !inline && !backHref && !leftSlot;
+  const options = useMemo<NativeStackNavigationOptions>(
     () => ({
       ...nativePageOptions,
       title,
       headerTransparent: !inline,
-      headerLargeTitleEnabled: !inline,
       headerBlurEffect: inline ? undefined : nativePageOptions.headerBlurEffect,
       headerStyle: inline ? { backgroundColor: "#09090b" } : undefined,
-      headerLeft: leftSlot ? () => leftSlot : fallback ? () => <AppBackButton fallbackHref={fallback} /> : undefined,
-      headerRight: rightSlot ? () => rightSlot : undefined,
+      headerTitle: collapsing ? () => <NativeBarTitle title={title} offset={distance} compact /> : undefined,
+      unstable_headerLeftItems: collapsing
+        ? () => [{ type: "custom", hidesSharedBackground: true, element: <NativeBarTitle title={title} offset={distance} /> }]
+        : leftSlot || fallback
+          ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
+          : undefined,
+      unstable_headerRightItems: iosAction
+        ? () => [iosAction]
+        : rightSlot ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{rightSlot}</> }] : undefined,
     }),
-    [fallback, inline, leftSlot, rightSlot, title]
+    [collapsing, distance, fallback, inline, iosAction, leftSlot, rightSlot, title]
   );
   return <Stack.Screen options={options} />;
 }
@@ -201,13 +271,26 @@ export function ScreenWrapper({ children, className, contentClassName, edges, he
   const { width, fontScale } = useWindowDimensions();
   const desktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const nativeBar = header && Platform.OS === "ios";
-  const offset = useSharedValue(0);
+  const restOffset = usePageTopOffset();
+  const offset = useSharedValue(restOffset);
+  const navigation = useNavigation();
+  const flipped = useRef(false);
+  const onScrollMount = useCallback(() => {
+    if (!glass) return;
+    // Force UIKit to apply the soft edge to a newly mounted scroller. The
+    // horizontal edge is unused, so changing it cannot affect vertical motion.
+    flipped.current = !flipped.current;
+    navigation.setOptions({
+      scrollEdgeEffects: { ...nativePageOptions.scrollEdgeEffects, left: flipped.current ? "soft" : "automatic" },
+    });
+  }, [navigation]);
   const space = nativeBar
     ? 8
     : header?.inline
       ? 64
       : (header?.backHref ? 112 : 80) + Math.round(30 * (Math.min(1.25, fontScale) - 1));
-  const page = header ? { header, desktop, offset, space } : null;
+  const insetContent = !!nativeBar && !header.inline && !contentClassName;
+  const page = header ? { header, desktop, offset, space, insetContent, onScrollMount } : null;
   return (
     <SafeAreaView
       className={`flex-1 bg-bg-base ${className ?? ""}`}
@@ -216,11 +299,11 @@ export function ScreenWrapper({ children, className, contentClassName, edges, he
       <Page.Provider value={page}>
         <View className="flex-1">
           <View
-            className={`flex-1 ${contentClassName ?? (header && !desktop ? "px-page-gutter" : "px-page-gutter pt-4")}`}
+            className={`flex-1 ${contentClassName ?? (insetContent ? "" : header && !desktop ? "px-page-gutter" : "px-page-gutter pt-4")}`}
           >
             {children}
           </View>
-          {nativeBar ? <NativeTitle {...header} /> : page && !desktop ? <FloatingTitle {...page} /> : null}
+          {nativeBar && page ? <NativeTitle {...page} /> : page && !desktop ? <FloatingTitle {...page} /> : null}
           {page && desktop && !header?.inline ? <DesktopTitle {...page} /> : null}
         </View>
       </Page.Provider>

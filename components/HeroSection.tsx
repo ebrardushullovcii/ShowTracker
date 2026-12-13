@@ -1,5 +1,6 @@
-import { Image, Platform, Text, View, useWindowDimensions } from "react-native";
-import type { ReactNode } from "react";
+import { Animated, Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { useReducedMotion } from "react-native-reanimated";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
@@ -13,6 +14,34 @@ interface HeroSectionProps {
   className?: string;
 }
 
+function HeroArtwork({ uri }: { uri: string }) {
+  const [visible, setVisible] = useState(uri);
+  const fade = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReducedMotion();
+  useEffect(() => () => fade.setValue(0), [fade, uri]);
+  // Keep the last decoded image in place until the next one is ready.
+  // Reusing the keyed image avoids a second fetch at the end of the fade.
+  return (
+    <>
+      {(visible === uri ? [uri] : [visible, uri]).map((url) => (
+        <Animated.Image
+          key={url}
+          source={{ uri: url }}
+          style={[StyleSheet.absoluteFill, url !== visible && { opacity: fade }]}
+          resizeMode="cover"
+          fadeDuration={0}
+          onError={url !== visible ? () => setVisible(uri) : undefined}
+          onLoad={url !== visible ? () => {
+            Animated.timing(fade, {
+              toValue: 1, duration: reduceMotion ? 0 : 160, useNativeDriver: Platform.OS !== "web",
+            }).start(({ finished }) => { if (finished) setVisible(uri); });
+          } : undefined}
+        />
+      ))}
+    </>
+  );
+}
+
 export function HeroSection({
   imageUrl,
   title,
@@ -22,9 +51,11 @@ export function HeroSection({
   className,
 }: HeroSectionProps) {
   const isWeb = Platform.OS === "web";
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const desktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
-  const heroHeight = isWeb && width >= 720 ? Math.min(448, Math.max(280, Math.round(width * 0.25))) : mobileHeight;
+  const heroHeight = desktop
+    ? Math.min(448, Math.max(352, Math.round(width * 0.25)))
+    : Math.max(mobileHeight, Math.ceil(100 + 116 * fontScale));
   const heroImageUrl = toHttpsImageUrl(imageUrl);
 
   return (
@@ -44,7 +75,7 @@ export function HeroSection({
       ) : null}
       {heroImageUrl ? (
         <View className={desktop ? "absolute bottom-0 right-0 top-0 w-[54%] max-w-[840px]" : "absolute inset-0"}>
-          <Image source={{ uri: heroImageUrl }} className="absolute inset-0" resizeMode="cover" />
+          <HeroArtwork uri={heroImageUrl} />
           {desktop ? (
             <LinearGradient
               pointerEvents="none"

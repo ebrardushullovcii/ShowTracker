@@ -93,7 +93,10 @@ function RootLayoutContent() {
               >
                 <Stack.Protected guard={!isSigningOut}>
                   <Stack.Screen name="(tabs)" />
-                  <Stack.Screen name="find" />
+                  <Stack.Screen
+                    name="find"
+                    options={Platform.OS === "ios" ? { presentation: "modal", title: "Search" } : undefined}
+                  />
                   <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
                   <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
                 </Stack.Protected>
