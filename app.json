@@ -4,7 +4,7 @@
     "description": "Track shows, anime, and movies across web and mobile.",
     "slug": "showtracker",
     "scheme": "showtracker",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -30,7 +30,8 @@
       "expo-notifications",
       "expo-asset",
       "expo-font",
-      "@bacons/apple-targets"
+      "@bacons/apple-targets",
+      "./plugins/withIosScene"
     ],
     "ios": {
       "bundleIdentifier": "com.ebrardushullovci.showtracker",
