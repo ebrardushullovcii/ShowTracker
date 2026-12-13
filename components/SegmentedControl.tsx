@@ -92,8 +92,10 @@ export function SegmentedControl<T extends string>({
       },
     });
   }, [disabled, indicator, initial, options.length, select, settle, slot, stack]);
+  // Percentages resolve against the thumb's own width on the very first
+  // frame. Waiting for onLayout to supply pixels paints one frame at All.
   const motion = useAnimatedStyle(() => ({
-    transform: [{ translateX: indicator.value * slot }],
+    transform: [{ translateX: `${indicator.value * 100}%` as const }],
   }));
   return (
     <View
@@ -111,11 +113,11 @@ export function SegmentedControl<T extends string>({
           ...(responder && Platform.OS === "web" ? { touchAction: "pan-y pinch-zoom" } : {}),
         }}
       >
-        {!stack && slot > 0 && index >= 0 ? (
+        {!stack && index >= 0 ? (
           <Animated.View
             pointerEvents="none"
             style={[
-              { position: "absolute", top: 0, left: 0, bottom: 0, width: slot },
+              { position: "absolute", top: 0, left: 0, bottom: 0, width: `${100 / options.length}%` },
               motion,
             ]}
           >
@@ -140,7 +142,7 @@ export function SegmentedControl<T extends string>({
             className={`items-center justify-center rounded-2xl px-0.5 py-2 active:opacity-70 ${countsBelow ? "gap-1" : "flex-row flex-wrap content-center gap-x-1.5 gap-y-1"} ${stack ? "" : "flex-1"}`}
             style={{ minHeight: Platform.OS === "android" ? 48 : 44, borderCurve: "continuous" }}
           >
-            {(stack || !slot) && i === index ? <SelectionFill /> : null}
+            {stack && i === index ? <SelectionFill /> : null}
             <Text
               className={`text-center ${i === index ? "font-title text-white" : "font-label text-zinc-400"}`}
               style={{ fontSize: compact && options.length >= 4 ? 13 : 15, letterSpacing: -0.2 }}
