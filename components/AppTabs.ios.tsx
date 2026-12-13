@@ -1,8 +1,17 @@
 import { Icon, Label, NativeTabs } from "expo-router/unstable-native-tabs";
+import { DynamicColorIOS } from "react-native";
+
+// The glass can choose a light appearance even over a dark screen.
+const selectedTint = DynamicColorIOS({
+  light: "#b91c1c",
+  dark: "#ff8884",
+  highContrastLight: "#920b14",
+  highContrastDark: "#ffaaaa",
+});
 
 export default function IosTabsLayout() {
   return (
-    <NativeTabs tintColor="#ef4444" disableTransparentOnScrollEdge>
+    <NativeTabs tintColor={selectedTint} disableTransparentOnScrollEdge>
       <NativeTabs.Trigger name="home">
         <Label>Home</Label>
         <Icon sf={{ default: "house", selected: "house.fill" }} />

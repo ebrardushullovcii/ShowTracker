@@ -146,6 +146,7 @@ export function PeopleSearch({
   return (
     <ScrollView
       key={query}
+      automaticallyAdjustKeyboardInsets
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       showsVerticalScrollIndicator={false}

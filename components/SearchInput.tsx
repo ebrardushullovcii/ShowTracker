@@ -28,7 +28,7 @@ export function SearchInput({
   const [focused, setFocused] = useState(false);
   return (
     <View
-      className={`flex-row items-center rounded-2xl border bg-bg-surface ${focused ? "border-red-400/80" : "border-white/10"} ${className ?? ""}`}
+      className={`flex-row items-center rounded-2xl border bg-bg-surface web:lg:min-h-[52px] ${focused ? "border-red-400/80" : "border-white/10"} ${className ?? ""}`}
     >
       <Pressable
         accessible={false}

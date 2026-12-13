@@ -1,7 +1,7 @@
 import { selectionFeedback } from "@/lib/feedback";
 import { ListFields } from "@/components/ListFields";
 import { useState } from "react";
-import { Pressable, Text } from "react-native";
+import { Platform, Pressable, Text } from "react-native";
 import { router } from "expo-router";
 import { useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -43,9 +43,10 @@ export default function CreateListScreen() {
   };
 
   return (
-    <ScreenWrapper header={{ title: "New list", backHref: "/profile", className: "mb-5" }}>
+    <ScreenWrapper header={{ title: "New list", inline: Platform.OS === "ios", backHref: "/profile", className: "mb-5" }}>
       <PageScrollView
         className="flex-1"
+        contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "never" : "automatic"}
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"

@@ -497,7 +497,7 @@ function WatchlistGroup({
           <Text className="text-[15px] font-title" style={{ color: accent }}>Show more</Text>
           <Ionicons name="chevron-down" size={16} color={accent} />
         </Pressable>
-      ) : hasMore || loading ? (
+      ) : loading ? (
         <View className="items-center pt-4">
           <BrandLoader compact />
         </View>
@@ -1803,6 +1803,9 @@ export function HomeScreen() {
   });
   const isNotStartedPageLoading =
     activeTab === "watchlist" && notStartedFeed === undefined && stableNotStartedFeed !== undefined;
+  const showNotStartedLoader = useDelayedLoading(
+    isNotStartedPageLoading && notStartedVisibleCount >= notStartedSectionWatchlist.length
+  );
   // Haven't started is the last Home section, so it grows as the reader
   // scrolls instead of asking for a Show more press (ADR-0066).
   // Includes the tab and measured grid so the check re-runs once the scroll
@@ -1814,64 +1817,62 @@ export function HomeScreen() {
     notStartedSectionWatchlist.length > 0;
   const canLoadMoreNotStartedSection = isNotStartedSectionRendered && notStartedPagination.hasMore;
   const homeWatchlistScrollRef = useRef<ScrollView>(null);
+  // FlashList's onEndReached measures the main grid, excluding its footer.
+  // The last group lives inside that footer, so use the full scroll extent.
+  const watchlistMetrics = useRef({ scrollOffset: 0, viewportLength: 0, contentLength: 0 });
   const notStartedLoadPendingRef = useRef(false);
-  const loadMoreNotStartedSection = useCallback(() => {
-    if (!canLoadMoreNotStartedSection || notStartedLoadPendingRef.current) {
-      return;
-    }
-
-    notStartedLoadPendingRef.current = true;
-    setNotStartedVisibleCount((count) => count + secondarySectionPageSize);
-  }, [canLoadMoreNotStartedSection, secondarySectionPageSize]);
   const loadMoreNotStartedSectionNearScrollEnd = useCallback(
     (event?: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (!isWeb || !canLoadMoreNotStartedSection) {
+      if (event) {
+        const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+        watchlistMetrics.current = {
+          scrollOffset: contentOffset.y,
+          viewportLength: layoutMeasurement.height,
+          contentLength: contentSize.height,
+        };
+      }
+      if (!canLoadMoreNotStartedSection || isNotStartedPageLoading || notStartedLoadPendingRef.current) {
         return;
       }
 
-      // The live node gives fresh metrics after a commit. A scroll event
-      // carries its own metrics if the ref has not attached yet.
-      const scrollNode = homeWatchlistScrollRef.current?.getScrollableNode?.() as
-        | HTMLElement
-        | null
-        | undefined;
-      const scrollEvent = event?.nativeEvent;
+      const scrollNode = isWeb ? homeWatchlistScrollRef.current?.getScrollableNode?.() as HTMLElement | null : null;
       const metrics = scrollNode
         ? {
             scrollOffset: scrollNode.scrollTop,
             viewportLength: scrollNode.clientHeight,
             contentLength: scrollNode.scrollHeight,
           }
-        : scrollEvent
-          ? {
-              scrollOffset: scrollEvent.contentOffset.y,
-              viewportLength: scrollEvent.layoutMeasurement.height,
-              contentLength: scrollEvent.contentSize.height,
-            }
-          : null;
-      if (!metrics || !isNearScrollEnd(metrics)) {
+        : watchlistMetrics.current;
+      if (!isNearScrollEnd(metrics)) {
         return;
       }
 
-      loadMoreNotStartedSection();
+      notStartedLoadPendingRef.current = true;
+      setNotStartedVisibleCount((count) => count + secondarySectionPageSize);
     },
-    [canLoadMoreNotStartedSection, isWeb, loadMoreNotStartedSection]
+    [canLoadMoreNotStartedSection, isNotStartedPageLoading, isWeb, secondarySectionPageSize]
   );
-  useEffect(() => {
-    // A committed page or newly resolved feed rows release the pending load.
-    // Reading the DOM forces fresh layout, so a page that is still shorter
-    // than the viewport keeps filling without waiting for another scroll event.
-    notStartedLoadPendingRef.current = false;
+  const onWatchlistSizeChange = useCallback((_: number, height: number) => {
+    watchlistMetrics.current.contentLength = height;
     loadMoreNotStartedSectionNearScrollEnd();
-  }, [loadMoreNotStartedSectionNearScrollEnd, notStartedSectionWatchlist.length, notStartedVisibleCount]);
-  const handleWatchlistEndReached = useCallback(() => {
-    if (canLoadMoreNotStartedSection) {
-      loadMoreNotStartedSection();
-      return;
+  }, [loadMoreNotStartedSectionNearScrollEnd]);
+  useLayoutEffect(() => {
+    notStartedLoadPendingRef.current = false;
+    // The DOM can be measured immediately. Native sends its new height
+    // after layout, so never request a second page from the old height.
+    if (isWeb) loadMoreNotStartedSectionNearScrollEnd();
+  }, [isWeb, loadMoreNotStartedSectionNearScrollEnd, notStartedSectionWatchlist.length, notStartedVisibleCount]);
+  useEffect(() => {
+    // The reader may have caught up with a pending request and stopped
+    // scrolling. Recheck the last measured position when that request settles.
+    if (!isWeb && !isNotStartedPageLoading) loadMoreNotStartedSectionNearScrollEnd();
+  }, [isNotStartedPageLoading, isWeb, loadMoreNotStartedSectionNearScrollEnd]);
+  useEffect(() => {
+    if (activeTab !== "watchlist") {
+      watchlistMetrics.current.scrollOffset = 0;
+      watchlistMetrics.current.contentLength = 0;
     }
-
-    loadMoreWatchlist();
-  }, [canLoadMoreNotStartedSection, loadMoreNotStartedSection, loadMoreWatchlist]);
+  }, [activeTab]);
   const autoPausedRows = useMemo(
     () => chunkItems(visiblePausedSectionItems, columns),
     [visiblePausedSectionItems, columns]
@@ -1975,11 +1976,12 @@ export function HomeScreen() {
   const caughtUpSaying = useMemo(() => pickCaughtUpSaying(), []);
   const hasNothingLeftInMainList =
     !isWatchlistVisualLoading && filteredWatchlist.length === 0 && !hasMoreWatchlist;
-  const hasNothingOnHome =
-    hasNothingLeftInMainList &&
-    watchingWithOthersSectionWatchlist.length === 0 &&
-    pausedSectionWatchlist.length === 0 &&
-    notStartedSectionWatchlist.length === 0;
+  // With groups below the active grid, only its Load more button may grow
+  // that grid. FlashList can fire onEndReached while reading the last group,
+  // which would insert rows above the reader and move their place.
+  const hasWatchlistGroups = watchingWithOthersSectionWatchlist.length > 0 ||
+    pausedSectionWatchlist.length > 0 || notStartedSectionWatchlist.length > 0;
+  const hasNothingOnHome = hasNothingLeftInMainList && !hasWatchlistGroups;
   // Unfiltered feeds still hold caught-up shows, so an empty set means nothing is tracked yet.
   const hasNoTrackedShows = watchlistItems.length === 0;
   const caughtUpEyebrow =
@@ -2071,7 +2073,7 @@ export function HomeScreen() {
           kind="queued"
           title="Haven’t started"
           {...notStartedPagination}
-          loading={isNotStartedPageLoading}
+          loading={showNotStartedLoader}
           rows={notStartedRows}
           width={effectiveWidth}
           columns={columns}
@@ -2117,6 +2119,7 @@ export function HomeScreen() {
     <ScreenWrapper
       header={{
         title: "Home",
+        showBrandMark: true,
         eyebrow: activeTab === "watchlist" ? "Today" : "Calendar",
         icon: activeTab === "watchlist" ? "sparkles-outline" : "calendar-outline",
         rightLabel: homeHeaderRightLabel,
@@ -2135,7 +2138,10 @@ export function HomeScreen() {
           flex: 1,
           ...(isWeb && swipeBetweenViews ? { touchAction: "pan-y pinch-zoom" } : {}),
         }}
-        onLayout={(e) => setGridWidth(pageGridWidth(e.nativeEvent.layout.width))}
+        onLayout={(e) => {
+          watchlistMetrics.current.viewportLength = e.nativeEvent.layout.height;
+          setGridWidth(pageGridWidth(e.nativeEvent.layout.width));
+        }}
         {...homeSwipeHandlers}
       >
         {gridWidth > 0 ? (
@@ -2179,7 +2185,7 @@ export function HomeScreen() {
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
                 showsVerticalScrollIndicator={false}
                 onScroll={loadMoreNotStartedSectionNearScrollEnd}
-                onContentSizeChange={() => loadMoreNotStartedSectionNearScrollEnd()}
+                onContentSizeChange={onWatchlistSizeChange}
                 scrollEventThrottle={16}
               >
                 {watchlistHeader}
@@ -2244,7 +2250,9 @@ export function HomeScreen() {
                 renderItem={renderWatchlistItem}
                 numColumns={columns}
                 ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
-                onEndReached={shouldRenderFullWatchlistSkeleton ? undefined : handleWatchlistEndReached}
+                onScroll={loadMoreNotStartedSectionNearScrollEnd}
+                onContentSizeChange={onWatchlistSizeChange}
+                onEndReached={shouldRenderFullWatchlistSkeleton || hasWatchlistGroups ? undefined : loadMoreWatchlist}
                 onEndReachedThreshold={0.4}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}

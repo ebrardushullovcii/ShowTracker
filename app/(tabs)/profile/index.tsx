@@ -14,6 +14,7 @@ import {
   ScrollView,
   Text,
   type TextInput,
+  type ViewStyle,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -26,7 +27,7 @@ import { PosterCardTitle } from "@/components/PosterCardTitle";
 import { CountBadge } from "@/components/CountBadge";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, PageScrollView, usePageTopOffset } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageBanner, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { toHttpsImageUrl } from "@/lib/image-url";
@@ -267,10 +268,12 @@ function SectionHeader({ title, actionHref }: { title: string; actionHref: strin
   );
 }
 
+const FAVORITES_GAP = 10;
+
 function Favorites({ title, items, isDesktop }: { title: string; items: RailItem[]; isDesktop: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [width, setWidth] = useState(0);
-  const columns = Math.max(2, Math.floor((width + 10) / (isDesktop ? 142 : 116)));
+  const columns = Math.max(2, Math.floor((width + FAVORITES_GAP) / (isDesktop ? 142 : 106)));
   const canExpand = items.length > columns;
   const open = expanded && canExpand;
   if (!items.length) return null;
@@ -300,7 +303,7 @@ function Favorites({ title, items, isDesktop }: { title: string; items: RailItem
         items={items}
         emptyMessage=""
         isDesktop={isDesktop}
-        gridWidth={open ? Math.floor((width + 10) / columns) - 10 : undefined}
+        gridWidth={open ? Math.floor((width - (columns - 1) * FAVORITES_GAP) / columns) : undefined}
       />
     </View>
   );
@@ -350,10 +353,22 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
           : "overflow-hidden rounded-[22px] bg-bg-surface"
       }
     >
-      <LinearGradient
-        colors={["#35191e", "#21171b", "#18181b"]}
-        style={{ padding: 18, ...(isDesktop && { flex: 1, justifyContent: "center" as const }) }}
-      >
+      {isDesktop ? (
+        <LinearGradient
+          colors={["#35191e", "#23191d", "#18181b"]}
+          locations={[0, 0.48, 1]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0.72, y: 0.72 }}
+          style={{ position: "absolute", inset: 0 }}
+        />
+      ) : null}
+      <View style={isDesktop ? { padding: 24, flex: 1, justifyContent: "center" } : { padding: 18 }}>
+        {isMobile ? (
+          <LinearGradient
+            colors={["#35191e", "#21171b", "#18181b"]}
+            style={{ position: "absolute", inset: 0 }}
+          />
+        ) : null}
         <View className="flex-row items-center gap-2">
           <Ionicons name="time-outline" size={18} color="#f87171" />
           <Text className="text-[13px] font-semibold text-zinc-300">Total watch time</Text>
@@ -373,14 +388,14 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
         <View className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
           <View className="h-full rounded-full bg-primary" style={{ width: `${Math.min(pct, 100)}%` }} />
         </View>
-      </LinearGradient>
-      <View style={isDesktop ? { flex: 1, justifyContent: "center" } : undefined}>
+      </View>
+      <View style={isDesktop ? { flex: 1, paddingHorizontal: 8, paddingVertical: 8, justifyContent: "center" } : undefined}>
         {mediaMetrics
           .filter((metric) => metric.count > 0 || metric.value !== "0min")
-          .map((metric) => (
+          .map((metric, index) => (
             <View
               key={metric.title}
-              className="mx-4 min-h-14 flex-row flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/10 py-2"
+              className={`mx-4 min-h-14 flex-row flex-wrap items-center gap-x-3 gap-y-1 py-2 ${isMobile || index > 0 ? "border-t border-white/10" : ""}`}
             >
               <View className="flex-row items-center gap-2">
                 <Ionicons name={metric.icon} size={17} color="#a1a1aa" />
@@ -395,7 +410,7 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
               </Text>
             </View>
           ))}
-        <View className="flex-row flex-wrap items-center justify-between gap-2 bg-white/5 px-4 py-3">
+        <View className={`flex-row flex-wrap items-center justify-between gap-2 ${isDesktop ? "mx-4 min-h-14 border-t border-white/10 py-2" : "bg-white/5 px-4 py-3"}`}>
           <View className="flex-row items-center gap-1.5">
             <Ionicons name="flame" size={16} color="#f87171" />
             <Text className="text-sm text-zinc-300">Current streak</Text>
@@ -467,23 +482,25 @@ function PosterRail({
       </Pressable>
     );
 
-    if (!item.routeId) {
-      return <View key={item.key}>{card}</View>;
-    }
-
+    // Native context menus may add siblings next to the trigger. Keep the
+    // poster and its menu in one cell so only posters consume grid gaps.
     return (
-      <PosterQuickActions key={item.key} routeId={item.routeId} title={item.title} tracked>
-        {card}
-      </PosterQuickActions>
+      <View key={item.key} style={{ width: posterWidth }}>
+        {item.routeId ? (
+          <PosterQuickActions routeId={item.routeId} title={item.title} tracked>
+            {card}
+          </PosterQuickActions>
+        ) : card}
+      </View>
     );
   });
-  if (gridWidth) return <View className="flex-row flex-wrap gap-2.5">{cards}</View>;
+  if (gridWidth) return <View className="flex-row flex-wrap" style={{ gap: FAVORITES_GAP }}>{cards}</View>;
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       className="-mx-page-gutter"
-      contentContainerStyle={{ gap: 10, paddingHorizontal: 16 }}
+      contentContainerStyle={{ gap: FAVORITES_GAP, paddingHorizontal: 16 }}
     >
       {cards}
     </ScrollView>
@@ -493,7 +510,6 @@ function PosterRail({
 export default function ProfileScreen() {
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= 1024;
-  const topOffset = usePageTopOffset();
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [draftUsername, setDraftUsername] = useState("");
@@ -841,6 +857,8 @@ export default function ProfileScreen() {
       contentClassName="px-0"
       header={{
         title: "Profile",
+        eyebrow: "Account",
+        icon: "person-outline",
         iosAction: {
           type: "button",
           label: "Settings",
@@ -862,14 +880,12 @@ export default function ProfileScreen() {
     >
       <PageScrollView
         className="flex-1"
+        style={Platform.OS === "web" && !isDesktop ? { overscrollBehaviorY: "none" } as ViewStyle : undefined}
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
         showsVerticalScrollIndicator={false}
         onScroll={onProfileScroll}
       >
-        <View
-          className={isDesktop ? "overflow-hidden bg-[#23171b]" : ""}
-          style={isDesktop ? { height: 284 } : { marginTop: topOffset, height: 198 - topOffset }}
-        >
+        <PageBanner height={198}>
           {heroBackdropUrl ? (
             <View className={isDesktop ? "absolute top-0 h-full w-full max-w-[920px] self-center" : "absolute inset-0"}>
               <Image source={{ uri: heroBackdropUrl }} className="absolute inset-0" resizeMode="cover" />
@@ -889,11 +905,11 @@ export default function ProfileScreen() {
             style={{ flex: 1 }}
           />
           {isDesktop ? (
-            <View className="absolute inset-x-0 top-0 px-page-gutter">
+            <View className="absolute inset-x-0 top-4 px-page-gutter">
               <PageHeading />
             </View>
           ) : null}
-        </View>
+        </PageBanner>
 
         <View
           className="-mt-6 rounded-t-[28px] bg-bg-base px-page-gutter"

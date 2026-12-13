@@ -94,11 +94,11 @@ function RootLayoutContent() {
               >
                 <Stack.Protected guard={!isSigningOut}>
                   <Stack.Screen name="(tabs)" />
-                  {/* A modal that gains its header after mounting recreates the entire screen on iOS. */}
                   <Stack.Screen
-                    name="find"
-                    options={Platform.OS === "ios" ? { ...nativeInlineOptions, presentation: "modal", title: "Search" } : undefined}
+                    name="list/create"
+                    options={Platform.OS === "ios" ? { ...nativeInlineOptions, title: "New list" } : undefined}
                   />
+                  <Stack.Screen name="find" options={{ ...SHEET_ROUTE_OPTIONS, title: "Search" }} />
                   <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
                   <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
                 </Stack.Protected>

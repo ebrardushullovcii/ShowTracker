@@ -41,9 +41,38 @@ test("small phone viewports still preload at least the minimum distance", () => 
 });
 
 test("hidden or unmeasured scroll views never trigger a load", () => {
+  assert.equal(isNearScrollEnd({ scrollOffset: 0, viewportLength: 800, contentLength: 0 }), false);
   assert.equal(isNearScrollEnd({ scrollOffset: 0, viewportLength: 0, contentLength: 0 }), false);
   assert.equal(isNearScrollEnd({ scrollOffset: 0, viewportLength: 0, contentLength: 2000 }), false);
   assert.equal(isNearScrollEnd({ scrollOffset: Number.NaN, viewportLength: 800, contentLength: 900 }), false);
+});
+
+test("reaching the grid end does not exhaust a growing footer", () => {
+  const grid = { viewportLength: 800, scrollOffset: 4200 };
+  assert.equal(isNearScrollEnd({ ...grid, contentLength: 5000 + 1800 }), false);
+  assert.equal(isNearScrollEnd({ ...grid, scrollOffset: 5800, contentLength: 6800 }), true);
+  assert.equal(isNearScrollEnd({ ...grid, scrollOffset: 5800, contentLength: 7700 }), false);
+  assert.equal(isNearScrollEnd({ ...grid, scrollOffset: 6900, contentLength: 7700 }), true);
+});
+
+test("the last six-card page, a partial page and the server limit all settle", () => {
+  for (const total of [0, 6, 10, 24, 25, 36, 59, 120]) {
+    let visible = 6;
+    for (;;) {
+      const queryLimit = getSectionQueryLimit(visible, 6);
+      const loaded = Math.min(total, queryLimit);
+      const page = getSectionPagination({
+        visibleCount: visible, sectionLength: loaded, loadedFeedLength: loaded, queryLimit,
+      });
+      if (!page.hasMore) {
+        assert.equal(Math.min(loaded, visible), total);
+        assert.equal(page.count, String(total));
+        break;
+      }
+      assert.ok(visible < total);
+      visible += 6;
+    }
+  }
 });
 
 test("each section query stays two pages ahead of its own visible rows", () => {

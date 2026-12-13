@@ -1,4 +1,5 @@
 import { SearchShortcuts } from "@/components/SearchShortcuts";
+import { ExpandingSearch } from "@/components/ExpandingSearch";
 import { FilterControls } from "@/components/FilterControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { router, useNavigation } from "expo-router";
@@ -162,7 +163,7 @@ function matchesAnimeFilterSet(show: NormalizedShow, filters: AniListFilterParam
   return true;
 }
 
-export function SearchScreen() {
+export function SearchScreen({ fromY }: { fromY?: number }) {
   const [query, setQuery] = useState("");
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
@@ -179,8 +180,11 @@ export function SearchScreen() {
 
   const input = useRef<TextInput>(null);
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, undefined>>>();
+  const focusExpandedField = useCallback(() => {
+    if (!isWeb && navigation.isFocused()) input.current?.focus();
+  }, [isWeb, navigation]);
   useEffect(() => {
-    if (Platform.OS !== "ios") return;
+    if (Platform.OS !== "ios" || fromY !== undefined) return;
     // Let UIKit finish presenting the sheet before the keyboard resizes it.
     // Only focus on first presentation, never when returning from a result.
     const unsubscribe = navigation.addListener("transitionEnd", ({ data }) => {
@@ -189,7 +193,7 @@ export function SearchScreen() {
       input.current?.focus();
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [fromY, navigation]);
   useOnTabReselect(useCallback(() => input.current?.focus(), []));
   const { recent, remember } = useRecentSearches();
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -376,10 +380,127 @@ export function SearchScreen() {
     setSelectedGenres((prev) => (prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]));
   };
 
+  const field = (
+    <FilterControls
+      className={isDesktop ? "min-w-0 flex-1" : "mb-3"}
+      search={{
+        value: query,
+        inputRef: input,
+        onChangeText: changeQuery,
+        onSubmit: submit,
+        autoFocus: isWeb || (fromY === undefined && Platform.OS !== "ios"),
+        placeholder: people ? "Search people…" : width < 390 ? "Titles or people…" : "Search titles or people…",
+      }}
+      hideFilters={people}
+      resultLabel={isLoading ? undefined : resultLabel}
+      genres={genreOptions}
+      selectedGenres={selectedGenres}
+      onToggleGenre={toggleGenre}
+      onClearGenres={() => setSelectedGenres([])}
+      years={yearOptions}
+      selectedYear={selectedYear}
+      onSelectYear={setSelectedYear}
+      ratings={ratingOptions}
+      selectedRating={selectedRating}
+      onSelectRating={setSelectedRating}
+      statuses={statusOptions}
+      selectedStatus={selectedStatus}
+      onSelectStatus={setSelectedStatus}
+      hasActiveFilters={hasActiveFilters}
+      onClearAll={clearFilters}
+    />
+  );
+  const scopes = (
+    <SegmentedControl
+      options={
+        isCompactLayout
+          ? filterOptions.map((o) => (o.value === "tv" ? { ...o, label: "TV" } : o))
+          : filterOptions
+      }
+      value={people ? "people" : filter}
+      onValueChange={(newFilter) => {
+        setPeople(newFilter === "people");
+        if (newFilter === "people") return;
+        if (newFilter !== filter) clearFilters();
+        setFilter(newFilter);
+      }}
+      className={isDesktop ? "w-[500px]" : "mb-3"}
+      compact={isCompactLayout}
+    />
+  );
+  const messages = !people && !showShortcuts && (
+    <>
+      {resultLabel && (!hasActiveFilters || isLoading) ? (
+        <View className="mb-2 flex-row items-center justify-between">
+          <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
+          {isLoading ? <BrandLoader compact /> : null}
+        </View>
+      ) : null}
+
+      {error ? (
+        <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-3">
+          <Text className="text-sm text-warning">{error}</Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const resultsView = showShortcuts ? (
+    <SearchShortcuts desktop={isDesktop} scope={people ? "people" : filter} columns={columns} onSearch={submit} />
+  ) : people ? (
+    <PeopleSearch query={debouncedQuery} onOpen={onResultOpen} />
+  ) : (
+    <FlashList
+      data={results}
+      ListHeaderComponent={
+        filter === "all" && !hasActiveFilters && debouncedQuery.length >= 2 ? (
+          <PeopleSearch preview={preview} query={debouncedQuery} seeAll={() => setPeople(true)} onOpen={onResultOpen} />
+        ) : null
+      }
+      key={`search-grid-${columns}-${filter}-${debouncedQuery}`}
+      numColumns={columns}
+      keyExtractor={(item) => `${item.id}-${item.mediaType}`}
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+      showsVerticalScrollIndicator={false}
+      ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
+      contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
+      renderItem={({ item, index }) => (
+        <View style={getPosterGridCellStyle(index, columns)}>
+          <MediaPosterCard
+            show={item}
+            onOpen={onResultOpen}
+            routeId={createShowRouteId(item)}
+            className="w-full"
+            posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
+          />
+        </View>
+      )}
+      ListEmptyComponent={
+        !isLoading && !error && !preview.length && (debouncedQuery || hasActiveFilters) ? (
+          <View className="mt-2 px-1 py-3">
+            <Text className="text-sm text-text-secondary">No matching titles.</Text>
+          </View>
+        ) : null
+      }
+    />
+  );
+
+  if (fromY !== undefined) {
+    return (
+      <ExpandingSearch fromY={fromY} field={field} onExpanded={focusExpandedField}>
+        {scopes}
+        {messages}
+        {resultsView}
+      </ExpandingSearch>
+    );
+  }
+
   return (
     <ScreenWrapper
       header={{
         title: "Search",
+        eyebrow: "Catalog",
         inline: true,
         backHref: isDesktop || Platform.OS === "ios" ? undefined : "/discover",
         iosAction: {
@@ -399,111 +520,13 @@ export function SearchScreen() {
     >
       <View className="pb-2">
         <PageHeading />
-        <View className={isDesktop ? "mb-4 w-full max-w-[1180px] flex-row items-start gap-5" : ""}>
-          <FilterControls
-            className={isDesktop ? "min-w-0 flex-1" : "mb-3"}
-            search={{
-              value: query,
-              inputRef: input,
-              onChangeText: changeQuery,
-              onSubmit: submit,
-              autoFocus: Platform.OS !== "ios",
-              placeholder: people ? "Search people…" : "Search titles or people…",
-            }}
-            hideFilters={people}
-            resultLabel={isLoading ? undefined : resultLabel}
-            genres={genreOptions}
-            selectedGenres={selectedGenres}
-            onToggleGenre={toggleGenre}
-            onClearGenres={() => setSelectedGenres([])}
-            years={yearOptions}
-            selectedYear={selectedYear}
-            onSelectYear={setSelectedYear}
-            ratings={ratingOptions}
-            selectedRating={selectedRating}
-            onSelectRating={setSelectedRating}
-            statuses={statusOptions}
-            selectedStatus={selectedStatus}
-            onSelectStatus={setSelectedStatus}
-            hasActiveFilters={hasActiveFilters}
-            onClearAll={clearFilters}
-          />
-          <SegmentedControl
-            options={
-              isCompactLayout
-                ? filterOptions.map((o) => (o.value === "tv" ? { ...o, label: "TV" } : o))
-                : filterOptions
-            }
-            value={people ? "people" : filter}
-            onValueChange={(newFilter) => {
-              setPeople(newFilter === "people");
-              if (newFilter === "people") return;
-              if (newFilter !== filter) clearFilters();
-              setFilter(newFilter);
-            }}
-            className={isDesktop ? "w-[500px]" : "mb-3"}
-            compact={isCompactLayout}
-          />
+        <View className={isDesktop ? "mb-4 w-full flex-row items-start gap-4" : ""}>
+          {field}
+          {scopes}
         </View>
-
-        {!people && !showShortcuts && (
-          <>
-            {resultLabel && (!hasActiveFilters || isLoading) ? (
-              <View className="mb-2 flex-row items-center justify-between">
-                <Text className="text-sm font-medium text-text-secondary">{resultLabel}</Text>
-                {isLoading ? <BrandLoader compact /> : null}
-              </View>
-            ) : null}
-
-            {error ? (
-              <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-3">
-                <Text className="text-sm text-warning">{error}</Text>
-              </View>
-            ) : null}
-          </>
-        )}
+        {messages}
       </View>
-
-      {showShortcuts ? (
-        <SearchShortcuts onSearch={submit} />
-      ) : people ? (
-        <PeopleSearch query={debouncedQuery} onOpen={onResultOpen} />
-      ) : (
-        <FlashList
-          data={results}
-          ListHeaderComponent={
-            filter === "all" && !hasActiveFilters && debouncedQuery.length >= 2 ? (
-              <PeopleSearch preview={preview} query={debouncedQuery} seeAll={() => setPeople(true)} onOpen={onResultOpen} />
-            ) : null
-          }
-          key={`search-grid-${columns}-${filter}-${debouncedQuery}`}
-          numColumns={columns}
-          keyExtractor={(item) => `${item.id}-${item.mediaType}`}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-          showsVerticalScrollIndicator={false}
-          ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
-          contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
-          renderItem={({ item, index }) => (
-            <View style={getPosterGridCellStyle(index, columns)}>
-              <MediaPosterCard
-                show={item}
-                onOpen={onResultOpen}
-                routeId={createShowRouteId(item)}
-                className="w-full"
-                posterClassName={isDesktop ? "aspect-[2/3]" : isCompactLayout ? "h-48" : isWeb ? "h-56" : "h-64"}
-              />
-            </View>
-          )}
-          ListEmptyComponent={
-            !isLoading && !error && !preview.length && (debouncedQuery || hasActiveFilters) ? (
-              <View className="mt-2 px-1 py-3">
-                <Text className="text-sm text-text-secondary">No matching titles.</Text>
-              </View>
-            ) : null
-          }
-        />
-      )}
+      {resultsView}
     </ScreenWrapper>
   );
 }

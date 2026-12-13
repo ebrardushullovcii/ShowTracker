@@ -19,6 +19,7 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Text,
   View,
   useWindowDimensions,
   type ScrollViewProps,
@@ -43,7 +44,12 @@ import { glass, nativeInlineOptions, nativePageOptions } from "@/components/TabS
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
-type Heading = PageIntroProps & { backHref?: Href; inline?: boolean; iosAction?: NativeStackHeaderItemButton };
+type Heading = PageIntroProps & {
+  backHref?: Href;
+  inline?: boolean;
+  iosAction?: NativeStackHeaderItemButton;
+  showBrandMark?: boolean;
+};
 type PageContext = {
   header: Heading;
   desktop: boolean;
@@ -68,6 +74,25 @@ export function pageGridWidth(width: number) {
 export function usePageTopOffset() {
   const height = useContext(HeaderHeightContext);
   return ios ? -(height ?? 0) : 0;
+}
+
+// The artwork starts behind the navigation bar. A pull moves its centre up
+// by half the extra height, keeping its top fixed and bottom on the panel.
+export function PageBanner({ children, height }: PropsWithChildren<{ height: number }>) {
+  const page = useContext(Page);
+  const offset = page?.offset;
+  const rest = usePageTopOffset();
+  const fullHeight = height - rest;
+  const stretch = useAnimatedStyle(() => {
+    const pull = ios && offset ? Math.max(0, rest - offset.value) : 0;
+    return { transform: [{ translateY: -pull / 2 }, { scale: 1 + pull / fullHeight }] };
+  });
+  if (page?.desktop) return <View className="h-[284px] overflow-hidden bg-[#23171b]">{children}</View>;
+  return (
+    <Animated.View style={[{ marginTop: rest, height: fullHeight }, stretch]}>
+      {children}
+    </Animated.View>
+  );
 }
 
 // This stays in the list, so all filters and secondary controls can scroll out.
@@ -159,8 +184,48 @@ function DesktopTitle({ header, offset }: PageContext) {
   );
 }
 
+// Keep the mark out of the measured word so the compact title centres by
+// itself. The icon's transparent padding puts the red ink at the 16pt gutter.
+const markSpace = 41;
+const wordmarkSize = 30;
+function MobileLabel({ header, progress }: { header: Heading; progress: SharedValue<number> }) {
+  const fade = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - progress.value * 2) }));
+  return (
+    <>
+      {header.showBrandMark ? (
+        <Animated.Image
+          accessible={false}
+          aria-hidden
+          source={require("../assets/showtracker-mark.png")}
+          resizeMode="contain"
+          fadeDuration={0}
+          style={[styles.mark, fade]}
+        />
+      ) : null}
+      <Text
+        accessibilityRole="header"
+        accessibilityLabel={header.title}
+        numberOfLines={1}
+        maxFontSizeMultiplier={ios ? 1.15 : 1.25}
+        style={[styles.title, header.showBrandMark && { fontSize: wordmarkSize }]}
+      >
+        {header.showBrandMark ? "ShowTracker" : header.title}
+      </Text>
+    </>
+  );
+}
+
+function labelTransform(width: number, labelWidth: number, branded: boolean, t: number) {
+  "worklet";
+  const start = branded ? markSpace : 0;
+  const end = (width - labelWidth) / 2 - gutter;
+  const compactScale = branded ? 17 / wordmarkSize : 0.5;
+  return [{ translateX: start + (end - start) * t }, { scale: 1 - (1 - compactScale) * t }];
+}
+
 function FloatingTitle({ header, offset, space }: PageContext) {
-  const { title, leftSlot, rightSlot, backHref, inline } = header;
+  const { leftSlot, rightSlot, backHref, inline } = header;
+  const branded = !!header.showBrandMark;
   const reduce = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
   const [titleWidth, setTitleWidth] = useState(0);
@@ -170,9 +235,8 @@ function FloatingTitle({ header, offset, space }: PageContext) {
     const t = reduce ? (p >= 0.5 ? 1 : 0) : p;
     return {
       transform: [
-        { translateX: ((barWidth - titleWidth) / 2 - 16) * t },
         { translateY: (1 - t) * (travel - 8) },
-        { scale: 1 - t * 0.5 },
+        ...labelTransform(barWidth, titleWidth, branded, t),
       ],
     };
   });
@@ -192,16 +256,13 @@ function FloatingTitle({ header, offset, space }: PageContext) {
           {leftSlot ?? <AppBackButton fallbackHref={backHref} />}
         </View>
       ) : null}
-      <Animated.Text
+      <Animated.View
         pointerEvents="none"
-        accessibilityRole="header"
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.25}
         onLayout={(e) => setTitleWidth(e.nativeEvent.layout.width)}
-        style={[styles.title, { maxWidth: rightSlot && !backHref ? "64%" : "89%" }, titleStyle]}
+        style={[styles.label, { maxWidth: rightSlot && !backHref ? "64%" : "89%" }, titleStyle]}
       >
-        {title}
-      </Animated.Text>
+        <MobileLabel header={header} progress={edge} />
+      </Animated.View>
       {rightSlot ? <Animated.View style={[styles.action, actionStyle]}>{rightSlot}</Animated.View> : null}
     </View>
   );
@@ -209,9 +270,9 @@ function FloatingTitle({ header, offset, space }: PageContext) {
 
 const styles = StyleSheet.create({
   bar: { position: "absolute", top: 0, left: 0, right: 0, justifyContent: "center" },
+  label: { marginLeft: gutter, alignSelf: "flex-start" },
+  mark: { position: "absolute", left: -markSpace - 4, top: "50%", marginTop: -12, width: 39, height: 26 },
   title: {
-    marginLeft: 16,
-    alignSelf: "flex-start",
     fontSize: 34,
     lineHeight: 42,
     color: "#fafafa",
@@ -239,27 +300,24 @@ function EmptyTitle() {
 // A single label moves between the two positions. Keeping it outside UIKit's
 // left button means it can reach the center without getting clipped or asking
 // UIKit to reserve space for a second (invisible) title.
-function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<number> }) {
+function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset">) {
+  const branded = !!header.showBrandMark;
   const reduce = useReducedMotion();
   const [labelWidth, setLabelWidth] = useState(0);
   const { width } = useWindowDimensions();
   const { top } = useSafeAreaInsets();
   const toolbarBottom = -usePageTopOffset();
   const height = Math.max(44, Math.min(58, toolbarBottom - top));
+  const progress = useDerivedValue(() => Math.min(1, Math.max(0, offset.value / 52)));
   const transition = useAnimatedStyle(() => {
-    const progress = Math.min(1, Math.max(0, offset.value / 52));
-    const t = reduce ? (progress >= 0.5 ? 1 : 0) : progress * progress * (3 - 2 * progress);
-    return {
-      transform: [
-        { translateX: ((width - labelWidth) / 2 - gutter) * t },
-        { scale: 1 - 0.5 * t },
-      ],
-    };
+    const p = progress.value;
+    const t = reduce ? (p >= 0.5 ? 1 : 0) : p * p * (3 - 2 * p);
+    return { transform: labelTransform(width, labelWidth, branded, t) };
   });
   const barTop = Math.max(top, toolbarBottom - height);
-  // The material is strongest through 60% of the mask. Keep large text
-  // (including Discover's featured title) soft until it clears the label.
-  const edgeHeight = (barTop + height / 2 + 17) / 0.6;
+  // Start feathering just above the title's centre. Leave artwork below
+  // the bar unfiltered apart from a short, soft transition.
+  const edgeHeight = barTop + height + 32;
   // Moving the feather keeps the banner clear at rest. Opacity on a parent
   // of UIVisualEffectView would interrupt live background sampling.
   const edge = useAnimatedStyle(() => {
@@ -273,20 +331,17 @@ function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<
         {TitleMaterial ? <TitleMaterial style={StyleSheet.absoluteFill} /> : (
           <LinearGradient
             style={StyleSheet.absoluteFill}
-            colors={["#09090bf5", "#09090bf5", "#09090b00"]}
-            locations={[0, 0.62, 1]}
+            colors={["#09090bed", "#09090be0", "#09090b00"]}
+            locations={[0, 0.61, 1]}
           />
         )}
       </Animated.View>
-      <Animated.Text
-        accessibilityRole="header"
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.15}
+      <Animated.View
         onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
-        style={[styles.title, { maxWidth: "72%" }, transition]}
+        style={[styles.label, { maxWidth: "72%" }, transition]}
       >
-        {title}
-      </Animated.Text>
+        <MobileLabel header={header} progress={progress} />
+      </Animated.View>
     </View>
   );
 }
@@ -316,7 +371,7 @@ function NativeTitle({ header, offset }: PageContext) {
   return (
     <>
       <Stack.Screen options={options} />
-      {collapsing ? <NativeBarTitle title={title} offset={distance} /> : null}
+      {collapsing ? <NativeBarTitle header={header} offset={distance} /> : null}
     </>
   );
 }
