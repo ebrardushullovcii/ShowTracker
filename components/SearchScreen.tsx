@@ -1,7 +1,7 @@
 import { SearchShortcuts } from "@/components/SearchShortcuts";
 import { FilterControls } from "@/components/FilterControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigation } from "expo-router";
+import { router, useNavigation } from "expo-router";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { Keyboard, Platform, Text, View, useWindowDimensions, type TextInput } from "react-native";
 import { FlashList } from "@shopify/flash-list";
@@ -381,7 +381,13 @@ export function SearchScreen() {
       header={{
         title: "Search",
         inline: true,
-        backHref: isDesktop ? undefined : "/discover",
+        backHref: isDesktop || Platform.OS === "ios" ? undefined : "/discover",
+        iosAction: {
+          type: "button",
+          label: "Close search",
+          icon: { type: "sfSymbol", name: "xmark" },
+          onPress: () => router.canGoBack() ? router.back() : router.replace("/discover"),
+        },
         subtitle: "Find shows, anime, movies and the people behind them",
         icon: "search-outline",
         className: "mb-4",

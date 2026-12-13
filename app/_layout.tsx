@@ -16,6 +16,7 @@ import { SignOutProvider, useSignOut } from "@/components/SignOutProvider";
 import { AuthGate } from "@/components/AuthGate";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { Sidebar } from "@/components/Sidebar";
+import { nativeInlineOptions } from "@/components/TabStack";
 import { RecentSearchProvider } from "@/hooks/use-recent-searches";
 import { TabReselectProvider } from "@/hooks/use-tab-reselect";
 import { WatchlistPushProvider } from "@/components/WatchlistPush";
@@ -93,9 +94,10 @@ function RootLayoutContent() {
               >
                 <Stack.Protected guard={!isSigningOut}>
                   <Stack.Screen name="(tabs)" />
+                  {/* A modal that gains its header after mounting recreates the entire screen on iOS. */}
                   <Stack.Screen
                     name="find"
-                    options={Platform.OS === "ios" ? { presentation: "modal", title: "Search" } : undefined}
+                    options={Platform.OS === "ios" ? { ...nativeInlineOptions, presentation: "modal", title: "Search" } : undefined}
                   />
                   <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
                   <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />

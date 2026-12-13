@@ -36,7 +36,7 @@ import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
 import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
-import { glass, nativePageOptions } from "@/components/TabStack";
+import { glass, nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
@@ -268,11 +268,9 @@ function NativeTitle({ header, offset }: PageContext) {
   const collapsing = !inline && !backHref && !leftSlot;
   const options = useMemo<NativeStackNavigationOptions>(
     () => ({
-      ...nativePageOptions,
+      ...(inline ? nativeInlineOptions : nativePageOptions),
       title,
-      headerTransparent: !inline,
       headerBlurEffect: inline || collapsing ? undefined : nativePageOptions.headerBlurEffect,
-      headerStyle: inline ? { backgroundColor: "#09090b" } : undefined,
       headerTitle: collapsing ? EmptyTitle : undefined,
       unstable_headerLeftItems: leftSlot || fallback
         ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]

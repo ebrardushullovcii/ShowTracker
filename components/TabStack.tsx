@@ -18,6 +18,13 @@ export const nativePageOptions = {
   contentStyle: { backgroundColor: "#09090b" },
 } as const;
 
+export const nativeInlineOptions = {
+  ...nativePageOptions,
+  headerTransparent: false,
+  headerBlurEffect: undefined,
+  headerStyle: { backgroundColor: "#09090b" },
+} as const;
+
 export function TabStack({ title }: { title: string }) {
   if (Platform.OS !== "ios") return <Slot />;
   return (
