@@ -21,6 +21,12 @@
         "credentialsSource": "remote"
       }
     },
+    "app-store": {
+      "extends": "production",
+      "ios": {
+        "credentialsSource": "remote"
+      }
+    },
     "simulator": {
       "extends": "production",
       "channel": "simulator",
