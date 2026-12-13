@@ -3,6 +3,7 @@ import { Field, FieldGroup } from "@/components/Field";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
+import { useProfileStats } from "@/hooks/use-profile-stats";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -528,33 +529,17 @@ export default function ProfileScreen() {
   const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deferredLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const profileSummary = useQuery(api.stats.getUserProfileSummary);
-  const stats = useQuery(api.stats.getUserStats, shouldLoadHeavySections ? {} : "skip");
   const favorites = useQuery(api.stats.getUserFavorites, shouldLoadHeavySections ? { limit: 60 } : "skip");
   const lists = useQuery(api.lists.getUserLists, shouldLoadHeavySections ? {} : "skip");
   const library = useQuery(api.shows.getLibrary, shouldLoadHeavySections ? {} : "skip");
+  const { stats, profileIdentity } = useProfileStats(library);
   const upsertUserProfile = useMutation(api.stats.upsertUserProfile);
-  const requestUserStatsRebuild = useMutation(api.stats.requestUserStatsRebuild);
-  const requestedStatsRebuildRef = useRef<string | null>(null);
 
-  // Stats come from a cache rebuilt in the background. Ask once per missing or stale version;
-  // the query updates on its own when the rebuild writes.
-  useEffect(() => {
-    if (stats === undefined || (stats !== null && !stats.statsStale)) return;
-    const version = stats === null ? "missing" : `stale:${stats.statsRebuiltAt}`;
-    if (requestedStatsRebuildRef.current === version) return;
-    requestedStatsRebuildRef.current = version;
-    void requestUserStatsRebuild().catch((error) => {
-      console.error("Failed to request a stats rebuild", error);
-    });
-  }, [requestUserStatsRebuild, stats]);
-
-  const isInitialLoading = profileSummary === undefined;
+  const isInitialLoading = profileIdentity === undefined;
   const showInitialLoading = useDelayedLoading(isInitialLoading);
   const isHeavySectionsLoading =
     shouldLoadHeavySections &&
     (stats === undefined || favorites === undefined || lists === undefined || library === undefined);
-  const profileIdentity = stats ?? profileSummary;
 
   const favoriteEntries = useMemo(() => favorites ?? [], [favorites]);
   const libraryEntries = useMemo(() => library ?? [], [library]);
