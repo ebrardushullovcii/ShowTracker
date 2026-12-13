@@ -866,10 +866,9 @@ export default function ProfileScreen() {
         showsVerticalScrollIndicator={false}
         onScroll={onProfileScroll}
       >
-        {isDesktop ? <View className="px-page-gutter"><PageHeading /></View> : null}
         <View
-          className={isDesktop ? "mx-page-gutter overflow-hidden rounded-t-[24px] bg-[#23171b]" : ""}
-          style={isDesktop ? { height: 252 } : { marginTop: topOffset, height: 198 - topOffset }}
+          className={isDesktop ? "overflow-hidden bg-[#23171b]" : ""}
+          style={isDesktop ? { height: 284 } : { marginTop: topOffset, height: 198 - topOffset }}
         >
           {heroBackdropUrl ? (
             <View className={isDesktop ? "absolute top-0 h-full w-full max-w-[920px] self-center" : "absolute inset-0"}>
@@ -886,9 +885,14 @@ export default function ProfileScreen() {
             </View>
           ) : null}
           <LinearGradient
-            colors={heroBackdropUrl ? [isDesktop ? "#09090b11" : "#09090bc4", "#09090b22", "#09090b99"] : ["#47151e", "#18181b"]}
+            colors={heroBackdropUrl ? ["#09090bc4", "#09090b22", "#09090b99"] : ["#47151e", "#18181b"]}
             style={{ flex: 1 }}
           />
+          {isDesktop ? (
+            <View className="absolute inset-x-0 top-0 px-page-gutter">
+              <PageHeading />
+            </View>
+          ) : null}
         </View>
 
         <View
