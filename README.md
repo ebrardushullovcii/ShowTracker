@@ -67,13 +67,19 @@ npx eas-cli submit --platform ios --profile production
 
 Expo increments the iOS build number for both release and TestFlight builds. Set the public version in `app.json` when preparing a new release.
 
-App changes merged into `main` build for TestFlight. To upload a public release candidate, open **Actions → Upload iOS to App Store Connect → Run workflow**, select `main` and check **Build for App Review using the production update channel**. The workflow runs `eas build --local` on a `macos-26` runner and checks the signed archive's bundle ID, version, update channel, Expo project and production Convex URL. Its `testflight` GitHub environment holds `EXPO_TOKEN`, the `ASC_TESTFLIGHT_KEY_ID` variable, and `ASC_TESTFLIGHT_PRIVATE_KEY` for a ShowTracker-scoped individual Apple API key.
+App changes merged into `main` build for TestFlight. To upload a public release candidate, open **Actions → Upload iOS to App Store Connect → Run workflow**, select `main` and check **Build for App Review using the production update channel**. The workflow runs `eas build --local` on the `xcode-27` runner and verifies the app and widget both use iOS SDK 27 or later. It checks the signed archive's bundle ID, version, update channel, Expo project and production Convex URL. Its `testflight` GitHub environment holds `EXPO_TOKEN`, the `ASC_TESTFLIGHT_KEY_ID` variable, and `ASC_TESTFLIGHT_PRIVATE_KEY` for a ShowTracker-scoped individual Apple API key.
 
 Apple processes uploads before they appear in TestFlight. Public App Store release uses a separate review submission.
 
 Starting with 0.1.5, TestFlight builds check the `testflight` Expo Update channel on launch. A downloaded update takes effect on the next cold launch. For a compatible JavaScript or asset change, publish from the intended commit with `npx eas-cli@27.10.0 update --channel testflight --platform ios --environment production --message "Describe the change"`. Use `npx eas-cli@27.10.0 update:rollback` to select the TestFlight channel and return to a previous update or the embedded build.
 
 The app version is the update runtime. Bump it and build a new binary when changing native code, native dependencies or permissions. For App Review, select the build whose workflow summary confirms the `production` channel.
+
+### iOS update prompts
+
+The prompt is off by default. Only configure it after confirming the release is available in the App Store. Set the Convex production variable `IOS_UPDATE_POLICY` to `{"latest":"0.1.8"}` to offer that version. Later dismisses the offer for that version. For a breaking change, `{"latest":"0.1.9","minimum":"0.1.8"}` requires an update below 0.1.8 and leaves the choice to users on 0.1.8. These are example versions.
+
+Run `npx convex env remove IOS_UPDATE_POLICY --prod` to turn prompts off. Invalid settings, disconnection or an unverified App Store release for the device's storefront and iOS version leave the app usable. Keep older clients compatible during rollout, including builds without this feature. This prompt guides users and cannot enforce server compatibility.
 
 ## Checks
 

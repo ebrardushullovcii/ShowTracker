@@ -10,6 +10,7 @@
 
 import type * as access from "../access.js";
 import type * as accountDeletion from "../accountDeletion.js";
+import type * as appUpdates from "../appUpdates.js";
 import type * as auth from "../auth.js";
 import type * as confirmedReleaseValidator from "../confirmedReleaseValidator.js";
 import type * as crons from "../crons.js";
@@ -43,6 +44,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   access: typeof access;
   accountDeletion: typeof accountDeletion;
+  appUpdates: typeof appUpdates;
   auth: typeof auth;
   confirmedReleaseValidator: typeof confirmedReleaseValidator;
   crons: typeof crons;
