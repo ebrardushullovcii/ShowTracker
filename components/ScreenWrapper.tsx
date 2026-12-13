@@ -346,9 +346,11 @@ function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset
   );
 }
 
-// A prominent item tints the glass instead of the symbol. UIKit still chooses
-// the symbol contrast, including over bright Profile artwork.
-const tabActionStyle = { variant: "prominent", tintColor: "#26262a" } as const;
+function tabAction(item: NativeStackHeaderItemButton): NativeStackHeaderItemButton {
+  // UIKit dims the symbol on a plain disabled item. Prominent items only dim the fill.
+  if (!glass || item.disabled) return item;
+  return { variant: "prominent", tintColor: "#26262a", ...item };
+}
 
 function NativeTitle({ header, offset }: PageContext) {
   const { title, leftSlot, rightSlot, backHref, inline, iosAction } = header;
@@ -367,7 +369,7 @@ function NativeTitle({ header, offset }: PageContext) {
         ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
         : undefined,
       unstable_headerRightItems: iosAction
-        ? () => [glass && collapsing ? { ...tabActionStyle, ...iosAction } : iosAction]
+        ? () => [collapsing ? tabAction(iosAction) : iosAction]
         : rightSlot ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{rightSlot}</> }] : undefined,
     }),
     [collapsing, fallback, inline, iosAction, leftSlot, rightSlot, title]
