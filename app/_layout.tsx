@@ -15,6 +15,7 @@ import { AppErrorBoundary } from "@/components/AppErrorBoundary";
 import { SignOutProvider, useSignOut } from "@/components/SignOutProvider";
 import { AuthGate } from "@/components/AuthGate";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { IosUpdatePrompt } from "@/components/IosUpdatePrompt";
 import { Sidebar } from "@/components/Sidebar";
 import { nativeInlineOptions } from "@/components/TabStack";
 import { RecentSearchProvider } from "@/hooks/use-recent-searches";
@@ -132,6 +133,7 @@ export function RootLayout() {
           <SignOutProvider>
             <TabReselectProvider>
               <RootLayoutContent />
+              <IosUpdatePrompt />
             </TabReselectProvider>
           </SignOutProvider>
         </ThemeProvider>
