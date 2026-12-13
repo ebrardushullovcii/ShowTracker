@@ -2,6 +2,7 @@ import { Animated, Platform, StyleSheet, Text, View, useWindowDimensions } from 
 import { useReducedMotion } from "react-native-reanimated";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LinearGradient } from "expo-linear-gradient";
+import { FadeUnderTitle } from "@/components/ScreenWrapper";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
@@ -98,9 +99,11 @@ export function HeroSection({
           />
         ) : null}
         {title ? (
-          <Text className={desktop ? "text-[38px] font-display tracking-tight text-white" : "text-white text-[26px] font-display tracking-[-0.5px]"} numberOfLines={2}>
-            {title}
-          </Text>
+          <FadeUnderTitle>
+            <Text className={desktop ? "text-[38px] font-display tracking-tight text-white" : "text-white text-[26px] font-display tracking-[-0.5px]"} numberOfLines={2}>
+              {title}
+            </Text>
+          </FadeUnderTitle>
         ) : null}
         {subtitle ? (
           <Text className={desktop ? "mt-3 text-base leading-6 text-zinc-200" : "mt-1.5 text-sm leading-5 text-zinc-200"} numberOfLines={desktop ? 3 : 2}>

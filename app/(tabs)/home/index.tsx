@@ -6,7 +6,7 @@ import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   Image,
@@ -329,14 +329,18 @@ function getWatchlistWidgetShow(item: WatchlistItem) {
   return routeId ? { ...item, routeId } : null;
 }
 
-function WatchlistCard({
+// Pagination and schedule signals settle in separate renders. Reuse the
+// existing image, menu and animation when a card's inputs haven't changed.
+const WatchlistCard = memo(function WatchlistCard({
   item,
   minHeight,
   scheduleAttentionCount = 0,
+  pausedSince,
 }: {
   item: WatchlistItem;
   minHeight: number;
   scheduleAttentionCount?: number;
+  pausedSince?: string;
 }) {
   const routeId = getWatchlistRouteId(item);
   const safeWatchedEpisodes =
@@ -377,7 +381,7 @@ function WatchlistCard({
     .replace(/\b\w/g, (char) => char.toUpperCase());
   const isAutoPaused = item.status === "paused" && typeof item.autoPausedAt === "number";
   const metadataLabel = isAutoPaused
-    ? formatPausedSinceLabel(item.autoPausedAt)
+    ? pausedSince ?? formatPausedSinceLabel(item.autoPausedAt)
     : item.watchingWithOthers
       ? "Watching with others"
       : statusLabel;
@@ -410,7 +414,7 @@ function WatchlistCard({
       ) : null}
     </TrackedPosterCard>
   );
-}
+});
 
 const groupStyles = {
   shared: { icon: "people", accent: "#cfbaff", top: "#34284c", surface: "#1d182a" },
@@ -469,7 +473,11 @@ function WatchlistGroup({
           <View key={rowIndex} className="flex-row gap-3">
             {row.map((item) => (
               <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 }}>
-                <WatchlistCard item={item} minHeight={minHeight} />
+                <WatchlistCard
+                  item={item}
+                  minHeight={minHeight}
+                  pausedSince={typeof item.autoPausedAt === "number" ? formatPausedSinceLabel(item.autoPausedAt) : undefined}
+                />
               </View>
             ))}
             {Array.from({ length: columns - row.length }, (_, index) => (
@@ -2077,7 +2085,7 @@ export function HomeScreen() {
       <View className="items-center py-4">
         <Pressable
           accessibilityRole="button"
-          className="rounded-full border border-white/10 bg-white/5 px-4 py-2.5"
+          className="min-h-12 justify-center rounded-full bg-bg-surface px-5 py-2.5"
           disabled={isLoadingMoreWatchlist}
           onPress={loadMoreWatchlist}
           style={({ pressed }) => ({
@@ -2087,7 +2095,7 @@ export function HomeScreen() {
           {isLoadingMoreWatchlist ? (
             <BrandLoader compact />
           ) : (
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">Load more</Text>
+            <Text className="text-[15px] font-title text-zinc-200">Load more</Text>
           )}
         </Pressable>
       </View>

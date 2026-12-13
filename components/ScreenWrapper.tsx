@@ -25,6 +25,7 @@ import {
   type ViewProps,
 } from "react-native";
 import Animated, {
+  measure,
   useAnimatedRef,
   useAnimatedStyle,
   useDerivedValue,
@@ -83,6 +84,25 @@ export function PageHeading() {
     );
   }
   return <View style={{ height: space }} />;
+}
+
+// Fade a whole line before the glass catches its first few pixels. Use the
+// actual position so that a wrapped feature title fades at the right point.
+export function FadeUnderTitle({ children }: PropsWithChildren) {
+  const offset = useContext(Page)?.offset;
+  const rest = usePageTopOffset();
+  const ref = useAnimatedRef<View>();
+  const { height } = useWindowDimensions();
+  const fade = useAnimatedStyle(() => {
+    if (!ios || !offset || offset.value <= rest) return { opacity: 1 };
+    // Both labels live in the first viewport of the Discover header.
+    if (offset.value > height) return { opacity: 0 };
+    const frame = measure(ref);
+    if (!frame) return { opacity: 1 };
+    return { opacity: Math.min(1, Math.max(0, (frame.pageY + rest + 8) / 30)) };
+  });
+  if (!ios) return <>{children}</>;
+  return <Animated.View ref={ref} style={fade}>{children}</Animated.View>;
 }
 
 // Observe the actual scroller without replacing FlashList's pagination listener.

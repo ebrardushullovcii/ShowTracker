@@ -23,7 +23,7 @@ import {
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
+import { FadeUnderTitle, ScreenWrapper, PageHeading, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
@@ -788,11 +788,15 @@ export function DiscoverScreen() {
           <Link href={Platform.OS === "ios" ? "/find" : "/search"} asChild>
             <Pressable
               accessibilityRole="link"
-              accessibilityLabel="Search titles and people"
+              accessibilityLabel="Search titles or people"
               className="mb-4 min-h-[50px] flex-row items-center gap-2.5 rounded-2xl bg-bg-surface px-4 py-2 active:bg-bg-elevated"
             >
               <Feather name="search" size={19} color="#a1a1aa" />
-              <Text className="flex-1 text-base text-zinc-400">Search titles and people</Text>
+              <View className="flex-1">
+                <FadeUnderTitle>
+                  <Text className="text-base text-zinc-400">Search titles or people…</Text>
+                </FadeUnderTitle>
+              </View>
             </Pressable>
           </Link>
         ) : null}
