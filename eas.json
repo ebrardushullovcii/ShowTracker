@@ -11,7 +11,7 @@
       "ios": {
         "autoIncrement": true,
         "credentialsSource": "local",
-        "image": "macos-sequoia-15.6-xcode-26.0"
+        "image": "macos-tahoe-26.6-xcode-27.2"
       }
     },
     "testflight": {

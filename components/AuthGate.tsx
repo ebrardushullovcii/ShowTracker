@@ -2,12 +2,13 @@ import type { PropsWithChildren } from "react";
 import { useEffect } from "react";
 import { useGlobalSearchParams, usePathname, useRouter } from "expo-router";
 import { useConvexAuth, useQuery } from "convex/react";
-import { Platform } from "react-native";
+import { Platform, View } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { useSignOut } from "@/components/SignOutProvider";
 import { clearRecent } from "@/lib/recommendation-rotation";
 import { parsePersonId } from "@/lib/people";
 import { AccountApprovalScreen } from "./AccountApprovalScreen";
+import { BrandLoader } from "./BrandLoader";
 
 export function AuthGate({ children }: PropsWithChildren) {
   const { isAuthenticated, isLoading } = useConvexAuth();
@@ -50,6 +51,15 @@ export function AuthGate({ children }: PropsWithChildren) {
   }, [isAuthenticated, isLoading, isAuthRoute, isLandingRoute, isPublicRoute, isSigningOut, router, pathname, person]);
 
   if (isSigningOut || isLoading || (!isAuthenticated && !isPublicRoute) || (isAuthenticated && access === undefined && !isShareRoute)) {
+    // The native splash ends once the navigator mounts. The first access
+    // check can still be in flight, especially on a cold network connection.
+    if (Platform.OS === "ios" && !isSigningOut) {
+      return (
+        <View className="flex-1 items-center justify-center bg-zinc-950">
+          <BrandLoader />
+        </View>
+      );
+    }
     return <></>;
   }
 

@@ -27,7 +27,7 @@ concurrency:
 jobs:
   testflight:
     if: github.ref == 'refs/heads/main' && contains(fromJSON('["99851772", "108461578"]'), github.actor_id)
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight
     env:
       BUILD_PROFILE: ${{ inputs.app_store && 'app-store' || 'testflight' }}
@@ -49,6 +49,13 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check the iOS toolchain
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "Building with iOS SDK $sdk"
+          [[ "${sdk%%.*}" -ge 27 ]]
 
       - name: Build and sign the iOS app
         env:
@@ -84,6 +91,14 @@ jobs:
           unset ASC_PRIVATE_KEY
           ipa_path="$RUNNER_TEMP/ShowTracker.ipa"
           unzip -p "$ipa_path" 'Payload/ShowTracker.app/Info.plist' > "$upload_dir/Info.plist"
+          unzip -p "$ipa_path" 'Payload/ShowTracker.app/PlugIns/*.appex/Info.plist' > "$upload_dir/widget.plist"
+          for plist in "$upload_dir/Info.plist" "$upload_dir/widget.plist"; do
+            sdk=$(plutil -extract DTSDKName raw "$plist")
+            echo "$(basename "$plist") uses $sdk"
+            [[ "$sdk" =~ ^iphoneos([0-9]+) && "${BASH_REMATCH[1]}" -ge 27 ]]
+          done
+          scene_key=UIApplicationSceneManifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication.0.UISceneDelegateClassName
+          [[ "$(plutil -extract "$scene_key" raw "$upload_dir/Info.plist")" == "ShowTrackerSceneDelegate" ]]
           bundle_id=$(plutil -extract CFBundleIdentifier raw "$upload_dir/Info.plist")
           if [[ "$bundle_id" != 'com.ebrardushullovci.showtracker' ]]; then
             echo '::error::The archive does not contain the ShowTracker bundle.'
