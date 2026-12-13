@@ -1,4 +1,5 @@
 import { DisclosureChevron } from "@/components/DisclosureChevron";
+import { switchColors } from "@/constants/selection";
 import { selectionKeys } from "@/lib/selection-keys";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View, Text, ScrollView, Switch, Platform } from "react-native";
@@ -394,9 +395,7 @@ export function SeasonAccordion({
                       value={showSummaries}
                       {...(Platform.OS === "web" ? { disabled: true, activeThumbColor: "#fff" } : {})}
                       focusable={false}
-                      trackColor={{ false: "#414148", true: "#dc3645" }}
-                      thumbColor="#fff"
-                      ios_backgroundColor="#414148"
+                      {...switchColors}
                     />
                   </View>
                 </Pressable>

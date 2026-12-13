@@ -6,6 +6,7 @@ import { useRootNavigationState, useRouter } from "expo-router";
 import { useMutation, useQuery } from "convex/react";
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from "react";
 import { AppState, Linking, Pressable, Switch, Text, View } from "react-native";
+import { switchColors } from "@/constants/selection";
 import { api } from "@/convex/_generated/api";
 import { parseShowRouteId } from "@/lib/show-route";
 import type { WatchlistAirtimeMode } from "@/lib/tracking/home-watchlist-visibility";
@@ -146,7 +147,13 @@ export function WatchlistPushPreference({ mode }: { mode: WatchlistAirtimeMode }
               : "Get an alert at the scheduled airtime. When we only know the date, you’ll get a quiet heads-up at the start of that day."}
           </Text>
         </View>
-        <Switch accessibilityLabel="New Episodes" value={enabled} disabled={saving} onValueChange={changeEnabled} />
+        <Switch
+          {...switchColors}
+          accessibilityLabel="New Episodes"
+          value={enabled}
+          disabled={saving}
+          onValueChange={changeEnabled}
+        />
       </View>
       {enabled && deviceStatus === "blocked" ? (
         <View className="gap-1">
