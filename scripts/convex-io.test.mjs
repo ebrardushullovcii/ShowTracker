@@ -9,7 +9,11 @@ import { getWatchlistScheduleAttentionCount } from "../lib/tracking/home-watchli
 import { watchlistDayStart } from "../lib/tracking/watchlist-episode-timing.ts";
 import { getWatchlistNotificationBody } from "../lib/tracking/watchlist-notification-copy.ts";
 import { backfillPage } from "../convex/watchedEpisodeRanges.ts";
-import { toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch } from "../convex/shows.ts";
+import {
+  getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
+  getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
+  toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
+} from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { applyReleaseDeltaBatches } from "./schedule-confidence.mjs";
 import { ScheduleCacheWriter } from "../convex/lib/scheduleCacheWriter.ts";
@@ -42,7 +46,10 @@ function database(seed) {
         });
       const query = {
         withIndex(name, callback) {
-          columns = name.includes("season_episode") ? ["season", "episode", "_creationTime"]
+          columns = name === "by_user_media_status_lastWatched" ? ["lastWatchedAt", "_creationTime"]
+            : name.endsWith("_homeSortAt") ? ["homeSortAt", "_creationTime"]
+            : name === "by_user_media_status_autoPausedAt" ? ["autoPausedAt", "_creationTime"]
+            : name.includes("season_episode") ? ["season", "episode", "_creationTime"]
             : name.includes("date") ? ["date", "_creationTime"] : ["_creationTime"];
           const q = {};
           for (const [op, compare] of Object.entries({ eq: (a,b) => a === b, gte: (a,b) => a >= b, lte: (a,b) => a <= b, lt: (a,b) => a < b })) {
@@ -51,6 +58,9 @@ function database(seed) {
           callback(q); return query;
         },
         order(order) { descending = order === "desc"; return query; },
+        async *[Symbol.asyncIterator]() {
+          for (const row of result()) yield record(table, [row])[0];
+        },
         async collect() { return record(table, result()); },
         async take(limit) { return record(table, result().slice(0, limit)); },
         async first() { return record(table, result().slice(0, 1))[0] ?? null; },
@@ -221,6 +231,82 @@ function librarySeed() {
     feedProjections: [{ _id: "p", userId: "u", showId: "s", userShowId: "us", title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, status: "watching", watchedEpisodesCount: 1200, lastWatchedAt: 1200, remainingEpisodes: 1, updatedAt: 1, scheduleProjectionUpdatedAt: 1 }],
   };
 }
+
+function recommendationFixture(rows) {
+  const instance = database({ users: [{ _id: "u" }], feedProjections: rows });
+  const ctx = { db: instance.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  return { instance, ctx };
+}
+
+test("For You finds recent activity beyond 1,000 rows and leaves all Home sections and tracked IDs intact", async () => {
+  const rows = Array.from({ length: 1001 }, (_, i) => {
+    const id = i + 1;
+    const mediaType = ["tv", "anime", "movie"][i % 3];
+    const status = id === 1001 ? "watching"
+      : ["watching", "paused", "completed", "plan_to_watch", "dropped"][Math.floor(i / 3) % 5];
+    const lastWatchedAt = id === 1001 ? 9999 : (i * 193) % 1999;
+    const watchedEpisodesCount = status === "plan_to_watch" ? 0 : status === "completed" ? 12 : 3;
+    return {
+      _id: `p${id}`, _creationTime: id, userId: "u", userShowId: `us${id}`, showId: `s${id}`,
+      title: `Title ${id}`, mediaType, status, lastWatchedAt, homeSortAt: lastWatchedAt, updatedAt: id,
+      ...(mediaType === "anime" ? { anilistId: id } : { tmdbId: id }),
+      ...(status === "paused" ? { autoPausedAt: id } : {}),
+      watchingWithOthers: status === "watching" && id % 2 === 0,
+      watchedEpisodesCount, totalEpisodes: 12, remainingEpisodes: 12 - watchedEpisodesCount,
+    };
+  });
+  const { instance, ctx } = recommendationFixture(rows);
+  const home = () => Promise.all([
+    getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
+  ].map(section => section._handler(ctx, { limit: 24 })));
+  const before = await home();
+  assert.ok(before.every(section => section.length > 0));
+  const tracked = await getTrackedIds._handler(ctx, {});
+  const reads = instance.reads.feedProjections;
+  const result = await getRecommendationSeedsByMedia._handler(ctx, { limitPerType: 10 });
+  assert.ok(instance.reads.feedProjections - reads < 100);
+  assert.equal(result.anime[0].anilistId, 1001);
+  const beforeInvalidLimit = instance.reads.feedProjections;
+  assert.deepEqual(await getRecommendationSeedsByMedia._handler(ctx, { limitPerType: NaN }), result);
+  assert.ok(instance.reads.feedProjections - beforeInvalidLimit < 100);
+  for (const mediaType of ["tv", "anime", "movie"]) {
+    const fullScan = await getRecommendations._handler(ctx, { mediaType, limit: 10 });
+    assert.deepEqual(result[mediaType], fullScan);
+  }
+  assert.deepEqual(await home(), before);
+  assert.deepEqual(await getTrackedIds._handler(ctx, {}), tracked);
+  assert.equal(instance.writes, 0);
+});
+
+test("For You finishes ties, skips invalid and duplicate seeds, and respects account boundaries", async () => {
+  const base = librarySeed().feedProjections[0];
+  const rows = [
+    { title: "Earlier duplicate", tmdbId: 11, lastWatchedAt: 90 },
+    { title: "Later duplicate", tmdbId: 11, lastWatchedAt: 90 },
+    { title: "Ineligible", status: "plan_to_watch", watchedEpisodesCount: 0, lastWatchedAt: 200 },
+    { title: "Missing ID", tmdbId: undefined, lastWatchedAt: 190 },
+    { title: "Other account", userId: "other", lastWatchedAt: 180 },
+    { title: "Paused", status: "paused", tmdbId: 12, lastWatchedAt: 80, watchedEpisodesCount: 4 },
+    { title: "Alphabetical tie", tmdbId: 13, lastWatchedAt: 80, watchedEpisodesCount: 4 },
+    { title: "Lower progress", tmdbId: 14, lastWatchedAt: 80, watchedEpisodesCount: 1 },
+    { title: "MAL only", mediaType: "anime", tmdbId: undefined, malId: 17, lastWatchedAt: 75 },
+    { title: "Planned", status: "plan_to_watch", tmdbId: 15, lastWatchedAt: 0, watchedEpisodesCount: 1 },
+    { title: "Dropped", status: "dropped", tmdbId: 16, lastWatchedAt: 0, watchedEpisodesCount: 2 },
+  ].map((row, i) => ({ ...base, ...row, _id: `p${i}`, _creationTime: i + 1 }));
+  const { instance, ctx } = recommendationFixture(rows);
+  const result = await getRecommendationSeedsByMedia._handler(ctx, { limitPerType: 2 });
+  assert.deepEqual(result.tv.map(seed => seed.title), ["Earlier duplicate", "Alphabetical tie"]);
+  assert.equal(result.anime[0].id, "jikan:anime:17");
+  assert.deepEqual(result.movie, []);
+  const more = await getRecommendationSeedsByMedia._handler(ctx, { limitPerType: 5 });
+  assert.equal(more.tv[4].title, "Dropped");
+  assert.deepEqual(more.tv, await getRecommendations._handler(ctx, { mediaType: "tv", limit: 5 }));
+  await instance.db.patch("u", { approvalStatus: "pending" });
+  await assert.rejects(getRecommendationSeedsByMedia._handler(ctx, {}), /approval/);
+  await assert.rejects(getRecommendationSeedsByMedia._handler({
+    ...ctx, auth: { getUserIdentity: async () => null },
+  }, {}), /Sign in/);
+});
 
 function profileFixture() {
   const seed = librarySeed();

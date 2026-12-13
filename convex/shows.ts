@@ -9213,6 +9213,9 @@ function buildRecommendationSeedFromProjection(
   projection: Doc<"feedProjections">
 ): RecommendationSeed | null {
   const watchedCount = projection.watchedEpisodesCount ?? 0;
+  const eligible =
+    watchedCount > 0 || projection.status === "watching" || projection.status === "completed";
+  if (!eligible) return null;
   const activityAt = projection.lastWatchedAt;
 
   if (projection.mediaType === "anime") {
@@ -9254,14 +9257,17 @@ function buildRecommendationSeedFromProjection(
   return null;
 }
 
+function recommendationSeedKey(seed: RecommendationSeed) {
+  return seed.mediaType === "anime"
+    ? `anime:${seed.anilistId ?? seed.malId}`
+    : `${seed.mediaType}:${seed.tmdbId ?? seed.id}`;
+}
+
 function dedupeAndSortRecommendationSeeds(seeds: RecommendationSeed[]) {
   const dedupedById = new Map<string, RecommendationSeed>();
 
   for (const seed of seeds) {
-    const key =
-      seed.mediaType === "anime"
-        ? `anime:${seed.anilistId ?? seed.malId}`
-        : `${seed.mediaType}:${seed.tmdbId ?? seed.id}`;
+    const key = recommendationSeedKey(seed);
     const existing = dedupedById.get(key);
     if (!existing || seed.activityAt > existing.activityAt) {
       dedupedById.set(key, seed);
@@ -9293,18 +9299,68 @@ async function getRecommendationSeedsForUser(ctx: QueryCtx, userId: Id<"users">)
     .collect();
 
   const seeds = projections
-    .filter((projection) => {
-      const watchedCount = projection.watchedEpisodesCount ?? 0;
-      return (
-        watchedCount > 0 ||
-        projection.status === "watching" ||
-        projection.status === "completed"
-      );
-    })
     .map(buildRecommendationSeedFromProjection)
     .filter((seed): seed is RecommendationSeed => seed !== null);
 
   return dedupeAndSortRecommendationSeeds(seeds);
+}
+
+async function getRecentRecommendationSeeds(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  mediaType: RecommendationSeed["mediaType"],
+  limit: number
+) {
+  // The existing index orders watches within each status. Merge the five
+  // streams newest first so duplicates and ineligible rows never use a slot.
+  const streams: AsyncIterator<Doc<"feedProjections">>[] = [];
+  const candidates: { seed: RecommendationSeed; createdAt: number }[] = [];
+  const keys = new Set<string>();
+  let cutoff: number | undefined;
+  const readNext = async (stream: AsyncIterator<Doc<"feedProjections">>) => {
+    const head = await stream.next();
+    return head.done ? null : head.value;
+  };
+  try {
+    for (const { value: status } of userShowStatusValidator.members) {
+      const ordered = ctx.db
+        .query("feedProjections")
+        .withIndex("by_user_media_status_lastWatched", (q) =>
+          q.eq("userId", userId).eq("mediaType", mediaType).eq("status", status)
+        )
+        .order("desc");
+      streams.push(ordered[Symbol.asyncIterator]());
+    }
+    const heads = await Promise.all(streams.map(readNext));
+    while (true) {
+      let row: Doc<"feedProjections"> | null = null;
+      let newest = 0;
+      for (let i = 0; i < heads.length; i++) {
+        const head = heads[i];
+        if (head && (!row || head.lastWatchedAt > row.lastWatchedAt)) {
+          row = head;
+          newest = i;
+        }
+      }
+      // Finish the whole timestamp: progress and title break ties at the limit.
+      if (!row || (cutoff !== undefined && row.lastWatchedAt < cutoff)) break;
+      const seed = buildRecommendationSeedFromProjection(row);
+      if (seed) {
+        candidates.push({ seed, createdAt: row._creationTime });
+        keys.add(recommendationSeedKey(seed));
+        if (keys.size >= limit) cutoff ??= seed.activityAt;
+      }
+      heads[newest] = await readNext(streams[newest]);
+    }
+  } finally {
+    await Promise.all(streams.map((stream) => stream.return?.()));
+  }
+
+  // Match by_user's first-created winner for duplicate IDs at equal activity.
+  candidates.sort((a, b) => a.createdAt - b.createdAt);
+  return dedupeAndSortRecommendationSeeds(candidates.map(({ seed }) => seed))
+    .slice(0, limit)
+    .map(toPublicRecommendationSeed);
 }
 
 export const getRecommendationSeedsByMedia = query({
@@ -9322,23 +9378,14 @@ export const getRecommendationSeedsByMedia = query({
       };
     }
 
-    const limitPerType = Math.max(1, Math.min(args.limitPerType ?? 10, 30));
-    const grouped = {
-      tv: [] as ReturnType<typeof toPublicRecommendationSeed>[],
-      anime: [] as ReturnType<typeof toPublicRecommendationSeed>[],
-      movie: [] as ReturnType<typeof toPublicRecommendationSeed>[],
-    };
-
-    const seeds = await getRecommendationSeedsForUser(ctx, userId as Id<"users">);
-    for (const seed of seeds) {
-      const bucket = grouped[seed.mediaType];
-      if (bucket.length >= limitPerType) {
-        continue;
-      }
-      bucket.push(toPublicRecommendationSeed(seed));
-    }
-
-    return grouped;
+    const requested = args.limitPerType ?? 10;
+    const limit = Number.isNaN(requested) ? 10 : Math.ceil(Math.max(1, Math.min(requested, 30)));
+    const [tv, anime, movie] = await Promise.all([
+      getRecentRecommendationSeeds(ctx, userId, "tv", limit),
+      getRecentRecommendationSeeds(ctx, userId, "anime", limit),
+      getRecentRecommendationSeeds(ctx, userId, "movie", limit),
+    ]);
+    return { tv, anime, movie };
   },
 });
 
