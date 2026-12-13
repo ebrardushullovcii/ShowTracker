@@ -1,4 +1,5 @@
 import { Stack, useNavigation, useRouter, type Href } from "expo-router";
+import { LinearGradient } from "expo-linear-gradient";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import type { NativeStackHeaderItemButton, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import {
@@ -230,10 +231,21 @@ function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<
       ],
     };
   });
-  const edge = useDerivedValue(() => Math.max(0, Math.min(1, offset.value / 40)));
+  // UIKit's soft edge can leave a second row of lettering visible through
+  // the title. Fade the page colour in before that row reaches the label,
+  // then feather it out below the toolbar. Keep the banner clear at rest.
+  const edge = useAnimatedStyle(() => ({ opacity: Math.min(1, offset.value / 32) }));
+  const barTop = Math.max(top, toolbarBottom - height);
+  const edgeHeight = barTop + height + 24;
   return (
-    <View pointerEvents="none" style={[styles.bar, { top: Math.max(top, toolbarBottom - height), height }]}>
-      {!glass ? <ScrollEdge opacity={edge} /> : null}
+    <View pointerEvents="none" style={[styles.bar, { top: barTop, height }]}>
+      <Animated.View style={[styles.bar, { top: -barTop, height: edgeHeight }, edge]}>
+        <LinearGradient
+          style={StyleSheet.absoluteFill}
+          colors={["#09090bd4", "#09090bdd", "#09090bc4", "#09090b52", "#09090b00"]}
+          locations={[0, (barTop + height / 2) / edgeHeight, 1 - 38 / edgeHeight, 1 - 24 / edgeHeight, 1]}
+        />
+      </Animated.View>
       <Animated.Text
         accessibilityRole="header"
         numberOfLines={1}
