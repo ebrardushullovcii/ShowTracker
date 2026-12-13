@@ -4,7 +4,7 @@
     "description": "Track shows, anime, and movies across web and mobile.",
     "slug": "showtracker",
     "scheme": "showtracker",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "runtimeVersion": {
       "policy": "appVersion"
     },
