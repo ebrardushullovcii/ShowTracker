@@ -1,10 +1,21 @@
-name: Deploy to TestFlight
+name: Upload iOS to App Store Connect
+run-name: Upload iOS (${{ inputs.app_store && 'App Store' || 'TestFlight' }})
 
 on:
   push:
     branches:
       - main
+    paths-ignore:
+      - .github/workflows/testflight.yml
+      - eas.json
+      - README.md
   workflow_dispatch:
+    inputs:
+      app_store:
+        description: Build for App Review using the production update channel
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -18,6 +29,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && contains(fromJSON('["99851772", "108461578"]'), github.actor_id)
     runs-on: macos-26
     environment: testflight
+    env:
+      BUILD_PROFILE: ${{ inputs.app_store && 'app-store' || 'testflight' }}
+      UPDATE_CHANNEL: ${{ inputs.app_store && 'production' || 'testflight' }}
     timeout-minutes: 90
     defaults:
       run:
@@ -45,23 +59,19 @@ jobs:
             exit 1
           fi
           ipa_path="$RUNNER_TEMP/ShowTracker.ipa"
-          npx --yes eas-cli@27.10.0 build --platform ios --profile testflight \
+          npx --yes eas-cli@27.10.0 build --platform ios --profile "$BUILD_PROFILE" \
             --local --non-interactive --output "$ipa_path"
           if [[ ! -f "$ipa_path" ]]; then
             echo '::error::Local EAS build did not produce ShowTracker.ipa.'
             exit 1
           fi
 
-      - name: Upload to TestFlight
+      - name: Verify the archive and upload to App Store Connect
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           ASC_KEY_ID: ${{ vars.ASC_TESTFLIGHT_KEY_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_TESTFLIGHT_PRIVATE_KEY }}
         run: |
-          if [[ -z "$ASC_KEY_ID" && -z "$ASC_PRIVATE_KEY" ]]; then
-            echo 'Upload is pending a ShowTracker-only App Store Connect key.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           if [[ -z "$ASC_KEY_ID" || -z "$ASC_PRIVATE_KEY" ]]; then
             echo '::error::Configure both ASC_TESTFLIGHT_KEY_ID and ASC_TESTFLIGHT_PRIVATE_KEY.'
             exit 1
@@ -86,7 +96,7 @@ jobs:
           channel=$(plutil -extract EXUpdatesRequestHeaders.expo-channel-name raw "$upload_dir/Expo.plist")
           updates_url=$(plutil -extract EXUpdatesURL raw "$upload_dir/Expo.plist")
           if [[ "$app_version" != "$(node -p "require('./app.json').expo.version")" ||
-                "$runtime" != "$app_version" || "$channel" != "testflight" ||
+                "$runtime" != "$app_version" || "$channel" != "$UPDATE_CHANNEL" ||
                 "$updates_url" != "https://u.expo.dev/$(node -p "require('./app.json').expo.extra.eas.projectId")" ]]; then
             echo '::error::The archive has the wrong app version, update runtime, channel or Expo project.'
             exit 1
@@ -103,5 +113,5 @@ jobs:
           xcrun altool --upload-app -f "$ipa_path" --type ios \
             --api-key "$ASC_KEY_ID" --api-issuer user --api-key-subject user \
             --p8-file-path "$upload_dir/apple.p8"
-          printf 'Uploaded ShowTracker %s (%s) to App Store Connect for TestFlight processing.\n' \
-            "$app_version" "$build_number" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Uploaded ShowTracker %s (%s) to App Store Connect. Expo update channel is %s.\n' \
+            "$app_version" "$build_number" "$channel" >> "$GITHUB_STEP_SUMMARY"
