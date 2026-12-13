@@ -5597,18 +5597,31 @@ export const getLibrary = query({
  * a batch show lookup.
  */
 export const getLibraryCounts = query({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    mediaType: v.optional(
+      v.union(v.literal("tv"), v.literal("anime"), v.literal("movie"))
+    ),
+  },
+  handler: async (ctx, { mediaType }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
       return {} as Record<string, Record<string, number>>;
     }
     const typedUserId = userId as Id<"users">;
 
-    const userShows = await ctx.db
-      .query("userShows")
-      .withIndex("by_user", (q) => q.eq("userId", typedUserId))
-      .collect();
+    // The media index also has a range for older rows without a media type.
+    // Resolve those from the show just as we do for All and older clients.
+    const rowsForType = (type: Doc<"userShows">["mediaType"]) =>
+      ctx.db
+        .query("userShows")
+        .withIndex("by_user_mediaType", (q) => q.eq("userId", typedUserId).eq("mediaType", type))
+        .collect();
+    const userShows = mediaType
+      ? (await Promise.all([rowsForType(mediaType), rowsForType(undefined)])).flat()
+      : await ctx.db
+          .query("userShows")
+          .withIndex("by_user", (q) => q.eq("userId", typedUserId))
+          .collect();
 
     // Collect show IDs that still need a show-doc lookup (no denormalized mediaType).
     const missingMediaTypeIds: Id<"shows">[] = [];
@@ -5635,7 +5648,7 @@ export const getLibraryCounts = query({
 
     for (const us of userShows) {
       const mt = us.mediaType ?? mediaTypeByShowId.get(us.showId.toString());
-      if (!mt) continue;
+      if (!mt || (mediaType && mt !== mediaType)) continue;
       if (!counts[mt]) counts[mt] = {};
       counts[mt][us.status] = (counts[mt][us.status] ?? 0) + 1;
     }

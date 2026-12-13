@@ -11,7 +11,7 @@ import { getWatchlistNotificationBody } from "../lib/tracking/watchlist-notifica
 import { backfillPage } from "../convex/watchedEpisodeRanges.ts";
 import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
-  getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
+  getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
@@ -231,6 +231,38 @@ function librarySeed() {
     feedProjections: [{ _id: "p", userId: "u", showId: "s", userShowId: "us", title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, status: "watching", watchedEpisodesCount: 1200, lastWatchedAt: 1200, remainingEpisodes: 1, updatedAt: 1, scheduleProjectionUpdatedAt: 1 }],
   };
 }
+
+test("Library category counts read only selected and untyped rows, preserving legacy totals", async () => {
+  const instance = database({
+    users: [{ _id: "u" }],
+    shows: [{ _id: "old-tv", mediaType: "tv" }, { _id: "old-movie", mediaType: "movie" }],
+    userShows: [
+      { userId: "u", showId: "typed-tv", mediaType: "tv", status: "watching" },
+      { userId: "u", showId: "typed-movie", mediaType: "movie", status: "completed" },
+      { userId: "u", showId: "old-tv", status: "watching" },
+      { userId: "u", showId: "old-movie", status: "plan_to_watch" },
+      { userId: "u", showId: "missing", status: "paused" },
+      { userId: "other", showId: "typed-tv", mediaType: "tv", status: "dropped" },
+      { userId: "other", showId: "old-movie", status: "watching" },
+    ],
+  });
+  const ctx = { db: instance.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  const all = await getLibraryCounts._handler(ctx, {});
+  assert.deepEqual(all, { tv: { watching: 2 }, movie: { completed: 1, plan_to_watch: 1 } });
+  assert.equal(instance.reads.userShows, 5);
+  for (const mediaType of ["tv", "movie", "anime"]) {
+    const before = instance.reads.userShows;
+    const counts = await getLibraryCounts._handler(ctx, { mediaType });
+    assert.deepEqual(counts, all[mediaType] ? { [mediaType]: all[mediaType] } : {});
+    assert.equal(instance.reads.userShows - before, mediaType === "anime" ? 3 : 4);
+  }
+  assert.equal(instance.writes, 0);
+  await instance.db.patch("u", { approvalStatus: "pending" });
+  await assert.rejects(getLibraryCounts._handler(ctx, { mediaType: "tv" }), /approval/);
+  await assert.rejects(getLibraryCounts._handler({
+    ...ctx, auth: { getUserIdentity: async () => null },
+  }, {}), /Sign in/);
+});
 
 function recommendationFixture(rows) {
   const instance = database({ users: [{ _id: "u" }], feedProjections: rows });

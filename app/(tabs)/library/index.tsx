@@ -213,7 +213,7 @@ export default function LibraryScreen() {
     [activeTab]
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
-  const liveCounts = useQuery(api.shows.getLibraryCounts, filtersOpen ? {} : "skip");
+  const liveCounts = useQuery(api.shows.getLibraryCounts, filtersOpen ? libraryQueryArgs : "skip");
   // Reuse the last server totals on a quick reopen only for the same unchanged list.
   const lastCounts = useStableDisplayValue(
     liveCounts === undefined ? undefined : { items: libraryItems, counts: liveCounts },
