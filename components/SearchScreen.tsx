@@ -386,6 +386,10 @@ export function SearchScreen() {
           type: "button",
           label: "Close search",
           icon: { type: "sfSymbol", name: "xmark" },
+          // The sheet has a solid dark toolbar. Avoid the glass sampling
+          // bright posters underneath it during the presentation.
+          hidesSharedBackground: true,
+          tintColor: "#fafafa",
           onPress: () => router.canGoBack() ? router.back() : router.replace("/discover"),
         },
         subtitle: "Find shows, anime, movies and the people behind them",

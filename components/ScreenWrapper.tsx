@@ -237,7 +237,9 @@ function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<
     };
   });
   const barTop = Math.max(top, toolbarBottom - height);
-  const edgeHeight = barTop + height + 38;
+  // The material is strongest through 60% of the mask. Keep large text
+  // (including Discover's featured title) soft until it clears the label.
+  const edgeHeight = (barTop + height / 2 + 17) / 0.6;
   // Moving the feather keeps the banner clear at rest. Opacity on a parent
   // of UIVisualEffectView would interrupt live background sampling.
   const edge = useAnimatedStyle(() => {

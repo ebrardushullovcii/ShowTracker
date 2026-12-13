@@ -6,7 +6,7 @@ import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   Image,
@@ -1403,7 +1403,7 @@ export function HomeScreen() {
     [upcomingAvailabilityByRoute, watchlistAirtimeMode]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (activeTab === "watchlist" && activeFeed !== undefined && watchlistFutureUpcomingCounts !== undefined) {
       setResolvedFutureCountsQueryKey(watchlistFutureCountsQueryKey);
     }
@@ -1536,13 +1536,13 @@ export function HomeScreen() {
   const hasMoreWatchlist =
     watchlistVisibleCount < filteredWatchlist.length || activeFeedItems.length >= watchlistQueryLimit;
   const watchlistSkeletonCount = Math.max(columns * 2, 6);
+  const watchlistSkeletonItems = useMemo(
+    () => Array.from({ length: watchlistSkeletonCount }, (_, index) => index),
+    [watchlistSkeletonCount]
+  );
   const watchlistSkeletonRows = useMemo(
-    () =>
-      chunkItems(
-        Array.from({ length: watchlistSkeletonCount }, (_, index) => index),
-        columns
-      ),
-    [columns, watchlistSkeletonCount]
+    () => chunkItems(watchlistSkeletonItems, columns),
+    [columns, watchlistSkeletonItems]
   );
   const watchlistTailSkeletonItems = useMemo(
     () => watchlistSkeletonRows[0] ?? Array.from({ length: columns }, (_, index) => index),
@@ -1662,7 +1662,7 @@ export function HomeScreen() {
     }
   }, [activeTab, currentWeekStart, selectedDateKey, todayKey, usesMonthCalendarLayout]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setWatchlistVisibleCount((current) => {
       const next = Math.min(filteredWatchlist.length, Math.max(current, watchlistPageSize));
       return next;
@@ -1942,15 +1942,21 @@ export function HomeScreen() {
     [currentMonthDate, usesMonthCalendarLayout]
   );
 
-  const renderWatchlistItem = useCallback<ListRenderItem<WatchlistItem>>(
+  // Keep a single native list (including its controls) mounted while a
+  // category loads. Numbered placeholders never enter a feed or the widget.
+  const renderWatchlistItem = useCallback<ListRenderItem<WatchlistItem | number>>(
     ({ item, index }) => {
       return (
         <View style={getPosterGridCellStyle(index, columns)}>
-          <WatchlistCard
-            item={item}
-            minHeight={cardHeight}
-            scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
-          />
+          {typeof item === "number" ? (
+            <TrackedPosterSkeleton minHeight={cardHeight} />
+          ) : (
+            <WatchlistCard
+              item={item}
+              minHeight={cardHeight}
+              scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
+            />
+          )}
         </View>
       );
     },
@@ -2126,7 +2132,7 @@ export function HomeScreen() {
       >
         {gridWidth > 0 ? (
           activeTab === "watchlist" ? (
-            shouldRenderFullWatchlistSkeleton ? (
+            isWeb && shouldRenderFullWatchlistSkeleton ? (
               <PageScrollView
                 // Same ref as the content view below: React reuses this
                 // instance, and react-native-web only applies a ScrollView
@@ -2138,27 +2144,25 @@ export function HomeScreen() {
               >
                 {watchlistHeader}
 
-                {showWatchlistPlaceholders ? (
-                  <View className="gap-3">
-                    {watchlistSkeletonRows.map((row, rowIndex) => (
-                      <View key={`watchlist-skeleton-row-${rowIndex}`} className="flex-row gap-3">
-                        {row.map((item) => (
-                          <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
-                            <TrackedPosterSkeleton minHeight={cardHeight} />
-                          </View>
-                        ))}
-                        {row.length < columns
-                          ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                              <View
-                                key={`watchlist-skeleton-row-${rowIndex}-filler-${fillerIndex}`}
-                                style={{ flex: 1 / columns }}
-                              />
-                            ))
-                          : null}
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+                <View className="gap-3">
+                  {watchlistSkeletonRows.map((row, rowIndex) => (
+                    <View key={`watchlist-skeleton-row-${rowIndex}`} className="flex-row gap-3">
+                      {row.map((item) => (
+                        <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
+                          <TrackedPosterSkeleton minHeight={cardHeight} />
+                        </View>
+                      ))}
+                      {row.length < columns
+                        ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
+                            <View
+                              key={`watchlist-skeleton-row-${rowIndex}-filler-${fillerIndex}`}
+                              style={{ flex: 1 / columns }}
+                            />
+                          ))
+                        : null}
+                    </View>
+                  ))}
+                </View>
               </PageScrollView>
             ) : isWeb ? (
               <PageScrollView
@@ -2223,26 +2227,26 @@ export function HomeScreen() {
                 {watchlistGroups}
               </PageScrollView>
             ) : (
-              <FlashList
+              <FlashList<WatchlistItem | number>
                 {...pageListProps}
                 key={`watchlist-${columns}`}
                 maintainVisibleContentPosition={{ disabled: true }}
-                data={displayWatchlistItems}
-                keyExtractor={(item: WatchlistItem) => `${item.mediaType}-${item.id}`}
+                data={shouldRenderFullWatchlistSkeleton ? watchlistSkeletonItems : displayWatchlistItems}
+                keyExtractor={(item) => typeof item === "number" ? `loading-${item}` : `${item.mediaType}-${item.id}`}
                 renderItem={renderWatchlistItem}
                 numColumns={columns}
                 ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
-                onEndReached={handleWatchlistEndReached}
+                onEndReached={shouldRenderFullWatchlistSkeleton ? undefined : handleWatchlistEndReached}
                 onEndReachedThreshold={0.4}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
                 ListHeaderComponent={watchlistHeader}
-                ListFooterComponent={
+                ListFooterComponent={shouldRenderFullWatchlistSkeleton ? null : (
                   <>
                     {isWatchlistFilterSettling ? watchlistSettlingFooter : watchlistFooter}
                     {watchlistGroups}
                   </>
-                }
+                )}
               />
             )
           ) : usesMonthCalendarLayout ? (
