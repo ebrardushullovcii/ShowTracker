@@ -49,7 +49,8 @@ export function isNearScrollEnd({
     !Number.isFinite(scrollOffset) ||
     !Number.isFinite(viewportLength) ||
     !Number.isFinite(contentLength) ||
-    viewportLength <= 0
+    viewportLength <= 0 ||
+    contentLength <= 0
   ) {
     return false;
   }

@@ -94,6 +94,10 @@ function RootLayoutContent() {
               >
                 <Stack.Protected guard={!isSigningOut}>
                   <Stack.Screen name="(tabs)" />
+                  <Stack.Screen
+                    name="list/create"
+                    options={Platform.OS === "ios" ? { ...nativeInlineOptions, title: "New list" } : undefined}
+                  />
                   {/* A modal that gains its header after mounting recreates the entire screen on iOS. */}
                   <Stack.Screen
                     name="find"

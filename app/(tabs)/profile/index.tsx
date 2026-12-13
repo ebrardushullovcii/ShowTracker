@@ -14,6 +14,7 @@ import {
   ScrollView,
   Text,
   type TextInput,
+  type ViewStyle,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -26,7 +27,7 @@ import { PosterCardTitle } from "@/components/PosterCardTitle";
 import { CountBadge } from "@/components/CountBadge";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, PageScrollView, usePageTopOffset } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageBanner, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { toHttpsImageUrl } from "@/lib/image-url";
@@ -267,10 +268,12 @@ function SectionHeader({ title, actionHref }: { title: string; actionHref: strin
   );
 }
 
+const FAVORITES_GAP = 10;
+
 function Favorites({ title, items, isDesktop }: { title: string; items: RailItem[]; isDesktop: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [width, setWidth] = useState(0);
-  const columns = Math.max(2, Math.floor((width + 10) / (isDesktop ? 142 : 116)));
+  const columns = Math.max(2, Math.floor((width + FAVORITES_GAP) / (isDesktop ? 142 : 106)));
   const canExpand = items.length > columns;
   const open = expanded && canExpand;
   if (!items.length) return null;
@@ -300,7 +303,7 @@ function Favorites({ title, items, isDesktop }: { title: string; items: RailItem
         items={items}
         emptyMessage=""
         isDesktop={isDesktop}
-        gridWidth={open ? Math.floor((width + 10) / columns) - 10 : undefined}
+        gridWidth={open ? Math.floor((width - (columns - 1) * FAVORITES_GAP) / columns) : undefined}
       />
     </View>
   );
@@ -467,23 +470,25 @@ function PosterRail({
       </Pressable>
     );
 
-    if (!item.routeId) {
-      return <View key={item.key}>{card}</View>;
-    }
-
+    // Native context menus may add siblings next to the trigger. Keep the
+    // poster and its menu in one cell so only posters consume grid gaps.
     return (
-      <PosterQuickActions key={item.key} routeId={item.routeId} title={item.title} tracked>
-        {card}
-      </PosterQuickActions>
+      <View key={item.key} style={{ width: posterWidth }}>
+        {item.routeId ? (
+          <PosterQuickActions routeId={item.routeId} title={item.title} tracked>
+            {card}
+          </PosterQuickActions>
+        ) : card}
+      </View>
     );
   });
-  if (gridWidth) return <View className="flex-row flex-wrap gap-2.5">{cards}</View>;
+  if (gridWidth) return <View className="flex-row flex-wrap" style={{ gap: FAVORITES_GAP }}>{cards}</View>;
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       className="-mx-page-gutter"
-      contentContainerStyle={{ gap: 10, paddingHorizontal: 16 }}
+      contentContainerStyle={{ gap: FAVORITES_GAP, paddingHorizontal: 16 }}
     >
       {cards}
     </ScrollView>
@@ -493,7 +498,6 @@ function PosterRail({
 export default function ProfileScreen() {
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= 1024;
-  const topOffset = usePageTopOffset();
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [draftUsername, setDraftUsername] = useState("");
@@ -862,14 +866,12 @@ export default function ProfileScreen() {
     >
       <PageScrollView
         className="flex-1"
+        style={Platform.OS === "web" && !isDesktop ? { overscrollBehaviorY: "none" } as ViewStyle : undefined}
         contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
         showsVerticalScrollIndicator={false}
         onScroll={onProfileScroll}
       >
-        <View
-          className={isDesktop ? "overflow-hidden bg-[#23171b]" : ""}
-          style={isDesktop ? { height: 284 } : { marginTop: topOffset, height: 198 - topOffset }}
-        >
+        <PageBanner height={198}>
           {heroBackdropUrl ? (
             <View className={isDesktop ? "absolute top-0 h-full w-full max-w-[920px] self-center" : "absolute inset-0"}>
               <Image source={{ uri: heroBackdropUrl }} className="absolute inset-0" resizeMode="cover" />
@@ -893,7 +895,7 @@ export default function ProfileScreen() {
               <PageHeading />
             </View>
           ) : null}
-        </View>
+        </PageBanner>
 
         <View
           className="-mt-6 rounded-t-[28px] bg-bg-base px-page-gutter"
