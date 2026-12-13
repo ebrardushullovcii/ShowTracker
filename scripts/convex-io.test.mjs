@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { getFunctionName } from "convex/server";
+import * as profileStats from "../convex/stats.ts";
 import { applyReleaseDeltas, exportTrackedLibrary } from "../convex/scheduleConfidence.ts";
 import { getFutureUpcomingCountsForWatchlist, getFutureUpcomingCountsForWatchlistForUser } from "../convex/schedule.ts";
 import { check as checkWatchlistPush, devicesForDelivery } from "../convex/watchlistPush.ts";
@@ -219,6 +221,129 @@ function librarySeed() {
     feedProjections: [{ _id: "p", userId: "u", showId: "s", userShowId: "us", title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, status: "watching", watchedEpisodesCount: 1200, lastWatchedAt: 1200, remainingEpisodes: 1, updatedAt: 1, scheduleProjectionUpdatedAt: 1 }],
   };
 }
+
+function profileFixture() {
+  const seed = librarySeed();
+  seed.users = [{ _id: "u" }];
+  seed.userProfiles = [
+    { _id: "other", userId: "other", username: "Someone else" },
+    { _id: "profile", userId: "u", username: "Alex", bio: "Hello", avatarUrl: "avatar", bannerUrl: "banner" },
+  ];
+  seed.shows.push(
+    { _id: "a", mediaType: "anime", title: "Anime", episodeRuntime: 23 },
+    { _id: "m", mediaType: "movie", title: "Movie", episodeRuntime: 90 },
+  );
+  seed.userShows.push(
+    { _id: "ua", userId: "u", showId: "a", status: "watching", watchedEpisodesCount: 3, watchedTotalCount: 4 },
+    { _id: "um", userId: "u", showId: "m", status: "completed", watchedEpisodesCount: 1 },
+  );
+  const instance = database(seed);
+  const jobs = [];
+  const run = (ref, args) => {
+    const [module, name] = getFunctionName(ref).split(":");
+    assert.equal(module, "stats");
+    return profileStats[name]._handler(ctx, args);
+  };
+  const ctx = {
+    ...instance, auth: { getUserIdentity: async () => ({ subject: "u|session" }) },
+    scheduler: { runAfter: async (_delay, ref, args) => jobs.push(() => run(ref, args)) },
+    runQuery: run, runMutation: run,
+  };
+  return { ctx, jobs };
+}
+
+test("Profile identity matches the legacy header without reading shows or episode history", async () => {
+  const { ctx, jobs } = profileFixture();
+  const identity = ({ username, bio, avatarUrl, bannerUrl }) => ({ username, bio, avatarUrl, bannerUrl });
+  assert.equal(await profileStats.getUserStats._handler(ctx, {}), null);
+  for (const profile of [
+    {}, { username: "", tokenIdentifier: "id|alex_smith@example.com" },
+    { username: undefined, tokenIdentifier: undefined, avatarUrl: undefined, bannerUrl: undefined },
+  ]) {
+    await ctx.db.patch("profile", profile);
+    const expected = identity(await profileStats.getUserProfileSummary._handler(ctx, {}));
+    const before = { ...ctx.reads };
+    assert.deepEqual(await profileStats.getProfileIdentity._handler(ctx, {}), expected);
+    for (const table of ["userShows", "shows", "watchedEpisodes"]) assert.equal(ctx.reads[table], before[table]);
+  }
+  assert.equal(jobs.length, 0);
+  await profileStats.requestUserStatsRebuild._handler(ctx, {});
+  await jobs.shift()();
+  const before = { ...ctx.reads };
+  const cached = await profileStats.getUserStats._handler(ctx, {});
+  assert.deepEqual(identity(cached), await profileStats.getProfileIdentity._handler(ctx, {}));
+  for (const table of ["userShows", "shows", "watchedEpisodes"]) assert.equal(ctx.reads[table], before[table]);
+  await ctx.db.patch("u", { approvalStatus: "pending" });
+  await assert.rejects(profileStats.getProfileIdentity._handler(ctx, {}), /approval/);
+  await assert.rejects(profileStats.getProfileIdentity._handler({ ...ctx, auth: { getUserIdentity: async () => null } }, {}), /Sign in/);
+});
+
+test("ten real tracking changes give identical totals and history with one stats rebuild", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const start = now;
+  const exercise = async (batch) => {
+    now = start;
+    const { ctx, jobs } = profileFixture();
+    const show = { title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, releasedEpisodes: 1201, totalSeasons: 1, status: "returning" };
+    await profileStats.requestUserStatsRebuild._handler(ctx, {});
+    await jobs.shift()();
+    let episodeReads = 0;
+    for (let i = 1; i <= 10; i++) {
+      now += 200;
+      await toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: i, action: "rewatch" });
+      assert.equal((await profileStats.getUserStats._handler(ctx, {})).statsStale, true);
+      assert.equal(jobs.length, 0);
+      if (!batch || i === 10) {
+        const before = ctx.reads.watchedEpisodes;
+        await profileStats.requestUserStatsRebuild._handler(ctx, {});
+        await profileStats.requestUserStatsRebuild._handler(ctx, {});
+        assert.equal(jobs.length, 1);
+        await jobs.shift()();
+        episodeReads += ctx.reads.watchedEpisodes - before;
+      }
+    }
+    const stats = await profileStats.getUserStats._handler(ctx, {});
+    assert.equal(stats.statsStale, false);
+    assert.equal(stats.animeEpisodes, 4);
+    assert.equal(stats.movieCount, 1);
+    assert.equal(episodeReads, batch ? 1200 : 12000);
+    const { userShows, watchedEpisodes, feedProjections } = ctx.tables;
+    return { stats, userShows, watchedEpisodes, feedProjections };
+  };
+  assert.deepEqual(await exercise(true), await exercise(false));
+});
+
+test("a watch during a rebuild stays stale for a follow-up, while manual refresh can force a fresh row", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { ctx, jobs } = profileFixture();
+  await profileStats.requestUserStatsRebuild._handler(ctx, {});
+  await jobs.shift()();
+  const initial = await profileStats.getUserStats._handler(ctx, {});
+  now += 100;
+  assert.equal((await profileStats.requestUserStatsRebuild._handler(ctx, {})).scheduled, false);
+  assert.equal((await profileStats.rebuildUserStats._handler(ctx, {})).scheduled, true);
+  const readPage = ctx.runQuery;
+  ctx.runQuery = async (ref, args) => {
+    const page = await readPage(ref, args);
+    ctx.runQuery = readPage;
+    now += 100;
+    const show = { title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, releasedEpisodes: 1201, totalSeasons: 1, status: "returning" };
+    await toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: 1201, action: "toggle" });
+    return page;
+  };
+  await jobs.shift()();
+  const interim = await profileStats.getUserStats._handler(ctx, {});
+  assert.ok(interim.statsStale && interim.statsRebuiltAt > initial.statsRebuiltAt);
+  now += 100;
+  await profileStats.requestUserStatsRebuild._handler(ctx, {});
+  await jobs.shift()();
+  const final = await profileStats.getUserStats._handler(ctx, {});
+  assert.equal(final.statsStale, false);
+  assert.equal(final.uniqueEpisodesWatched, initial.uniqueEpisodesWatched + 1);
+  assert.equal(jobs.length, 0);
+});
 
 test("export preserves all 128 anchors while eliminating watched-history reads", async () => {
   process.env.SCHEDULE_CONFIDENCE_IMPORT_TOKEN = token;

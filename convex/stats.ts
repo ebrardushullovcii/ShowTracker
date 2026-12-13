@@ -384,6 +384,29 @@ async function scheduleUserStatsRebuild(
   return { scheduled: true };
 }
 
+async function readProfileIdentity(ctx: QueryCtx, userId: Id<"users">) {
+  const profile = await ctx.db
+    .query("userProfiles")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .first();
+  return {
+    username: resolveDisplayName({
+      profileUsername: profile?.username,
+      profileTokenIdentifier: profile?.tokenIdentifier,
+    }),
+    bio: profile?.bio ?? "",
+    avatarUrl: profile?.avatarUrl,
+    bannerUrl: profile?.bannerUrl,
+  };
+}
+
+// Only needed before the first stats row exists. The older summary endpoint
+// also counts the user's entire library, which the profile header doesn't use.
+export const getProfileIdentity = query({
+  args: {},
+  handler: async (ctx) => readProfileIdentity(ctx, await getCurrentUserId(ctx)),
+});
+
 export const getUserStats = query({
   args: {},
   handler: async (ctx) => {
@@ -398,28 +421,18 @@ export const getUserStats = query({
       return null;
     }
 
-    const userProfile = await ctx.db
-      .query("userProfiles")
-      .withIndex("by_userId", (q) => q.eq("userId", userId))
-      .first();
+    const profile = await readProfileIdentity(ctx, userId);
     const userSocial = await ctx.db
       .query("userSocial")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .first();
-    const displayName = resolveDisplayName({
-      profileUsername: userProfile?.username,
-      profileTokenIdentifier: userProfile?.tokenIdentifier,
-    });
 
     return {
       ...formatStatsResponse(cachedStats, {
+        ...profile,
         followingCount: userSocial?.followingCount ?? 0,
         followersCount: userSocial?.followersCount ?? 0,
         commentsCount: userSocial?.commentsCount ?? 0,
-        username: displayName,
-        bio: userProfile?.bio ?? "",
-        avatarUrl: userProfile?.avatarUrl,
-        bannerUrl: userProfile?.bannerUrl,
       }),
       statsRebuiltAt: cachedStats.rebuiltAt,
       statsStale: isStatsRowStale(cachedStats),
