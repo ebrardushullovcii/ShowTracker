@@ -353,10 +353,22 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
           : "overflow-hidden rounded-[22px] bg-bg-surface"
       }
     >
-      <LinearGradient
-        colors={["#35191e", "#21171b", "#18181b"]}
-        style={{ padding: 18, ...(isDesktop && { flex: 1, justifyContent: "center" as const }) }}
-      >
+      {isDesktop ? (
+        <LinearGradient
+          colors={["#35191e", "#23191d", "#18181b"]}
+          locations={[0, 0.48, 1]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0.72, y: 0.72 }}
+          style={{ position: "absolute", inset: 0 }}
+        />
+      ) : null}
+      <View style={isDesktop ? { padding: 24, flex: 1, justifyContent: "center" } : { padding: 18 }}>
+        {isMobile ? (
+          <LinearGradient
+            colors={["#35191e", "#21171b", "#18181b"]}
+            style={{ position: "absolute", inset: 0 }}
+          />
+        ) : null}
         <View className="flex-row items-center gap-2">
           <Ionicons name="time-outline" size={18} color="#f87171" />
           <Text className="text-[13px] font-semibold text-zinc-300">Total watch time</Text>
@@ -376,14 +388,14 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
         <View className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
           <View className="h-full rounded-full bg-primary" style={{ width: `${Math.min(pct, 100)}%` }} />
         </View>
-      </LinearGradient>
-      <View style={isDesktop ? { flex: 1, justifyContent: "center" } : undefined}>
+      </View>
+      <View style={isDesktop ? { flex: 1, paddingHorizontal: 8, paddingVertical: 8, justifyContent: "center" } : undefined}>
         {mediaMetrics
           .filter((metric) => metric.count > 0 || metric.value !== "0min")
-          .map((metric) => (
+          .map((metric, index) => (
             <View
               key={metric.title}
-              className="mx-4 min-h-14 flex-row flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/10 py-2"
+              className={`mx-4 min-h-14 flex-row flex-wrap items-center gap-x-3 gap-y-1 py-2 ${isMobile || index > 0 ? "border-t border-white/10" : ""}`}
             >
               <View className="flex-row items-center gap-2">
                 <Ionicons name={metric.icon} size={17} color="#a1a1aa" />
@@ -398,7 +410,7 @@ function StatsPanelUnified({ stats, isDesktop }: { stats: ProfileStats; isDeskto
               </Text>
             </View>
           ))}
-        <View className="flex-row flex-wrap items-center justify-between gap-2 bg-white/5 px-4 py-3">
+        <View className={`flex-row flex-wrap items-center justify-between gap-2 ${isDesktop ? "mx-4 min-h-14 border-t border-white/10 py-2" : "bg-white/5 px-4 py-3"}`}>
           <View className="flex-row items-center gap-1.5">
             <Ionicons name="flame" size={16} color="#f87171" />
             <Text className="text-sm text-zinc-300">Current streak</Text>
@@ -845,6 +857,8 @@ export default function ProfileScreen() {
       contentClassName="px-0"
       header={{
         title: "Profile",
+        eyebrow: "Account",
+        icon: "person-outline",
         iosAction: {
           type: "button",
           label: "Settings",
@@ -891,7 +905,7 @@ export default function ProfileScreen() {
             style={{ flex: 1 }}
           />
           {isDesktop ? (
-            <View className="absolute inset-x-0 top-0 px-page-gutter">
+            <View className="absolute inset-x-0 top-4 px-page-gutter">
               <PageHeading />
             </View>
           ) : null}

@@ -1976,11 +1976,12 @@ export function HomeScreen() {
   const caughtUpSaying = useMemo(() => pickCaughtUpSaying(), []);
   const hasNothingLeftInMainList =
     !isWatchlistVisualLoading && filteredWatchlist.length === 0 && !hasMoreWatchlist;
-  const hasNothingOnHome =
-    hasNothingLeftInMainList &&
-    watchingWithOthersSectionWatchlist.length === 0 &&
-    pausedSectionWatchlist.length === 0 &&
-    notStartedSectionWatchlist.length === 0;
+  // With groups below the active grid, only its Load more button may grow
+  // that grid. FlashList can fire onEndReached while reading the last group,
+  // which would insert rows above the reader and move their place.
+  const hasWatchlistGroups = watchingWithOthersSectionWatchlist.length > 0 ||
+    pausedSectionWatchlist.length > 0 || notStartedSectionWatchlist.length > 0;
+  const hasNothingOnHome = hasNothingLeftInMainList && !hasWatchlistGroups;
   // Unfiltered feeds still hold caught-up shows, so an empty set means nothing is tracked yet.
   const hasNoTrackedShows = watchlistItems.length === 0;
   const caughtUpEyebrow =
@@ -2251,7 +2252,7 @@ export function HomeScreen() {
                 ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
                 onScroll={loadMoreNotStartedSectionNearScrollEnd}
                 onContentSizeChange={onWatchlistSizeChange}
-                onEndReached={shouldRenderFullWatchlistSkeleton || canLoadMoreNotStartedSection ? undefined : loadMoreWatchlist}
+                onEndReached={shouldRenderFullWatchlistSkeleton || hasWatchlistGroups ? undefined : loadMoreWatchlist}
                 onEndReachedThreshold={0.4}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}

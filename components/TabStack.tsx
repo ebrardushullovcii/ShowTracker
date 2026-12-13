@@ -38,8 +38,8 @@ function TabContent({ children }: PropsWithChildren) {
       <LinearGradient
         pointerEvents="none"
         aria-hidden
-        colors={["#09090b00", "#09090b1a", "#09090b80", "#09090b99"]}
-        locations={[0, 0.18, 0.54, 1]}
+        colors={["#09090b00", "#09090b21", "#09090ba6", "#09090bda", "#09090be6"]}
+        locations={[0, 0.15, 0.38, 0.55, 1]}
         style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: Math.max(bottom, 84) + 36 }}
       />
     </>

@@ -62,26 +62,16 @@ export function HeroSection({
   return (
     <View
       className={`relative w-full overflow-hidden ${className ?? ""}`.trim()}
-      style={{ minHeight: heroHeight, backgroundColor: "#191417" }}
+      style={{ minHeight: heroHeight, backgroundColor: desktop ? "#111115" : "#191417" }}
     >
-      {desktop ? (
-        <LinearGradient
-          pointerEvents="none"
-          colors={["#2c161c", "#191417"]}
-          locations={[0, 0.46]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={{ position: "absolute", inset: 0 }}
-        />
-      ) : null}
       {heroImageUrl ? (
-        <View className={desktop ? "absolute bottom-0 right-0 top-0 w-[54%] max-w-[840px]" : "absolute inset-0"}>
+        <View className={desktop ? "absolute bottom-0 right-0 top-0 w-[78%]" : "absolute inset-0"}>
           <HeroArtwork uri={heroImageUrl} />
           {desktop ? (
             <LinearGradient
               pointerEvents="none"
-              colors={["#191417", "rgba(25,20,23,0)"]}
-              locations={[0, 0.38]}
+              colors={["#111115", "#111115e6", "#11111570", "#1111150a"]}
+              locations={[0, 0.14, 0.36, 0.62]}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
               style={{ flex: 1 }}

@@ -4,7 +4,7 @@ import { DynamicColorIOS } from "react-native";
 // The glass can choose a light appearance even over a dark screen.
 const selectedTint = DynamicColorIOS({
   light: "#b91c1c",
-  dark: "#ff6868",
+  dark: "#ff8884",
   highContrastLight: "#920b14",
   highContrastDark: "#ffaaaa",
 });

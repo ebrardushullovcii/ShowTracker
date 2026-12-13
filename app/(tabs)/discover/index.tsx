@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { useQuery } from "convex/react";
-import { Link } from "expo-router";
+import { Link, router } from "expo-router";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { FilterControls } from "@/components/FilterControls";
@@ -171,6 +171,13 @@ export function DiscoverScreen() {
   const isDesktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const [gridWidth, setGridWidth] = useState(0);
   const loadMoreRequestRef = useRef(0);
+  const searchField = useRef<View>(null);
+  const openSearch = useCallback(() => {
+    // Use the field's current position even when Discover is partway scrolled.
+    searchField.current?.measureInWindow((_, y) => {
+      router.navigate({ pathname: "/find", params: { from: Math.round(y) } });
+    });
+  }, []);
 
   // Filter states
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
@@ -785,20 +792,21 @@ export function DiscoverScreen() {
         <PageHeading />
 
         {!isDesktop ? (
-          <Link href={Platform.OS === "ios" ? "/find" : "/search"} asChild>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel="Search titles or people"
-              className="mb-4 min-h-[50px] flex-row items-center gap-2.5 rounded-2xl bg-bg-surface px-4 py-2 active:bg-bg-elevated"
-            >
-              <Feather name="search" size={19} color="#a1a1aa" />
-              <View className="flex-1">
-                <FadeUnderTitle>
-                  <Text className="text-base text-zinc-400">Search titles or people…</Text>
-                </FadeUnderTitle>
-              </View>
-            </Pressable>
-          </Link>
+          <Pressable
+            ref={searchField}
+            collapsable={false}
+            onPress={openSearch}
+            accessibilityRole="button"
+            accessibilityLabel="Search titles or people"
+            className="mb-4 min-h-[50px] flex-row items-center rounded-2xl border border-white/10 bg-bg-surface active:bg-bg-elevated"
+          >
+            <View className="w-11 items-center"><Feather name="search" size={19} color="#a1a1aa" /></View>
+            <View className="flex-1">
+              <FadeUnderTitle>
+                <Text className="text-base text-zinc-400">Search titles or people…</Text>
+              </FadeUnderTitle>
+            </View>
+          </Pressable>
         ) : null}
 
         {!hasActiveFilters && !heroShow && activeState.isLoading ? (
@@ -872,6 +880,7 @@ export function DiscoverScreen() {
     ),
     [
       heroShow,
+      openSearch,
       activeState.isLoading,
       clearFilters,
       activeTab,

@@ -184,24 +184,48 @@ function DesktopTitle({ header, offset }: PageContext) {
   );
 }
 
-// Keep the mark out of the measured label so the compact title always
-// centres on its own. It is decorative and never becomes a toolbar button.
-function TitleMark({ progress }: { progress: SharedValue<number> }) {
+// Keep the mark out of the measured word so the compact title centres by
+// itself. The icon's transparent padding puts the red ink at the 16pt gutter.
+const markSpace = 41;
+const wordmarkSize = 30;
+function MobileLabel({ header, progress }: { header: Heading; progress: SharedValue<number> }) {
   const fade = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - progress.value * 2) }));
   return (
-    <Animated.Image
-      accessible={false}
-      aria-hidden
-      source={require("../assets/showtracker-mark.png")}
-      resizeMode="contain"
-      fadeDuration={0}
-      style={[styles.mark, fade]}
-    />
+    <>
+      {header.showBrandMark ? (
+        <Animated.Image
+          accessible={false}
+          aria-hidden
+          source={require("../assets/showtracker-mark.png")}
+          resizeMode="contain"
+          fadeDuration={0}
+          style={[styles.mark, fade]}
+        />
+      ) : null}
+      <Text
+        accessibilityRole="header"
+        accessibilityLabel={header.title}
+        numberOfLines={1}
+        maxFontSizeMultiplier={ios ? 1.15 : 1.25}
+        style={[styles.title, header.showBrandMark && { fontSize: wordmarkSize }]}
+      >
+        {header.showBrandMark ? "ShowTracker" : header.title}
+      </Text>
+    </>
   );
 }
 
+function labelTransform(width: number, labelWidth: number, branded: boolean, t: number) {
+  "worklet";
+  const start = branded ? markSpace : 0;
+  const end = (width - labelWidth) / 2 - gutter;
+  const compactScale = branded ? 17 / wordmarkSize : 0.5;
+  return [{ translateX: start + (end - start) * t }, { scale: 1 - (1 - compactScale) * t }];
+}
+
 function FloatingTitle({ header, offset, space }: PageContext) {
-  const { title, leftSlot, rightSlot, backHref, inline } = header;
+  const { leftSlot, rightSlot, backHref, inline } = header;
+  const branded = !!header.showBrandMark;
   const reduce = useReducedMotion();
   const [barWidth, setBarWidth] = useState(0);
   const [titleWidth, setTitleWidth] = useState(0);
@@ -211,9 +235,8 @@ function FloatingTitle({ header, offset, space }: PageContext) {
     const t = reduce ? (p >= 0.5 ? 1 : 0) : p;
     return {
       transform: [
-        { translateX: ((barWidth - titleWidth) / 2 - 16) * t },
         { translateY: (1 - t) * (travel - 8) },
-        { scale: 1 - t * 0.5 },
+        ...labelTransform(barWidth, titleWidth, branded, t),
       ],
     };
   });
@@ -238,10 +261,7 @@ function FloatingTitle({ header, offset, space }: PageContext) {
         onLayout={(e) => setTitleWidth(e.nativeEvent.layout.width)}
         style={[styles.label, { maxWidth: rightSlot && !backHref ? "64%" : "89%" }, titleStyle]}
       >
-        <Text accessibilityRole="header" numberOfLines={1} maxFontSizeMultiplier={1.25} style={styles.title}>
-          {title}
-        </Text>
-        {header.showBrandMark ? <TitleMark progress={edge} /> : null}
+        <MobileLabel header={header} progress={edge} />
       </Animated.View>
       {rightSlot ? <Animated.View style={[styles.action, actionStyle]}>{rightSlot}</Animated.View> : null}
     </View>
@@ -251,7 +271,7 @@ function FloatingTitle({ header, offset, space }: PageContext) {
 const styles = StyleSheet.create({
   bar: { position: "absolute", top: 0, left: 0, right: 0, justifyContent: "center" },
   label: { marginLeft: gutter, alignSelf: "flex-start" },
-  mark: { position: "absolute", left: "100%", marginLeft: 6, top: "50%", marginTop: -12, width: 38, height: 26 },
+  mark: { position: "absolute", left: -markSpace - 4, top: "50%", marginTop: -12, width: 39, height: 26 },
   title: {
     fontSize: 34,
     lineHeight: 42,
@@ -281,6 +301,7 @@ function EmptyTitle() {
 // left button means it can reach the center without getting clipped or asking
 // UIKit to reserve space for a second (invisible) title.
 function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset">) {
+  const branded = !!header.showBrandMark;
   const reduce = useReducedMotion();
   const [labelWidth, setLabelWidth] = useState(0);
   const { width } = useWindowDimensions();
@@ -291,12 +312,7 @@ function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset
   const transition = useAnimatedStyle(() => {
     const p = progress.value;
     const t = reduce ? (p >= 0.5 ? 1 : 0) : p * p * (3 - 2 * p);
-    return {
-      transform: [
-        { translateX: ((width - labelWidth) / 2 - gutter) * t },
-        { scale: 1 - 0.5 * t },
-      ],
-    };
+    return { transform: labelTransform(width, labelWidth, branded, t) };
   });
   const barTop = Math.max(top, toolbarBottom - height);
   // Start feathering just above the title's centre. Leave artwork below
@@ -324,10 +340,7 @@ function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset
         onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
         style={[styles.label, { maxWidth: "72%" }, transition]}
       >
-        <Text accessibilityRole="header" numberOfLines={1} maxFontSizeMultiplier={1.15} style={styles.title}>
-          {header.title}
-        </Text>
-        {header.showBrandMark ? <TitleMark progress={progress} /> : null}
+        <MobileLabel header={header} progress={progress} />
       </Animated.View>
     </View>
   );

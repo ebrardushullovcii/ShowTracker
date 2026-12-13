@@ -35,19 +35,21 @@ export function PageIntro({
             </Text>
           </View>
         ) : null}
-        <Text
-          accessibilityRole="header"
-          className="text-[34px] font-display tracking-tight text-white"
-          numberOfLines={2}
-        >
-          {title}
-        </Text>
+        <View className="min-h-12 flex-row items-center gap-4">
+          <Text
+            accessibilityRole="header"
+            className="min-w-0 flex-1 text-[34px] font-display tracking-tight text-white"
+            numberOfLines={2}
+          >
+            {title}
+          </Text>
+          {rightSlot ??
+            (rightLabel ? (
+              <Text className="text-[14px] font-semibold text-text-secondary">{rightLabel}</Text>
+            ) : null)}
+        </View>
         {subtitle ? <Text className="mt-1 text-[15px] text-text-secondary">{subtitle}</Text> : null}
       </View>
-      {rightSlot ??
-        (rightLabel ? (
-          <Text className="text-[14px] font-semibold text-text-secondary">{rightLabel}</Text>
-        ) : null)}
     </View>
   );
 }

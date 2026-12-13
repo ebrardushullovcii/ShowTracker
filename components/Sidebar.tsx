@@ -78,8 +78,7 @@ export function Sidebar() {
 
         <View className="flex-1" />
 
-        {/* Bottom section - Search + Profile */}
-        <View className="border-t border-border-default pt-3">
+        <View className="gap-2 border-t border-border-default pt-3">
           {/* Search */}
           <Link href="/search" asChild>
             <Pressable onPress={pathname === "/search" ? reselect : undefined} className={`relative items-center justify-center rounded-2xl px-1 py-2.5 hover:bg-white/5 ${pathname === "/search" ? "bg-primary/15" : ""}`}>
