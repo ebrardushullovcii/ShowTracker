@@ -53,6 +53,25 @@ export async function checkMediaSwitches(screen) {
       await tap("Schedule", index);
       await tap("Watchlist", index);
     }
+    // The final TV tap must survive even when several arrive before paint.
+    await tap("TV Shows", 1);
+    for (let i = 0; i < 3; i++) {
+      option("Anime").click();
+      option("TV Shows").click();
+    }
+    const deadline = performance.now() + 3000;
+    let stable = 0;
+    while (stable < 5) {
+      await frame();
+      const all = option("All");
+      const slot = all.getBoundingClientRect();
+      const thumb = all.parentElement.firstElementChild.getBoundingClientRect();
+      const atTV = Math.abs(thumb.left - slot.left - slot.width) < 2;
+      const selectedTV = option("TV Shows").getAttribute("aria-pressed") === "true";
+      stable = atTV && selectedTV ? stable + 1 : 0;
+      frames++;
+      check(performance.now() < deadline, "Rapid taps lost the final TV Shows selection");
+    }
   } else {
     await tap("Movies", 3);
     await tap("Anime", 2);

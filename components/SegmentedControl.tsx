@@ -53,17 +53,26 @@ export function SegmentedControl<T extends string>({
   const initial = Math.max(0, index);
   const localPosition = useSharedValue(initial);
   const indicator = position ?? localPosition;
+  // Two taps can arrive before React commits the first value. Comparing
+  // the second tap with that old render would discard a quick A → B → A.
+  const requestedIndex = useRef<number | null>(null);
   const settle = useCallback((i: number) => {
     indicator.value = reduce ? i : withSpring(i, spring);
   }, [indicator, reduce]);
   useLayoutEffect(() => {
-    settle(initial);
-  }, [initial, settle]);
+    // Also follow changes made outside the control, e.g. a page swipe.
+    if (requestedIndex.current !== index) {
+      requestedIndex.current = index;
+      settle(initial);
+    }
+  }, [index, initial, settle]);
   const select = useCallback((i: number) => {
-    if (disabled || i === index || !options[i]) return;
+    if (disabled || !options[i] || i === requestedIndex.current) return;
+    requestedIndex.current = i;
+    settle(i);
     selectionFeedback();
     onValueChange(options[i].value);
-  }, [disabled, index, onValueChange, options]);
+  }, [disabled, onValueChange, options, settle]);
 
   // Claim deliberate horizontal drags before Home's page swipe. Vertical
   // motion stays with the list, and browsing through choices fires no queries.
@@ -84,8 +93,8 @@ export function SegmentedControl<T extends string>({
       },
       onPanResponderRelease: (event) => {
         const next = Math.round(position(event.nativeEvent.pageX));
-        settle(next);
-        select(next);
+        if (next === requestedIndex.current) settle(next);
+        else select(next);
       },
       onPanResponderTerminate: () => {
         settle(initial);
