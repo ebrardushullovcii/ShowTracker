@@ -1,4 +1,5 @@
 import { Stack, useNavigation, useRouter, type Href } from "expo-router";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { LinearGradient } from "expo-linear-gradient";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import type { NativeStackHeaderItemButton, NativeStackNavigationOptions } from "@react-navigation/native-stack";
@@ -21,6 +22,7 @@ import {
   View,
   useWindowDimensions,
   type ScrollViewProps,
+  type ViewProps,
 } from "react-native";
 import Animated, {
   useAnimatedRef,
@@ -52,6 +54,9 @@ type PageContext = {
 const Page = createContext<PageContext | null>(null);
 const ios = Platform.OS === "ios";
 const gutter = 16;
+const TitleMaterial = ios && requireOptionalNativeModule("ShowTrackerTitleMaterial")
+  ? requireNativeView<ViewProps>("ShowTrackerTitleMaterial")
+  : null;
 
 // Full-width native scroll views let UIKit feather to the edges. The posters
 // still use the same inner width that the padded container measures elsewhere.
@@ -231,20 +236,25 @@ function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<
       ],
     };
   });
-  // UIKit's soft edge can leave a second row of lettering visible through
-  // the title. Fade the page colour in before that row reaches the label,
-  // then feather it out below the toolbar. Keep the banner clear at rest.
-  const edge = useAnimatedStyle(() => ({ opacity: Math.min(1, offset.value / 32) }));
   const barTop = Math.max(top, toolbarBottom - height);
-  const edgeHeight = barTop + height + 24;
+  const edgeHeight = barTop + height + 38;
+  // Moving the feather keeps the banner clear at rest. Opacity on a parent
+  // of UIVisualEffectView would interrupt live background sampling.
+  const edge = useAnimatedStyle(() => {
+    const p = Math.min(1, offset.value / 36);
+    const visible = reduce ? (p >= 0.5 ? 1 : 0) : 1 - (1 - p) ** 2;
+    return { transform: [{ translateY: (visible - 1) * edgeHeight }] };
+  });
   return (
     <View pointerEvents="none" style={[styles.bar, { top: barTop, height }]}>
       <Animated.View style={[styles.bar, { top: -barTop, height: edgeHeight }, edge]}>
-        <LinearGradient
-          style={StyleSheet.absoluteFill}
-          colors={["#09090bd4", "#09090bdd", "#09090bc4", "#09090b52", "#09090b00"]}
-          locations={[0, (barTop + height / 2) / edgeHeight, 1 - 38 / edgeHeight, 1 - 24 / edgeHeight, 1]}
-        />
+        {TitleMaterial ? <TitleMaterial style={StyleSheet.absoluteFill} /> : (
+          <LinearGradient
+            style={StyleSheet.absoluteFill}
+            colors={["#09090bf5", "#09090bf5", "#09090b00"]}
+            locations={[0, 0.62, 1]}
+          />
+        )}
       </Animated.View>
       <Animated.Text
         accessibilityRole="header"
