@@ -7,6 +7,7 @@ import withIosScene from "../plugins/withIosScene.js";
 
 const require = createRequire(import.meta.url);
 const config = withIosScene({ name: "ShowTracker", slug: "showtracker" });
+const template = join(dirname(require.resolve("expo/package.json")), "template.tgz");
 async function apply(modName, modResults) {
   const result = await config.mods.ios[modName]({
     ...config,
@@ -17,7 +18,6 @@ async function apply(modName, modResults) {
 }
 
 test("Expo's iOS template starts React once in the scene declared by the app manifest", async () => {
-  const template = join(dirname(require.resolve("expo/package.json")), "template.tgz");
   const contents = execFileSync("tar", ["-xOf", template, "package/ios/HelloWorld/AppDelegate.swift"], { encoding: "utf8" });
   const swift = await apply("appDelegate", { language: "swift", contents });
   const plist = await apply("infoPlist", { UIUserInterfaceStyle: "Dark" });
@@ -33,6 +33,15 @@ test("Expo's iOS template starts React once in the scene declared by the app man
   assert.match(swift.contents, /connection.notificationResponse/);
   const rerun = await apply("appDelegate", { ...swift });
   assert.equal(rerun.contents, swift.contents);
+});
+
+test("Xcode 27 raises only outdated Pod targets after React Native configures them", async () => {
+  const contents = execFileSync("tar", ["-xOf", template, "package/ios/Podfile"], { encoding: "utf8" });
+  const podfile = await apply("podfile", { contents });
+  assert.match(podfile.contents, /react_native_post_install\([\s\S]+Gem::Version.new\(version\) < minimum/);
+  assert.ok(podfile.contents.includes(String.raw`/\A\d+(?:\.\d+)*\z/`));
+  const rerun = await apply("podfile", { ...podfile });
+  assert.equal(rerun.contents, podfile.contents);
 });
 
 test("An unrecognized Expo template or a second scene implementation fails at prebuild", async () => {
