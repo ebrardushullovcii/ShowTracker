@@ -195,6 +195,7 @@ export default function LibraryScreen() {
   const params = useLocalSearchParams<{ media?: string | string[] }>();
   const [activeTab, setActiveTab] = useState<LibraryMediaTab>(() => parseMediaTab(params.media) ?? "all");
   const list = useRef<FlashListRef<LibraryDashboardItem>>(null);
+  const scrollY = useRef<number | null>(null);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
   const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -213,6 +214,12 @@ export default function LibraryScreen() {
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
   const libraryCounts = useQuery(api.shows.getLibraryCounts, {});
+  // All already contains the posters for each category. Use it only as a
+  // visual preview while that category's own subscription is connecting.
+  // An authoritative empty array always wins, and sharing waits for it too.
+  const lastAllTitles = useStableDisplayValue(activeTab === "all" ? libraryItems : undefined, {
+    isLoading: activeTab !== "all" || libraryItems === undefined,
+  });
   const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canLoadMoreFromEdgeRef = useRef(true);
 
@@ -227,10 +234,10 @@ export default function LibraryScreen() {
     }
   }, [params.media]);
 
-  const sourceItems = useMemo(() => {
-    if (!libraryItems) return [] as LibraryDashboardItem[];
-    return libraryItems as LibraryDashboardItem[];
-  }, [libraryItems]);
+  const sourceItems = useMemo(
+    () => (libraryItems ?? lastAllTitles ?? []) as LibraryDashboardItem[],
+    [libraryItems, lastAllTitles]
+  );
 
   // When mediaType is passed server-side, sourceItems is already filtered.
   // Keep a client-side guard for safety during transition.
@@ -303,7 +310,7 @@ export default function LibraryScreen() {
   const hasActiveFilters =
     statusFilter !== "all" || selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "";
   const isLoading = libraryItems === undefined;
-  const showLibraryLoading = useDelayedLoading(isLoading);
+  const showLibraryLoading = useDelayedLoading(isLoading && !activeItems.length);
 
   const rawStatusOptionsWithCounts = useMemo(() => {
     // Use backend counts when available to avoid iterating all items client-side.
@@ -386,6 +393,9 @@ export default function LibraryScreen() {
   const topOffset = usePageTopOffset();
   const filtered = hasActiveFilters || !!debouncedSearchQuery.trim();
   useLayoutEffect(() => {
+    // UIKit already starts at the negative adjusted inset. A scroll command
+    // on first layout can race that adjustment and hide the whole toolbar.
+    if (scrollY.current === null || scrollY.current <= topOffset + 1) return;
     list.current?.scrollToOffset({ offset: topOffset, animated: false });
   }, [activeItemsCountContextKey, empty, topOffset]);
 
@@ -418,6 +428,7 @@ export default function LibraryScreen() {
   const onLibraryScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = event.nativeEvent.contentOffset.y;
+      scrollY.current = y;
       const viewportHeight = event.nativeEvent.layoutMeasurement.height;
       const contentHeight = event.nativeEvent.contentSize.height;
       const distanceFromBottom = contentHeight - (y + viewportHeight);
@@ -490,6 +501,8 @@ export default function LibraryScreen() {
           <FlashList
             {...pageListProps}
             ref={list}
+            // RN otherwise clamps the negative automatic toolbar inset to zero.
+            scrollToOverflowEnabled={Platform.OS === "ios"}
             maintainVisibleContentPosition={{ disabled: true }}
             data={visibleItems}
             keyExtractor={getItemKey}

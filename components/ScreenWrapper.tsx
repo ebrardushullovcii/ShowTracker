@@ -30,7 +30,7 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
@@ -91,8 +91,8 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
   useEffect(() => { onScrollMount?.(); }, [onScrollMount]);
   const reduce = useReducedMotion();
   useOnTabReselect(useCallback(() => {
-    attached.current?.scrollTo({ y: 0, animated: !reduce });
-  }, [reduce]));
+    attached.current?.scrollTo({ y: restOffset, animated: !reduce });
+  }, [reduce, restOffset]));
   useScrollOffset(track ? scrollRef : null, offset);
   // The monthly calendar takes over from the watchlist with a fixed heading.
   useEffect(() => {
@@ -182,8 +182,6 @@ function FloatingTitle({ header, offset, space }: PageContext) {
 }
 
 const styles = StyleSheet.create({
-  leading: { fontSize: 32, color: "#fafafa", fontFamily: "Manrope_800ExtraBold", letterSpacing: -1 },
-  compact: { fontSize: 17, color: "#fafafa", fontFamily: "Manrope_700Bold", letterSpacing: -0.3 },
   bar: { position: "absolute", top: 0, left: 0, right: 0, justifyContent: "center" },
   title: {
     marginLeft: 16,
@@ -208,33 +206,44 @@ interface ScreenWrapperProps extends PropsWithChildren {
   header?: Heading;
 }
 
-function NativeBarTitle({ title, offset, compact }: { title: string; offset: SharedValue<number>; compact?: boolean }) {
+function EmptyTitle() {
+  return <View />;
+}
+
+// A single label moves between the two positions. Keeping it outside UIKit's
+// left button means it can reach the center without getting clipped or asking
+// UIKit to reserve space for a second (invisible) title.
+function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<number> }) {
   const reduce = useReducedMotion();
+  const [labelWidth, setLabelWidth] = useState(0);
   const { width } = useWindowDimensions();
+  const { top } = useSafeAreaInsets();
+  const toolbarBottom = -usePageTopOffset();
+  const height = Math.max(44, Math.min(58, toolbarBottom - top));
   const transition = useAnimatedStyle(() => {
-    // Both labels live in the same fixed-height bar. Crossfade whole glyphs
-    // instead of letting the bar crop the large title as it changes height.
-    const progress = Math.min(1, Math.max(0, offset.value / 42));
-    const fade = compact ? (progress - 0.3) / 0.7 : 1 - progress / 0.7;
+    const progress = Math.min(1, Math.max(0, offset.value / 52));
+    const t = reduce ? (progress >= 0.5 ? 1 : 0) : progress * progress * (3 - 2 * progress);
     return {
-      opacity: Math.max(0, Math.min(1, fade)),
-      transform: [{ translateY: reduce ? 0 : compact ? 4 * (1 - progress) : -4 * progress }],
+      transform: [
+        { translateX: ((width - labelWidth) / 2 - gutter) * t },
+        { scale: 1 - 0.5 * t },
+      ],
     };
   });
+  const edge = useDerivedValue(() => Math.max(0, Math.min(1, offset.value / 40)));
   return (
-    <Animated.Text
-      accessibilityRole="header"
-      accessibilityElementsHidden={compact}
-      numberOfLines={1}
-      adjustsFontSizeToFit
-      maxFontSizeMultiplier={1.12}
-      style={[
-        compact ? styles.compact : [styles.leading, { maxWidth: width * 0.37 }],
-        transition,
-      ]}
-    >
-      {title}
-    </Animated.Text>
+    <View pointerEvents="none" style={[styles.bar, { top: Math.max(top, toolbarBottom - height), height }]}>
+      {!glass ? <ScrollEdge opacity={edge} /> : null}
+      <Animated.Text
+        accessibilityRole="header"
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.15}
+        onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
+        style={[styles.title, { maxWidth: "72%" }, transition]}
+      >
+        {title}
+      </Animated.Text>
+    </View>
   );
 }
 
@@ -250,21 +259,24 @@ function NativeTitle({ header, offset }: PageContext) {
       ...nativePageOptions,
       title,
       headerTransparent: !inline,
-      headerBlurEffect: inline ? undefined : nativePageOptions.headerBlurEffect,
+      headerBlurEffect: inline || collapsing ? undefined : nativePageOptions.headerBlurEffect,
       headerStyle: inline ? { backgroundColor: "#09090b" } : undefined,
-      headerTitle: collapsing ? () => <NativeBarTitle title={title} offset={distance} compact /> : undefined,
-      unstable_headerLeftItems: collapsing
-        ? () => [{ type: "custom", hidesSharedBackground: true, element: <NativeBarTitle title={title} offset={distance} /> }]
-        : leftSlot || fallback
-          ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
-          : undefined,
+      headerTitle: collapsing ? EmptyTitle : undefined,
+      unstable_headerLeftItems: leftSlot || fallback
+        ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
+        : undefined,
       unstable_headerRightItems: iosAction
         ? () => [iosAction]
         : rightSlot ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{rightSlot}</> }] : undefined,
     }),
-    [collapsing, distance, fallback, inline, iosAction, leftSlot, rightSlot, title]
+    [collapsing, fallback, inline, iosAction, leftSlot, rightSlot, title]
   );
-  return <Stack.Screen options={options} />;
+  return (
+    <>
+      <Stack.Screen options={options} />
+      {collapsing ? <NativeBarTitle title={title} offset={distance} /> : null}
+    </>
+  );
 }
 
 export function ScreenWrapper({ children, className, contentClassName, edges, header }: ScreenWrapperProps) {
