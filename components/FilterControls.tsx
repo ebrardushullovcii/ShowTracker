@@ -1,7 +1,7 @@
 import { DisclosureChevron } from "@/components/DisclosureChevron";
 import { selectionKeys } from "@/lib/selection-keys";
 import { SelectionFill } from "@/components/SelectionFill";
-import { Children, useState, type ReactNode } from "react";
+import { Children, useEffect, useState, type ReactNode } from "react";
 import { Keyboard, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ClearFilterChip, DropdownFilterChip } from "@/components/FilterBar";
@@ -12,6 +12,7 @@ import { SheetHeader } from "@/components/SheetHeader";
 export type FilterOption = { value: string; label: string; count?: number };
 
 type FilterControlsProps = {
+  onSheetVisibilityChange?: (visible: boolean) => void;
   statuses?: FilterOption[];
   selectedStatus?: string;
   onSelectStatus?: (value: string) => void;
@@ -44,6 +45,7 @@ function genreChipLabel(genres: FilterOption[], selected: string[]) {
 
 /** One filter sheet for compact layouts, with an optional trailing search action. */
 export function FilterControls({
+  onSheetVisibilityChange,
   statuses,
   selectedStatus,
   onSelectStatus,
@@ -68,6 +70,12 @@ export function FilterControls({
   const [openSheet, setOpenSheet] = useState<OpenSheet>(null);
   const { width, fontScale } = useWindowDimensions();
   const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!visible || !onSheetVisibilityChange) return;
+    onSheetVisibilityChange(true);
+    return () => onSheetVisibilityChange(false);
+  }, [visible, onSheetVisibilityChange]);
+
   const close = () => {
     setVisible(false);
     setOpenSheet(null);

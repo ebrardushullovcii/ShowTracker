@@ -36,7 +36,6 @@ import {
 } from "@/hooks/use-stable-display-value";
 import {
   applyTrackingFilters,
-  matchesStatusFilter,
   type TrackingStatusFilter,
 } from "@/lib/filters/tracking-filters";
 import { getProgressTone } from "@/lib/progress-tone";
@@ -197,6 +196,7 @@ export default function LibraryScreen() {
   const list = useRef<FlashListRef<LibraryDashboardItem>>(null);
   const scrollY = useRef<number | null>(null);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
@@ -213,7 +213,13 @@ export default function LibraryScreen() {
     [activeTab]
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
-  const libraryCounts = useQuery(api.shows.getLibraryCounts, {});
+  const liveCounts = useQuery(api.shows.getLibraryCounts, filtersOpen ? {} : "skip");
+  // Reuse the last server totals on a quick reopen only for the same unchanged list.
+  const lastCounts = useStableDisplayValue(
+    liveCounts === undefined ? undefined : { items: libraryItems, counts: liveCounts },
+    { isLoading: liveCounts === undefined, contextKey: activeTab }
+  );
+  const libraryCounts = lastCounts && lastCounts.items === libraryItems ? lastCounts.counts : undefined;
   // All already contains the posters for each category. Use it only as a
   // visual preview while that category's own subscription is connecting.
   // An authoritative empty array always wins, and sharing waits for it too.
@@ -312,61 +318,45 @@ export default function LibraryScreen() {
   const isLoading = libraryItems === undefined;
   const showLibraryLoading = useDelayedLoading(isLoading && !activeItems.length);
 
-  const rawStatusOptionsWithCounts = useMemo(() => {
-    // Use backend counts when available to avoid iterating all items client-side.
-    if (libraryCounts) {
-      const relevantTypes: string[] = activeTab === "all" ? ["tv", "anime", "movie"] : [activeTab];
+  const statusOptionsWithCounts = useMemo(() => {
+    // The filtered grid can omit legacy entries that the server still counts.
+    if (!libraryCounts) return statusOptions;
+    const relevantTypes: string[] = activeTab === "all" ? ["tv", "anime", "movie"] : [activeTab];
 
-      const getCountForFilter = (filter: LibraryStatusFilter): number => {
-        if (filter === "all") {
-          return relevantTypes.reduce(
-            (sum, mt) => sum + Object.values(libraryCounts[mt] ?? {}).reduce((s, c) => s + (c as number), 0),
-            0
-          );
-        }
-        // Map compound filter names to underlying statuses
-        const statusKeys: string[] =
-          filter === "active"
-            ? ["watching", "plan_to_watch"]
-            : filter === "watched"
-              ? ["completed"]
-              : filter === "not_watched"
-                ? ["watching", "paused", "dropped", "plan_to_watch"]
-                : [filter];
-
+    const getCountForFilter = (filter: LibraryStatusFilter): number => {
+      if (filter === "all") {
         return relevantTypes.reduce(
-          (sum, mt) => sum + statusKeys.reduce((s, sk) => s + ((libraryCounts[mt]?.[sk] as number) ?? 0), 0),
+          (sum, mt) => sum + Object.values(libraryCounts[mt] ?? {}).reduce((s, c) => s + (c as number), 0),
           0
         );
-      };
+      }
+      // Map compound filter names to underlying statuses
+      const statusKeys: string[] =
+        filter === "active"
+          ? ["watching", "plan_to_watch"]
+          : filter === "watched"
+            ? ["completed"]
+            : filter === "not_watched"
+              ? ["watching", "paused", "dropped", "plan_to_watch"]
+              : [filter];
 
-      return statusOptions.map((option) => ({
-        ...option,
-        count: getCountForFilter(option.value),
-      }));
-    }
+      return relevantTypes.reduce(
+        (sum, mt) => sum + statusKeys.reduce((s, sk) => s + ((libraryCounts[mt]?.[sk] as number) ?? 0), 0),
+        0
+      );
+    };
 
-    // Fallback: compute from loaded items (pre-migration path)
     return statusOptions.map((option) => ({
       ...option,
-      count: mediaItems.filter((item) => matchesStatusFilter(item, option.value)).length,
+      count: getCountForFilter(option.value),
     }));
-  }, [activeTab, libraryCounts, mediaItems, statusOptions]);
-  const statusOptionsContextKey = `library-status:${activeTab}`;
-  const stableStatusOptionsWithCounts = useStableDisplayValue(rawStatusOptionsWithCounts, {
-    contextKey: statusOptionsContextKey,
-    isLoading: isLoading || libraryCounts === undefined,
-    shouldHold: (options) => options.some((option) => option.count === 0),
-  });
-  const statusOptionsWithCounts =
-    stableStatusOptionsWithCounts ??
-    (isLoading || libraryCounts === undefined ? statusOptions : rawStatusOptionsWithCounts);
+  }, [activeTab, libraryCounts, statusOptions]);
 
   useEffect(() => {
-    if (!statusOptionsWithCounts.some((option) => option.value === statusFilter)) {
+    if (!statusOptions.some((option) => option.value === statusFilter)) {
       setStatusFilter("all");
     }
-  }, [statusFilter, statusOptionsWithCounts]);
+  }, [statusFilter, statusOptions]);
 
   const activeItemsCountContextKey = [
     "library-active",
@@ -538,6 +528,7 @@ export default function LibraryScreen() {
                   />
 
                   <FilterControls
+                    onSheetVisibilityChange={setFiltersOpen}
                     className={wideControls ? "w-[380px]" : "mb-2"}
                     search={{
                       value: searchQuery,
