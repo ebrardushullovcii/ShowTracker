@@ -1,4 +1,8 @@
-import { Stack, useRouter, type Href } from "expo-router";
+import { Stack, useNavigation, useRouter, type Href } from "expo-router";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
+import { LinearGradient } from "expo-linear-gradient";
+import { HeaderHeightContext } from "@react-navigation/elements";
+import type { NativeStackHeaderItemButton, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import {
   createContext,
   forwardRef,
@@ -18,8 +22,10 @@ import {
   View,
   useWindowDimensions,
   type ScrollViewProps,
+  type ViewProps,
 } from "react-native";
 import Animated, {
+  measure,
   useAnimatedRef,
   useAnimatedStyle,
   useDerivedValue,
@@ -28,18 +34,41 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
 import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
-import { nativePageOptions } from "@/components/TabStack";
+import { glass, nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 
-type Heading = PageIntroProps & { backHref?: Href; inline?: boolean };
-type PageContext = { header: Heading; desktop: boolean; offset: SharedValue<number>; space: number };
+type Heading = PageIntroProps & { backHref?: Href; inline?: boolean; iosAction?: NativeStackHeaderItemButton };
+type PageContext = {
+  header: Heading;
+  desktop: boolean;
+  offset: SharedValue<number>;
+  space: number;
+  insetContent: boolean;
+  onScrollMount: () => void;
+};
 const Page = createContext<PageContext | null>(null);
+const ios = Platform.OS === "ios";
+const gutter = 16;
+const TitleMaterial = ios && requireOptionalNativeModule("ShowTrackerTitleMaterial")
+  ? requireNativeView<ViewProps>("ShowTrackerTitleMaterial")
+  : null;
+
+// Full-width native scroll views let UIKit feather to the edges. The posters
+// still use the same inner width that the padded container measures elsewhere.
+export function pageGridWidth(width: number) {
+  return Math.max(0, width - (ios ? gutter * 2 : 0));
+}
+
+export function usePageTopOffset() {
+  const height = useContext(HeaderHeightContext);
+  return ios ? -(height ?? 0) : 0;
+}
 
 // This stays in the list, so all filters and secondary controls can scroll out.
 export function PageHeading() {
@@ -57,17 +86,39 @@ export function PageHeading() {
   return <View style={{ height: space }} />;
 }
 
+// Fade a whole line before the glass catches its first few pixels. Use the
+// actual position so that a wrapped feature title fades at the right point.
+export function FadeUnderTitle({ children }: PropsWithChildren) {
+  const offset = useContext(Page)?.offset;
+  const rest = usePageTopOffset();
+  const ref = useAnimatedRef<View>();
+  const { height } = useWindowDimensions();
+  const fade = useAnimatedStyle(() => {
+    if (!ios || !offset || offset.value <= rest) return { opacity: 1 };
+    // Both labels live in the first viewport of the Discover header.
+    if (offset.value > height) return { opacity: 0 };
+    const frame = measure(ref);
+    if (!frame) return { opacity: 1 };
+    return { opacity: Math.min(1, Math.max(0, (frame.pageY + rest + 8) / 30)) };
+  });
+  if (!ios) return <>{children}</>;
+  return <Animated.View ref={ref} style={fade}>{children}</Animated.View>;
+}
+
 // Observe the actual scroller without replacing FlashList's pagination listener.
 export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function PageScrollView(props, ref) {
   const page = useContext(Page);
   const scrollRef = useAnimatedRef<ScrollView>();
   const offset = page?.offset;
   const attached = useRef<ScrollView | null>(null);
-  const track = Platform.OS !== "ios" && !!offset;
+  const track = !!offset;
+  const onScrollMount = page?.onScrollMount;
+  const restOffset = usePageTopOffset();
+  useEffect(() => { onScrollMount?.(); }, [onScrollMount]);
   const reduce = useReducedMotion();
   useOnTabReselect(useCallback(() => {
-    attached.current?.scrollTo({ y: 0, animated: !reduce });
-  }, [reduce]));
+    attached.current?.scrollTo({ y: restOffset, animated: !reduce });
+  }, [reduce, restOffset]));
   useScrollOffset(track ? scrollRef : null, offset);
   // The monthly calendar takes over from the watchlist with a fixed heading.
   useEffect(() => {
@@ -77,23 +128,26 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
     (node: ScrollView | null) => {
       if (node && track && node !== attached.current) {
         attached.current = node;
-        offset.value = 0;
+        offset.value = restOffset;
         scrollRef(node);
       }
       if (typeof ref === "function") ref(node);
       else if (ref) ref.current = node;
     },
-    [offset, ref, scrollRef, track]
+    [offset, ref, restOffset, scrollRef, track]
   );
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" scrollEventThrottle={16} {...props} ref={attach} />
+    <ScrollView
+      contentInsetAdjustmentBehavior={ios ? "always" : "automatic"}
+      scrollEventThrottle={16}
+      {...props}
+      contentContainerStyle={[page?.insetContent && { paddingHorizontal: gutter }, props.contentContainerStyle]}
+      ref={attach}
+    />
   );
 });
 
-export const pageListProps =
-  Platform.OS === "ios"
-    ? { contentInsetAdjustmentBehavior: "automatic" as const }
-    : { renderScrollComponent: PageScrollView, scrollEventThrottle: 16 };
+export const pageListProps = { renderScrollComponent: PageScrollView, scrollEventThrottle: 16 };
 
 function DesktopTitle({ header, offset }: PageContext) {
   const threshold = header.eyebrow ? 72 : 52;
@@ -178,36 +232,119 @@ interface ScreenWrapperProps extends PropsWithChildren {
   header?: Heading;
 }
 
-function NativeTitle({ title, leftSlot, rightSlot, backHref, inline }: Heading) {
+function EmptyTitle() {
+  return <View />;
+}
+
+// A single label moves between the two positions. Keeping it outside UIKit's
+// left button means it can reach the center without getting clipped or asking
+// UIKit to reserve space for a second (invisible) title.
+function NativeBarTitle({ title, offset }: { title: string; offset: SharedValue<number> }) {
+  const reduce = useReducedMotion();
+  const [labelWidth, setLabelWidth] = useState(0);
+  const { width } = useWindowDimensions();
+  const { top } = useSafeAreaInsets();
+  const toolbarBottom = -usePageTopOffset();
+  const height = Math.max(44, Math.min(58, toolbarBottom - top));
+  const transition = useAnimatedStyle(() => {
+    const progress = Math.min(1, Math.max(0, offset.value / 52));
+    const t = reduce ? (progress >= 0.5 ? 1 : 0) : progress * progress * (3 - 2 * progress);
+    return {
+      transform: [
+        { translateX: ((width - labelWidth) / 2 - gutter) * t },
+        { scale: 1 - 0.5 * t },
+      ],
+    };
+  });
+  const barTop = Math.max(top, toolbarBottom - height);
+  // The material is strongest through 60% of the mask. Keep large text
+  // (including Discover's featured title) soft until it clears the label.
+  const edgeHeight = (barTop + height / 2 + 17) / 0.6;
+  // Moving the feather keeps the banner clear at rest. Opacity on a parent
+  // of UIVisualEffectView would interrupt live background sampling.
+  const edge = useAnimatedStyle(() => {
+    const p = Math.min(1, offset.value / 36);
+    const visible = reduce ? (p >= 0.5 ? 1 : 0) : 1 - (1 - p) ** 2;
+    return { transform: [{ translateY: (visible - 1) * edgeHeight }] };
+  });
+  return (
+    <View pointerEvents="none" style={[styles.bar, { top: barTop, height }]}>
+      <Animated.View style={[styles.bar, { top: -barTop, height: edgeHeight }, edge]}>
+        {TitleMaterial ? <TitleMaterial style={StyleSheet.absoluteFill} /> : (
+          <LinearGradient
+            style={StyleSheet.absoluteFill}
+            colors={["#09090bf5", "#09090bf5", "#09090b00"]}
+            locations={[0, 0.62, 1]}
+          />
+        )}
+      </Animated.View>
+      <Animated.Text
+        accessibilityRole="header"
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.15}
+        onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
+        style={[styles.title, { maxWidth: "72%" }, transition]}
+      >
+        {title}
+      </Animated.Text>
+    </View>
+  );
+}
+
+function NativeTitle({ header, offset }: PageContext) {
+  const { title, leftSlot, rightSlot, backHref, inline, iosAction } = header;
   const router = useRouter();
   const fallback = backHref && !router.canGoBack() ? backHref : undefined;
-  const options = useMemo(
+  const restOffset = usePageTopOffset();
+  const distance = useDerivedValue(() => Math.max(0, offset.value - restOffset));
+  const collapsing = !inline && !backHref && !leftSlot;
+  const options = useMemo<NativeStackNavigationOptions>(
     () => ({
-      ...nativePageOptions,
+      ...(inline ? nativeInlineOptions : nativePageOptions),
       title,
-      headerTransparent: !inline,
-      headerLargeTitleEnabled: !inline,
-      headerBlurEffect: inline ? undefined : nativePageOptions.headerBlurEffect,
-      headerStyle: inline ? { backgroundColor: "#09090b" } : undefined,
-      headerLeft: leftSlot ? () => leftSlot : fallback ? () => <AppBackButton fallbackHref={fallback} /> : undefined,
-      headerRight: rightSlot ? () => rightSlot : undefined,
+      headerBlurEffect: inline || collapsing ? undefined : nativePageOptions.headerBlurEffect,
+      headerTitle: collapsing ? EmptyTitle : undefined,
+      unstable_headerLeftItems: leftSlot || fallback
+        ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
+        : undefined,
+      unstable_headerRightItems: iosAction
+        ? () => [iosAction]
+        : rightSlot ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{rightSlot}</> }] : undefined,
     }),
-    [fallback, inline, leftSlot, rightSlot, title]
+    [collapsing, fallback, inline, iosAction, leftSlot, rightSlot, title]
   );
-  return <Stack.Screen options={options} />;
+  return (
+    <>
+      <Stack.Screen options={options} />
+      {collapsing ? <NativeBarTitle title={title} offset={distance} /> : null}
+    </>
+  );
 }
 
 export function ScreenWrapper({ children, className, contentClassName, edges, header }: ScreenWrapperProps) {
   const { width, fontScale } = useWindowDimensions();
   const desktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const nativeBar = header && Platform.OS === "ios";
-  const offset = useSharedValue(0);
+  const restOffset = usePageTopOffset();
+  const offset = useSharedValue(restOffset);
+  const navigation = useNavigation();
+  const flipped = useRef(false);
+  const onScrollMount = useCallback(() => {
+    if (!glass) return;
+    // Force UIKit to apply the soft edge to a newly mounted scroller. The
+    // horizontal edge is unused, so changing it cannot affect vertical motion.
+    flipped.current = !flipped.current;
+    navigation.setOptions({
+      scrollEdgeEffects: { ...nativePageOptions.scrollEdgeEffects, left: flipped.current ? "soft" : "automatic" },
+    });
+  }, [navigation]);
   const space = nativeBar
     ? 8
     : header?.inline
       ? 64
       : (header?.backHref ? 112 : 80) + Math.round(30 * (Math.min(1.25, fontScale) - 1));
-  const page = header ? { header, desktop, offset, space } : null;
+  const insetContent = !!nativeBar && !header.inline && !contentClassName;
+  const page = header ? { header, desktop, offset, space, insetContent, onScrollMount } : null;
   return (
     <SafeAreaView
       className={`flex-1 bg-bg-base ${className ?? ""}`}
@@ -216,11 +353,11 @@ export function ScreenWrapper({ children, className, contentClassName, edges, he
       <Page.Provider value={page}>
         <View className="flex-1">
           <View
-            className={`flex-1 ${contentClassName ?? (header && !desktop ? "px-page-gutter" : "px-page-gutter pt-4")}`}
+            className={`flex-1 ${contentClassName ?? (insetContent ? "" : header && !desktop ? "px-page-gutter" : "px-page-gutter pt-4")}`}
           >
             {children}
           </View>
-          {nativeBar ? <NativeTitle {...header} /> : page && !desktop ? <FloatingTitle {...page} /> : null}
+          {nativeBar && page ? <NativeTitle {...page} /> : page && !desktop ? <FloatingTitle {...page} /> : null}
           {page && desktop && !header?.inline ? <DesktopTitle {...page} /> : null}
         </View>
       </Page.Provider>

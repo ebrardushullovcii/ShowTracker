@@ -1,12 +1,12 @@
 import { TrackedPosterCard, TrackedPosterSkeleton } from "@/components/TrackedPosterCard";
 import { CountBadge } from "@/components/CountBadge";
 import { SelectionFill } from "@/components/SelectionFill";
-import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { selectionFeedback } from "@/lib/feedback";
 import { Sheet, SheetScrollView } from "@/components/Sheet";
 import { SheetHeader } from "@/components/SheetHeader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   Image,
@@ -27,7 +27,7 @@ import { FlashList, type ListRenderItem } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { getPosterGridCellStyle, getPosterGridColumnCount, getTrackedCardHeight, PAGE_SCROLL_CONTENT_STYLE, POSTER_GRID_GAP } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, PageScrollView, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, PageScrollView, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
 import { WatchlistWidgetSnapshot } from "@/components/WatchlistWidgetSnapshot";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useHorizontalSectionSwipe } from "@/hooks/use-horizontal-section-swipe";
@@ -329,14 +329,18 @@ function getWatchlistWidgetShow(item: WatchlistItem) {
   return routeId ? { ...item, routeId } : null;
 }
 
-function WatchlistCard({
+// Pagination and schedule signals settle in separate renders. Reuse the
+// existing image, menu and animation when a card's inputs haven't changed.
+const WatchlistCard = memo(function WatchlistCard({
   item,
   minHeight,
   scheduleAttentionCount = 0,
+  pausedSince,
 }: {
   item: WatchlistItem;
   minHeight: number;
   scheduleAttentionCount?: number;
+  pausedSince?: string;
 }) {
   const routeId = getWatchlistRouteId(item);
   const safeWatchedEpisodes =
@@ -377,7 +381,7 @@ function WatchlistCard({
     .replace(/\b\w/g, (char) => char.toUpperCase());
   const isAutoPaused = item.status === "paused" && typeof item.autoPausedAt === "number";
   const metadataLabel = isAutoPaused
-    ? formatPausedSinceLabel(item.autoPausedAt)
+    ? pausedSince ?? formatPausedSinceLabel(item.autoPausedAt)
     : item.watchingWithOthers
       ? "Watching with others"
       : statusLabel;
@@ -410,7 +414,7 @@ function WatchlistCard({
       ) : null}
     </TrackedPosterCard>
   );
-}
+});
 
 const groupStyles = {
   shared: { icon: "people", accent: "#cfbaff", top: "#34284c", surface: "#1d182a" },
@@ -469,7 +473,11 @@ function WatchlistGroup({
           <View key={rowIndex} className="flex-row gap-3">
             {row.map((item) => (
               <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 }}>
-                <WatchlistCard item={item} minHeight={minHeight} />
+                <WatchlistCard
+                  item={item}
+                  minHeight={minHeight}
+                  pausedSince={typeof item.autoPausedAt === "number" ? formatPausedSinceLabel(item.autoPausedAt) : undefined}
+                />
               </View>
             ))}
             {Array.from({ length: columns - row.length }, (_, index) => (
@@ -1047,6 +1055,10 @@ function MobileUpcomingCalendar({
 export function HomeScreen() {
   const [activeTab, setActiveTab] = useState<HomeTab>("watchlist");
   const [mediaFilter, setMediaFilter] = useState<HomeMediaFilter>("all");
+  // Watchlist and Schedule use different scrollers. Retain the slider positions
+  // across that swap, including while the watchlist changes from skeleton to list.
+  const modePosition = useSharedValue(0);
+  const mediaPosition = useSharedValue(0);
   const [watchlistVisibleCount, setWatchlistVisibleCount] = useState(0);
   const [pausedVisibleCount, setPausedVisibleCount] = useState(0);
   const [watchingWithOthersVisibleCount, setWatchingWithOthersVisibleCount] = useState(0);
@@ -1399,7 +1411,7 @@ export function HomeScreen() {
     [upcomingAvailabilityByRoute, watchlistAirtimeMode]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (activeTab === "watchlist" && activeFeed !== undefined && watchlistFutureUpcomingCounts !== undefined) {
       setResolvedFutureCountsQueryKey(watchlistFutureCountsQueryKey);
     }
@@ -1532,13 +1544,13 @@ export function HomeScreen() {
   const hasMoreWatchlist =
     watchlistVisibleCount < filteredWatchlist.length || activeFeedItems.length >= watchlistQueryLimit;
   const watchlistSkeletonCount = Math.max(columns * 2, 6);
+  const watchlistSkeletonItems = useMemo(
+    () => Array.from({ length: watchlistSkeletonCount }, (_, index) => index),
+    [watchlistSkeletonCount]
+  );
   const watchlistSkeletonRows = useMemo(
-    () =>
-      chunkItems(
-        Array.from({ length: watchlistSkeletonCount }, (_, index) => index),
-        columns
-      ),
-    [columns, watchlistSkeletonCount]
+    () => chunkItems(watchlistSkeletonItems, columns),
+    [columns, watchlistSkeletonItems]
   );
   const watchlistTailSkeletonItems = useMemo(
     () => watchlistSkeletonRows[0] ?? Array.from({ length: columns }, (_, index) => index),
@@ -1658,7 +1670,7 @@ export function HomeScreen() {
     }
   }, [activeTab, currentWeekStart, selectedDateKey, todayKey, usesMonthCalendarLayout]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setWatchlistVisibleCount((current) => {
       const next = Math.min(filteredWatchlist.length, Math.max(current, watchlistPageSize));
       return next;
@@ -1938,15 +1950,21 @@ export function HomeScreen() {
     [currentMonthDate, usesMonthCalendarLayout]
   );
 
-  const renderWatchlistItem = useCallback<ListRenderItem<WatchlistItem>>(
+  // Keep a single native list (including its controls) mounted while a
+  // category loads. Numbered placeholders never enter a feed or the widget.
+  const renderWatchlistItem = useCallback<ListRenderItem<WatchlistItem | number>>(
     ({ item, index }) => {
       return (
         <View style={getPosterGridCellStyle(index, columns)}>
-          <WatchlistCard
-            item={item}
-            minHeight={cardHeight}
-            scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
-          />
+          {typeof item === "number" ? (
+            <TrackedPosterSkeleton minHeight={cardHeight} />
+          ) : (
+            <WatchlistCard
+              item={item}
+              minHeight={cardHeight}
+              scheduleAttentionCount={getScheduleAttentionCountForItem(item)}
+            />
+          )}
         </View>
       );
     },
@@ -1974,6 +1992,7 @@ export function HomeScreen() {
         tabs
         className={wideControls ? "w-[360px]" : "mb-2"}
         options={homeModeOptions}
+        position={modePosition}
         value={activeTab}
         onValueChange={setHomeMode}
         compact={isCompactHomeLayout}
@@ -1982,6 +2001,7 @@ export function HomeScreen() {
       <SegmentedControl
         className={wideControls ? "w-[400px]" : "mb-3"}
         options={homeMediaFilterOptions}
+        position={mediaPosition}
         value={mediaFilter}
         onValueChange={setMediaFilter}
         compact={isCompactHomeLayout}
@@ -2065,7 +2085,7 @@ export function HomeScreen() {
       <View className="items-center py-4">
         <Pressable
           accessibilityRole="button"
-          className="rounded-full border border-white/10 bg-white/5 px-4 py-2.5"
+          className="min-h-12 justify-center rounded-full bg-bg-surface px-5 py-2.5"
           disabled={isLoadingMoreWatchlist}
           onPress={loadMoreWatchlist}
           style={({ pressed }) => ({
@@ -2075,7 +2095,7 @@ export function HomeScreen() {
           {isLoadingMoreWatchlist ? (
             <BrandLoader compact />
           ) : (
-            <Text className="text-[11px] font-black uppercase tracking-[1.2px] text-zinc-200">Load more</Text>
+            <Text className="text-[15px] font-title text-zinc-200">Load more</Text>
           )}
         </Pressable>
       </View>
@@ -2115,12 +2135,12 @@ export function HomeScreen() {
           flex: 1,
           ...(isWeb && swipeBetweenViews ? { touchAction: "pan-y pinch-zoom" } : {}),
         }}
-        onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
+        onLayout={(e) => setGridWidth(pageGridWidth(e.nativeEvent.layout.width))}
         {...homeSwipeHandlers}
       >
         {gridWidth > 0 ? (
           activeTab === "watchlist" ? (
-            shouldRenderFullWatchlistSkeleton ? (
+            isWeb && shouldRenderFullWatchlistSkeleton ? (
               <PageScrollView
                 // Same ref as the content view below: React reuses this
                 // instance, and react-native-web only applies a ScrollView
@@ -2132,27 +2152,25 @@ export function HomeScreen() {
               >
                 {watchlistHeader}
 
-                {showWatchlistPlaceholders ? (
-                  <View className="gap-3">
-                    {watchlistSkeletonRows.map((row, rowIndex) => (
-                      <View key={`watchlist-skeleton-row-${rowIndex}`} className="flex-row gap-3">
-                        {row.map((item) => (
-                          <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
-                            <TrackedPosterSkeleton minHeight={cardHeight} />
-                          </View>
-                        ))}
-                        {row.length < columns
-                          ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
-                              <View
-                                key={`watchlist-skeleton-row-${rowIndex}-filler-${fillerIndex}`}
-                                style={{ flex: 1 / columns }}
-                              />
-                            ))
-                          : null}
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+                <View className="gap-3">
+                  {watchlistSkeletonRows.map((row, rowIndex) => (
+                    <View key={`watchlist-skeleton-row-${rowIndex}`} className="flex-row gap-3">
+                      {row.map((item) => (
+                        <View key={`watchlist-skeleton-${item}`} style={{ flex: 1 / columns }}>
+                          <TrackedPosterSkeleton minHeight={cardHeight} />
+                        </View>
+                      ))}
+                      {row.length < columns
+                        ? Array.from({ length: columns - row.length }, (_, fillerIndex) => (
+                            <View
+                              key={`watchlist-skeleton-row-${rowIndex}-filler-${fillerIndex}`}
+                              style={{ flex: 1 / columns }}
+                            />
+                          ))
+                        : null}
+                    </View>
+                  ))}
+                </View>
               </PageScrollView>
             ) : isWeb ? (
               <PageScrollView
@@ -2217,25 +2235,26 @@ export function HomeScreen() {
                 {watchlistGroups}
               </PageScrollView>
             ) : (
-              <FlashList
+              <FlashList<WatchlistItem | number>
                 {...pageListProps}
                 key={`watchlist-${columns}`}
-                data={displayWatchlistItems}
-                keyExtractor={(item: WatchlistItem) => `${item.mediaType}-${item.id}`}
+                maintainVisibleContentPosition={{ disabled: true }}
+                data={shouldRenderFullWatchlistSkeleton ? watchlistSkeletonItems : displayWatchlistItems}
+                keyExtractor={(item) => typeof item === "number" ? `loading-${item}` : `${item.mediaType}-${item.id}`}
                 renderItem={renderWatchlistItem}
                 numColumns={columns}
                 ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
-                onEndReached={handleWatchlistEndReached}
+                onEndReached={shouldRenderFullWatchlistSkeleton ? undefined : handleWatchlistEndReached}
                 onEndReachedThreshold={0.4}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
                 ListHeaderComponent={watchlistHeader}
-                ListFooterComponent={
+                ListFooterComponent={shouldRenderFullWatchlistSkeleton ? null : (
                   <>
                     {isWatchlistFilterSettling ? watchlistSettlingFooter : watchlistFooter}
                     {watchlistGroups}
                   </>
-                }
+                )}
               />
             )
           ) : usesMonthCalendarLayout ? (

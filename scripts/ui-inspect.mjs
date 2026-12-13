@@ -598,6 +598,10 @@ async function main() {
       const { inspectExportCovers } = await import("./ui-inspect-export-covers.mjs");
       await inspectExportCovers(browser, { baseUrl, outputDir });
     }
+    if (booleanEnv("UI_INSPECT_TRANSITIONS")) {
+      const { inspectTransitions } = await import("./ui-inspect-transitions.mjs");
+      await inspectTransitions(browser, { baseUrl, navigateWithAuthRecovery });
+    }
   } finally {
     await browser.close();
   }

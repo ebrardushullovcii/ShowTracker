@@ -19,14 +19,14 @@ import {
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
-import { Link } from "expo-router";
+import { Link, router } from "expo-router";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { PosterCardTitle } from "@/components/PosterCardTitle";
 import { CountBadge } from "@/components/CountBadge";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, PageScrollView, usePageTopOffset } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { toHttpsImageUrl } from "@/lib/image-url";
@@ -493,6 +493,7 @@ function PosterRail({
 export default function ProfileScreen() {
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= 1024;
+  const topOffset = usePageTopOffset();
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [draftUsername, setDraftUsername] = useState("");
@@ -840,6 +841,12 @@ export default function ProfileScreen() {
       contentClassName="px-0"
       header={{
         title: "Profile",
+        iosAction: {
+          type: "button",
+          label: "Settings",
+          icon: { type: "sfSymbol", name: "gearshape" },
+          onPress: () => router.push("/profile/settings"),
+        },
         rightSlot: (
           <Link href="/profile/settings" asChild>
             <Pressable
@@ -859,12 +866,9 @@ export default function ProfileScreen() {
         showsVerticalScrollIndicator={false}
         onScroll={onProfileScroll}
       >
-        <View className="px-page-gutter">
-          <PageHeading />
-        </View>
         <View
-          className={isDesktop ? "mx-page-gutter overflow-hidden rounded-t-[24px] bg-[#23171b]" : ""}
-          style={{ height: isDesktop ? 252 : 144 }}
+          className={isDesktop ? "overflow-hidden bg-[#23171b]" : ""}
+          style={isDesktop ? { height: 284 } : { marginTop: topOffset, height: 198 - topOffset }}
         >
           {heroBackdropUrl ? (
             <View className={isDesktop ? "absolute top-0 h-full w-full max-w-[920px] self-center" : "absolute inset-0"}>
@@ -881,9 +885,14 @@ export default function ProfileScreen() {
             </View>
           ) : null}
           <LinearGradient
-            colors={heroBackdropUrl ? ["#09090b11", "#09090b99"] : ["#47151e", "#18181b"]}
+            colors={heroBackdropUrl ? ["#09090bc4", "#09090b22", "#09090b99"] : ["#47151e", "#18181b"]}
             style={{ flex: 1 }}
           />
+          {isDesktop ? (
+            <View className="absolute inset-x-0 top-0 px-page-gutter">
+              <PageHeading />
+            </View>
+          ) : null}
         </View>
 
         <View

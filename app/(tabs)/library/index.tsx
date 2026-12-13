@@ -1,8 +1,9 @@
 import { TrackedPosterCard } from "@/components/TrackedPosterCard";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
+  Pressable,
   Text,
   View,
   useWindowDimensions,
@@ -12,7 +13,7 @@ import {
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useQuery } from "convex/react";
-import { FlashList } from "@shopify/flash-list";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { FilterControls, type FilterOption } from "@/components/FilterControls";
@@ -26,7 +27,7 @@ import {
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps, usePageTopOffset } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import {
@@ -192,7 +193,9 @@ const LIBRARY_RATING_OPTIONS: FilterOption[] = ["8", "7", "6", "5"].map((value) 
 
 export default function LibraryScreen() {
   const params = useLocalSearchParams<{ media?: string | string[] }>();
-  const [activeTab, setActiveTab] = useState<LibraryMediaTab>("all");
+  const [activeTab, setActiveTab] = useState<LibraryMediaTab>(() => parseMediaTab(params.media) ?? "all");
+  const list = useRef<FlashListRef<LibraryDashboardItem>>(null);
+  const scrollY = useRef<number | null>(null);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
   const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -211,11 +214,17 @@ export default function LibraryScreen() {
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
   const libraryCounts = useQuery(api.shows.getLibraryCounts, {});
+  // All already contains the posters for each category. Use it only as a
+  // visual preview while that category's own subscription is connecting.
+  // An authoritative empty array always wins, and sharing waits for it too.
+  const lastAllTitles = useStableDisplayValue(activeTab === "all" ? libraryItems : undefined, {
+    isLoading: activeTab !== "all" || libraryItems === undefined,
+  });
   const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canLoadMoreFromEdgeRef = useRef(true);
 
   const onGridLayout = useCallback((e: LayoutChangeEvent) => {
-    setGridWidth(e.nativeEvent.layout.width);
+    setGridWidth(pageGridWidth(e.nativeEvent.layout.width));
   }, []);
 
   useEffect(() => {
@@ -225,10 +234,10 @@ export default function LibraryScreen() {
     }
   }, [params.media]);
 
-  const sourceItems = useMemo(() => {
-    if (!libraryItems) return [] as LibraryDashboardItem[];
-    return libraryItems as LibraryDashboardItem[];
-  }, [libraryItems]);
+  const sourceItems = useMemo(
+    () => (libraryItems ?? lastAllTitles ?? []) as LibraryDashboardItem[],
+    [libraryItems, lastAllTitles]
+  );
 
   // When mediaType is passed server-side, sourceItems is already filtered.
   // Keep a client-side guard for safety during transition.
@@ -301,7 +310,7 @@ export default function LibraryScreen() {
   const hasActiveFilters =
     statusFilter !== "all" || selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "";
   const isLoading = libraryItems === undefined;
-  const showLibraryLoading = useDelayedLoading(isLoading);
+  const showLibraryLoading = useDelayedLoading(isLoading && !activeItems.length);
 
   const rawStatusOptionsWithCounts = useMemo(() => {
     // Use backend counts when available to avoid iterating all items client-side.
@@ -378,20 +387,24 @@ export default function LibraryScreen() {
   const pageSize = Math.max(columns * 3, 6);
   const hasMore = visibleCount < activeItems.length;
 
-  useEffect(() => {
-    setVisibleCount(Math.min(pageSize, activeItems.length));
+  // Replacing the result set must not preserve a poster's old screen position.
+  // In particular there may be no poster to anchor to in the next category.
+  const empty = !isLoading && activeItems.length === 0;
+  const topOffset = usePageTopOffset();
+  const filtered = hasActiveFilters || !!debouncedSearchQuery.trim();
+  useLayoutEffect(() => {
+    // UIKit already starts at the negative adjusted inset. A scroll command
+    // on first layout can race that adjustment and hide the whole toolbar.
+    if (scrollY.current === null || scrollY.current <= topOffset + 1) return;
+    list.current?.scrollToOffset({ offset: topOffset, animated: false });
+  }, [activeItemsCountContextKey, empty, topOffset]);
+
+  useLayoutEffect(() => {
+    if (loadMoreTimerRef.current) clearTimeout(loadMoreTimerRef.current);
+    setVisibleCount(pageSize);
     setIsLoadingMore(false);
     canLoadMoreFromEdgeRef.current = true;
-  }, [
-    activeItems.length,
-    activeTab,
-    pageSize,
-    debouncedSearchQuery,
-    selectedGenres,
-    selectedRating,
-    selectedYear,
-    statusFilter,
-  ]);
+  }, [activeItemsCountContextKey, pageSize]);
 
   useEffect(() => {
     return () => {
@@ -415,6 +428,7 @@ export default function LibraryScreen() {
   const onLibraryScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = event.nativeEvent.contentOffset.y;
+      scrollY.current = y;
       const viewportHeight = event.nativeEvent.layoutMeasurement.height;
       const contentHeight = event.nativeEvent.contentSize.height;
       const distanceFromBottom = contentHeight - (y + viewportHeight);
@@ -442,6 +456,22 @@ export default function LibraryScreen() {
     [cardHeight, columns]
   );
 
+  const shareDisabled = isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery;
+  const shareLibrary = () => {
+    if (shareDisabled) return;
+    setShareCollection({
+      title: statusFilter === "plan_to_watch" ? "What should we watch next?" : "My shows",
+      context: [
+        "Library",
+        activeTab !== "all" && tabOptions.find((o) => o.value === activeTab)?.label,
+        statusFilter !== "all" && statusOptions.find((o) => o.value === statusFilter)?.label,
+        activeItems.length === 1 ? "1 title" : activeItems.length + " titles",
+      ].filter(Boolean).join(" · "),
+      backlog: statusFilter === "plan_to_watch",
+      shows: activeItems.map((item) => toShareShow(item, getRouteId(item) ?? getItemKey(item))),
+    });
+  };
+
   const headerText =
     activeTab === "all"
       ? { title: "Library", subtitle: "All tracked TV, anime, and movies" }
@@ -458,27 +488,11 @@ export default function LibraryScreen() {
         subtitle: headerText.subtitle,
         eyebrow: "Your library",
         icon: "albums-outline",
-        rightSlot: (
-          <ShareButton
-            label="Share library"
-            disabled={isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery}
-            onPress={() =>
-              setShareCollection({
-                title: statusFilter === "plan_to_watch" ? "What should we watch next?" : "My shows",
-                context: [
-                  "Library",
-                  activeTab !== "all" && tabOptions.find((o) => o.value === activeTab)?.label,
-                  statusFilter !== "all" && statusOptions.find((o) => o.value === statusFilter)?.label,
-                  activeItems.length === 1 ? "1 title" : activeItems.length + " titles",
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-                backlog: statusFilter === "plan_to_watch",
-                shows: activeItems.map((item) => toShareShow(item, getRouteId(item) ?? getItemKey(item))),
-              })
-            }
-          />
-        ),
+        iosAction: {
+          type: "button", label: "Share library", icon: { type: "sfSymbol", name: "square.and.arrow.up" },
+          disabled: shareDisabled, onPress: shareLibrary,
+        },
+        rightSlot: <ShareButton label="Share library" disabled={shareDisabled} onPress={shareLibrary} />,
         className: "mb-4",
       }}
     >
@@ -486,7 +500,10 @@ export default function LibraryScreen() {
         {gridWidth > 0 ? (
           <FlashList
             {...pageListProps}
-            key={activeTab}
+            ref={list}
+            // RN otherwise clamps the negative automatic toolbar inset to zero.
+            scrollToOverflowEnabled={Platform.OS === "ios"}
+            maintainVisibleContentPosition={{ disabled: true }}
             data={visibleItems}
             keyExtractor={getItemKey}
             renderItem={renderLibraryItem}
@@ -558,12 +575,38 @@ export default function LibraryScreen() {
                   </View>
                 ) : null}
 
-                {!isLoading && !activeItems.length ? (
-                  <View className="rounded-xl border-2 border-border-default bg-bg-surface px-4 py-6">
-                    <Text className="text-lg font-title text-text-primary">No titles for these filters</Text>
-                    <Text className="mt-1 text-sm leading-relaxed text-text-secondary">
-                      Try adjusting your search, status, or filter selections.
+                {empty ? (
+                  <View className="rounded-[20px] bg-bg-surface px-5 py-5">
+                    <Text className="text-lg font-title text-text-primary">
+                      {filtered
+                        ? "No matching titles"
+                        : activeTab === "all" ? "Your library is empty"
+                        : activeTab === "anime" ? "No anime yet"
+                        : activeTab === "movie" ? "No movies yet" : "No TV shows yet"}
                     </Text>
+                    <Text className="mt-1 text-sm leading-relaxed text-text-secondary">
+                      {filtered
+                        ? "Try a different search or clear your filters."
+                        : "Titles you add to this collection will appear here."}
+                    </Text>
+                    {filtered || activeTab !== "all" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          if (filtered) {
+                            clearFilters();
+                            setSearchQuery("");
+                          } else {
+                            setActiveTab("all");
+                          }
+                        }}
+                        className="mt-1 min-h-11 self-start justify-center active:opacity-60"
+                      >
+                        <Text className="text-base font-title text-red-400">
+                          {filtered ? "Clear search and filters" : "Show all titles"}
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
                 ) : null}
               </View>
