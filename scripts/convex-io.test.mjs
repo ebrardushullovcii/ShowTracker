@@ -15,7 +15,8 @@ import {
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
-import { applyReleaseDeltaBatches } from "./schedule-confidence.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { applyReleaseDeltaBatches, initDb, reconcile, upsertLibraryItem } from "./schedule-confidence.mjs";
 import { ScheduleCacheWriter } from "../convex/lib/scheduleCacheWriter.ts";
 import { encodeCacheIdentities, writeScheduleCacheBucket, deleteScheduleCacheBucket } from "../convex/lib/scheduleCacheIndex.ts";
 import { backfillPage as backfillCacheIndexPage } from "../convex/scheduleCacheIndex.ts";
@@ -654,4 +655,76 @@ test("25 release deltas share bucket reads and writes with identical final cache
   assert.equal(repeated.scheduleCacheBucketsWritten, 0);
   assert.deepEqual(JSON.parse(after.tables.scheduleCache[0].episodes), [unrelated]);
   console.log(JSON.stringify({ cacheFixtureBytesBefore: before.bytes.scheduleCache, cacheFixtureBytesAfter: result.scheduleCacheBytesRead, writesBefore: before.writesByTable.scheduleCache, writesAfter: result.scheduleCacheBucketsWritten }));
+});
+
+test("nightly reconciliation keeps unfinished viewers on Home when a season finale matches their watched count", async t => {
+  const now = Date.UTC(2026, 11, 14);
+  const previousKey = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+  process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+  process.env.SCHEDULE_CONFIDENCE_IMPORT_TOKEN = token;
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.EXPO_PUBLIC_TMDB_API_KEY;
+    else process.env.EXPO_PUBLIC_TMDB_API_KEY = previousKey;
+  });
+
+  const seasons = [23, 23, 24, 24, 22, 22, 13].map((count, index) => ({
+    season_number: index + 1, episode_count: count,
+    episodes: Array.from({ length: count }, (_, i) => ({
+      season_number: index + 1, episode_number: i + 1, name: `Part ${index + 1}-${i + 1}`,
+      // Both parts of the finale premiered on the same day.
+      air_date: new Date(Date.UTC(2008 + index, 1, Math.min(i + 1, index === 6 ? 12 : 31))).toISOString().slice(0, 10),
+    })),
+  }));
+  const show = { _id: "s", title: "Seven seasons", tmdbId: 42, mediaType: "tv", status: "ended", totalSeasons: 7 };
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    const season = path.match(/\/season\/(\d+)$/);
+    if (season) return Response.json(seasons[Number(season[1]) - 1]);
+    assert.ok(path.endsWith("/tv/42"));
+    return Response.json({ name: show.title, status: "Ended", number_of_episodes: 151,
+      seasons, last_episode_to_air: seasons.at(-1).episodes.at(-1) });
+  });
+
+  for (const [initialTotal, counts] of [[151, [13, 12]], [151, [12, 13]], [151, [15, 12]], [12, [12]], [13, [13]]]) {
+    const cache = new DatabaseSync(":memory:");
+    try {
+      initDb(cache);
+      const status = initialTotal === 151 ? "watching" : "completed";
+      const userShows = counts.map(count => ({
+        _id: "us" + count, userId: "u" + count, showId: show._id, status,
+        watchedEpisodesCount: count, lastWatchedAt: now - 1000, addedAt: now - 2000,
+      }));
+      for (const row of userShows) {
+        upsertLibraryItem(cache, { ...row, mediaType: "tv", tmdbId: show.tmdbId, title: show.title,
+          showStatus: show.status, totalEpisodes: initialTotal, remainingEpisodes: initialTotal - row.watchedEpisodesCount });
+      }
+      const watchedEpisodes = userShows.flatMap(row => Array.from({ length: row.watchedEpisodesCount }, (_, i) => ({
+        userId: row.userId, showId: show._id, season: 1, episode: i + 1, watchedAt: row.lastWatchedAt,
+      })));
+      const instance = database({
+        users: userShows.map(row => ({ _id: row.userId })), userShows, watchedEpisodes,
+        shows: [{ ...show, totalEpisodes: initialTotal, releasedEpisodes: initialTotal, lastUpdated: 1 }],
+        feedProjections: [],
+      });
+      for (const fetchProviders of [true, false]) {
+        // Force a new result on the cache-only pass rather than reusing a pending write.
+        cache.exec("DELETE FROM convex_deltas; DELETE FROM release_facts");
+        const result = await reconcile(cache, { fetchProviders, nowMs: now });
+        assert.equal(result.realProviderErrors, 0);
+        const { simulatedProjection, ...delta } = JSON.parse(cache.prepare("SELECT payload_json FROM convex_deltas").get().payload_json);
+        assert.equal(delta.releasedEpisodes, 151);
+        assert.equal(delta.totalEpisodes, 151);
+        assert.equal(simulatedProjection.remainingEpisodes, 151 - counts.at(-1));
+        await applyReleaseDeltas._handler(instance, { importToken: token, runId: "season-count", generatedAt: now, deltas: [delta] });
+        for (const row of instance.tables.userShows) {
+          assert.equal(row.status, "watching");
+          const ctx = { db: instance.db, auth: { getUserIdentity: async () => ({ subject: row.userId + "|session" }) } };
+          const home = await getHomeActiveFeed._handler(ctx, { limit: 24 });
+          assert.equal(home.length, 1);
+          assert.equal(home[0].remainingEpisodes, 151 - row.watchedEpisodesCount);
+        }
+        assert.deepEqual(instance.tables.watchedEpisodes, watchedEpisodes);
+      }
+    } finally { cache.close(); }
+  }
 });
