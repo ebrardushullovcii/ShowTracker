@@ -2829,6 +2829,10 @@ function buildReleaseFact(item, match, nowMs, reconciledAt) {
     hasTerminalLifecycle &&
     !hasKnownFutureEvents &&
     latestReleaseIsAlreadyWatched &&
+    // A season-local finale number can equal another viewer's watched count.
+    // Even on a provider outage, don't discard a longer, dense TMDB history.
+    !(denseTmdbReleasedEpisodeCeiling > watchedEpisodesCount &&
+      releasedEventCount > watchedEpisodesCount) &&
     typeof latestReleased?.episode_number === "number" &&
     latestReleased.episode_number === watchedEpisodesCount &&
     watchedEpisodesCount > 0
@@ -3535,6 +3539,9 @@ function getTmdbSeasonNumbersToHydrate(details, item = null, options = {}) {
   const terminalBacklogRisk =
     isTerminalShow &&
     (positiveIntegerOrNull(item?.remaining_episodes) !== null ||
+      // A previous bad completion can leave total == watched and no backlog.
+      (positiveIntegerOrNull(item?.total_episodes) !== null &&
+        declaredTotalEpisodes > item.total_episodes) ||
       (positiveIntegerOrNull(item?.total_episodes) ?? 0) >
         Math.max(0, positiveIntegerOrNull(item?.watched_episodes_count) ?? 0));
   const regularSeasonNumbers =
@@ -4249,6 +4256,13 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
     const hasTmdbFuture = tmdbResult.events.some(
       (event) => parseAirTimestamp(event.airDate) > nowMs
     );
+    // Keep the verified count even when this show has no TVMaze link or the
+    // second fetch fails. Episode 12 of season 7 is not a series total.
+    if (isTerminalLifecycleStatus(item.show_status) && !hasTmdbFuture &&
+        tmdbResult.metadata?.completeRegularSeasonHydration === true &&
+        tmdbReleasedEpisodes > 0 && tmdbReleasedEpisodes === tmdbResult.metadata.totalEpisodes) {
+      terminalTmdbMetadata = tmdbResult.metadata;
+    }
     const isIncomplete =
       typeof item.total_episodes === "number" &&
       typeof item.released_episodes === "number" &&
