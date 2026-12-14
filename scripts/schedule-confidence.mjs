@@ -4222,6 +4222,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
   }
 
   const errors = [];
+  const sources = {};
   let metadata = null;
   let terminalTmdbMetadata = null;
   let tmdbReleasedEpisodes = null;
@@ -4242,6 +4243,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
 
   try {
     const tmdbResult = await fetchTmdbDetails(item, nowMs);
+    sources.tmdb = tmdbResult.metadata;
     tmdbReleasedEpisodes = tmdbResult.metadata?.releasedEpisodes ?? null;
     upsertEvents(tmdbResult.events);
     pruneFetchedProviderEvents(tmdbResult.providerEventPrune);
@@ -4272,6 +4274,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       (item.media_type === "tv" && (hasTmdbFuture || isIncomplete));
     if (shouldFetchTvMaze) {
       const tvMazeResult = await fetchTvMazeEpisodes(providerItem, nowMs);
+      sources.tvmaze = tvMazeResult.metadata;
       upsertEvents(tvMazeResult.events);
       pruneFetchedProviderEvents(tvMazeResult.providerEventPrune);
       const hasTerminalProviderCountMismatch =
@@ -4309,6 +4312,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
         scheduleCacheProviderPrunes.push(placeholderPrune);
       }
       if (authoritativeTmdbResult !== tmdbResult) {
+        sources.tmdb = authoritativeTmdbResult.metadata;
         upsertEvents(authoritativeTmdbResult.events);
         pruneFetchedProviderEvents(authoritativeTmdbResult.providerEventPrune);
       }
@@ -4334,6 +4338,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
 
   try {
     const anilistResult = await fetchAniListSchedule(item);
+    sources.anilist = anilistResult.metadata;
     upsertEvents(anilistResult.events);
     metadata = mergeProviderMetadata(metadata, anilistResult.metadata);
   } catch (error) {
@@ -4347,7 +4352,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       authoritativeTerminalRegularCount: true,
     };
   }
-  return { errors, metadata, tmdbReleasedEpisodes, scheduleCacheProviderPrunes };
+  return { errors, metadata, tmdbReleasedEpisodes, scheduleCacheProviderPrunes, sources };
 }
 
 async function reconcile(db, options = {}) {
@@ -4368,6 +4373,7 @@ async function reconcile(db, options = {}) {
   `);
 
   const items = getLibraryItems(db);
+  options.capture?.bindLibrary(items);
   let changedFacts = 0;
   let realProviderErrors = 0;
   let skippedStaticMissingProviders = 0;
@@ -4414,6 +4420,7 @@ async function reconcile(db, options = {}) {
 
     const match = findEventsForItem(db, reconciledItem);
     if (match.confidence === "missing_provider") {
+      options.capture?.observe(item.show_id, match, providerResult, null);
       if (!needsMissingProviderAudit(reconciledItem)) {
         skippedStaticMissingProviders += 1;
         continue;
@@ -4498,6 +4505,7 @@ async function reconcile(db, options = {}) {
     const stored = storeFactAndDelta(db, fact, reconciledItem, Date.now(), {
       scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
     });
+    options.capture?.observe(item.show_id, match, providerResult, stored.payload);
     if (stored.changed) {
       changedFacts += 1;
     }
@@ -5627,6 +5635,14 @@ async function applyScheduleProjections(db, options) {
     results.push(result);
   }
 
+  if (options.shadowDirectory) {
+    try {
+      const { captureSchedule } = await import("./catalogue-capture.mjs");
+      captureSchedule(options.shadowDirectory, options.shadowExportTime, projectionPayload.users);
+    } catch (error) {
+      console.warn("Catalogue shadow schedule capture failed", error.code ?? error.name);
+    }
+  }
   return {
     runId,
     generatedAt: projectionPayload.generatedAt,
@@ -5795,6 +5811,8 @@ async function applyConvex(deltaPath, options) {
     options.applyScheduleProjections === false || !options.db
       ? null
       : await applyScheduleProjections(options.db, {
+          shadowDirectory: options.shadowDirectory,
+          shadowExportTime: payload.generatedAt,
           client,
           makeFunctionReference,
           importToken,
@@ -8852,12 +8870,23 @@ async function main() {
       return;
     }
     if (command === "reconcile") {
+      let capture;
+      if (flags.has("capture-shadow")) {
+        try {
+          capture = (await import("./catalogue-capture.mjs")).captureRun();
+        } catch (error) {
+          console.warn("Catalogue capture disabled for this run", error.code ?? error.name);
+        }
+      }
+      const nowMs = flags.has("now-ms") ? Number(getFlag(flags, "now-ms", Date.now())) : Date.now();
       const summary = await reconcile(db, {
+        capture, nowMs,
         fetchProviders: flags.has("fetch-providers"),
         mode: flags.has("fetch-providers") ? "providers" : "local",
-        nowMs: flags.has("now-ms") ? Number(getFlag(flags, "now-ms", Date.now())) : undefined,
       });
       const exported = exportDeltas(db, deltaPath);
+      capture?.save(path.join(path.dirname(dbPath), "shadow"), summary.runId,
+        nowMs, flags.has("fetch-providers"), deltaPath);
       console.log(JSON.stringify({ summary, exported }, null, 2));
       return;
     }
@@ -8878,6 +8907,7 @@ async function main() {
         importToken: getFlag(flags, "token", undefined),
         batchSize: Number(getFlag(flags, "batch-size", 25)),
         runId: getFlag(flags, "run-id", undefined),
+        shadowDirectory: flags.has("capture-shadow") ? path.join(path.dirname(dbPath), "shadow") : undefined,
         applyScheduleProjections: !flags.has("skip-schedule-projections"),
         applyScheduleCacheMaintenance: !flags.has("skip-schedule-cache-maintenance"),
         db,
@@ -8982,7 +9012,13 @@ async function main() {
   }
 }
 
-export { applyReleaseDeltaBatches, loadEnvFile, fetchTmdbDetails, fetchTvMazeEpisodes, dedupeProviderEventsForReleaseFact,
+export {
+  getLibraryItems, applyManualProviderLink, findEventsForItem, findProviderConflicts,
+  findProviderReleaseDateConflicts, getHistoricalReleaseCeiling, episodeFromEvent,
+  dedupeSingleShowEventsForSchedule, isTerminalLifecycleStatus, scheduleLookaheadMs,
+  getScheduleAbsoluteSeasonOffsets, isProjectedScheduleEventWatched, parseWatchedEpisodeAnchors,
+  getDenseTmdbReleasedEpisodeCeiling,
+  applyReleaseDeltaBatches, loadEnvFile, fetchTmdbDetails, fetchTvMazeEpisodes, dedupeProviderEventsForReleaseFact,
   initDb, upsertLibraryItem, reconcile, rememberProviderCatalogue, buildFreshCatalogueCachePrunes,
   isUnconfirmedProviderPlaceholder, hydrateProviderEventsFromRealApis };
 

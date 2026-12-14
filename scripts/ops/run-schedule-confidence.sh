@@ -26,7 +26,12 @@ cd "$APP_DIR"
   fi
 
   npm run schedule-confidence:import
-  npm run schedule-confidence:reconcile:providers
+  npm run schedule-confidence:reconcile:providers -- --capture-shadow
   npm run schedule-confidence:audit
-  npm run schedule-confidence:apply -- --batch-size 25
+  npm run schedule-confidence:apply -- --batch-size 25 --capture-shadow
 ) 9>"$LOCK_FILE"
+
+# Run only after production succeeds and releases the timing verifier's lock.
+# This process reads SQLite in a single transaction and needs no credentials.
+env -i PATH="$PATH" nice -n 10 timeout 1200s node --no-warnings --experimental-strip-types \
+  scripts/catalogue-shadow.mjs --nightly || echo "Warning: catalogue shadow comparison failed" >&2
