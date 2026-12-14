@@ -4373,6 +4373,7 @@ async function reconcile(db, options = {}) {
   `);
 
   const items = getLibraryItems(db);
+  options.capture?.bindLibrary(items);
   let changedFacts = 0;
   let realProviderErrors = 0;
   let skippedStaticMissingProviders = 0;
@@ -5638,8 +5639,8 @@ async function applyScheduleProjections(db, options) {
     try {
       const { captureSchedule } = await import("./catalogue-capture.mjs");
       captureSchedule(options.shadowDirectory, options.shadowExportTime, projectionPayload.users);
-    } catch {
-      console.warn("Catalogue shadow schedule capture failed");
+    } catch (error) {
+      console.warn("Catalogue shadow schedule capture failed", error.code ?? error.name);
     }
   }
   return {
@@ -8873,8 +8874,8 @@ async function main() {
       if (flags.has("capture-shadow")) {
         try {
           capture = (await import("./catalogue-capture.mjs")).captureRun();
-        } catch {
-          console.warn("Catalogue capture disabled for this run");
+        } catch (error) {
+          console.warn("Catalogue capture disabled for this run", error.code ?? error.name);
         }
       }
       const nowMs = flags.has("now-ms") ? Number(getFlag(flags, "now-ms", Date.now())) : Date.now();

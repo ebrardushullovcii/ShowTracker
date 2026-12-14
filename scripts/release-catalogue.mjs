@@ -32,9 +32,36 @@ function cachedTmdbCount(evidence, rows, now) {
   return previous.reduce((n, s) => n + s.episodeCount, 0) + current.size;
 }
 
+// A provider calendar date is not proof of midnight availability. Prefer
+// an exact instant for the same regular episode. A UTC rollover requires
+// corroboration by a named episode, otherwise keep the conflict for review.
+function alignAirtimes(rows, now) {
+  const key = row => [row.season_number, row.episode_number].join(":");
+  const precise = new Map();
+  for (const row of rows) {
+    if (row.source_provider !== "tvmaze" || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(row.air_date)) continue;
+    const id = key(row);
+    precise.set(id, precise.has(id) ? null : row);
+  }
+  let delayed = 0;
+  const aligned = rows.map(row => {
+    if (row.source_provider !== "tmdb" || !/^\d{4}-\d{2}-\d{2}$/.test(row.air_date)) return row;
+    const exact = precise.get(key(row));
+    if (!exact) return row;
+    const offset = exact.air_timestamp - row.air_timestamp;
+    const named = row.name && row.name === exact.name && !/^(?:episode ?\d+|tba|tbd)$/i.test(row.name);
+    if (offset < 0 || offset >= 30 * 3600000 || (offset >= 86400000 && !named)) return row;
+    if (row.air_timestamp <= now && exact.air_timestamp > now) delayed++;
+    return { ...row, air_date: exact.air_date, air_timestamp: exact.air_timestamp };
+  });
+  return { aligned, delayed };
+}
+
 export function resolveCatalogue(show, evidence, now) {
   const { rows, sources, ceiling, tmdbCatalogue, cached } = evidence;
-  const regular = rows.filter(r => r.season_number > 0 && r.episode_number > 0);
+  const { aligned: regular, delayed } = alignAirtimes(
+    rows.filter(r => r.season_number > 0 && r.episode_number > 0), now
+  );
   const events = dedupeProviderEventsForReleaseFact(regular, now, show);
   const aired = events.filter(row => row.air_timestamp <= now);
   const future = dedupeSingleShowEventsForSchedule(events.filter(row => row.air_timestamp > now));
@@ -42,21 +69,24 @@ export function resolveCatalogue(show, evidence, now) {
     show.tmdb_id ? sources.tmdb : sources.tvmaze;
   const dense = getDenseTmdbReleasedEpisodeCeiling(show, regular, aired, now);
   const cachedCount = cached ? cachedTmdbCount(tmdbCatalogue, regular, now) : null;
-  const released = primary?.releasedEpisodes ?? cachedCount ?? dense ?? aired.length;
+  const released = primary?.releasedEpisodes != null
+    ? Math.max(0, primary.releasedEpisodes - (primary === sources.tmdb ? delayed : 0))
+    : cachedCount ?? dense ?? aired.length;
   const declared = primary?.totalEpisodes ?? (cached && tmdbCatalogue?.seasonEpisodeCounts?.length
     ? tmdbCatalogue.seasonEpisodeCounts.reduce((n, s) => n + s.episodeCount, 0)
     : show.total_episodes);
   const releasedEpisodes = Math.min(released, ceiling ?? Infinity);
-  const totalEpisodes = Math.max(declared ?? 0, releasedEpisodes);
+  const fixedTotal = primary?.totalEpisodes != null;
+  const totalEpisodes = Math.max(declared ?? 0, releasedEpisodes + (fixedTotal ? 0 : future.length));
   const upcoming = future.filter(r => r.air_timestamp <= now + scheduleLookaheadMs);
   const holds = [];
-  if (!cached && !primary) holds.push("missing-primary");
+  if (!cached && primary?.releasedEpisodes == null) holds.push("missing-primary-count");
   if (findProviderReleaseDateConflicts(regular, now).length) holds.push("conflicting-dates");
   if (show.total_episodes > totalEpisodes) holds.push("shrinking-total");
   if (isTerminalLifecycleStatus(show.show_status) && !future.length &&
       (releasedEpisodes < totalEpisodes || !releasedEpisodes)) holds.push("incomplete-ended");
   if (!releasedEpisodes && !future.length) holds.push("no-release-evidence");
-  if (future.length && releasedEpisodes + future.length > totalEpisodes) holds.push("schedule-exceeds-total");
+  if (fixedTotal && releasedEpisodes + future.length > totalEpisodes) holds.push("schedule-exceeds-total");
   if (show.tmdb_id && sources.tvmaze?.releasedEpisodes > releasedEpisodes &&
       ceiling == null && !primary?.completeRegularSeasonHydration) holds.push("unverified-extra");
   return {
@@ -118,7 +148,7 @@ export function viewerHold(viewer, catalogue) {
 
 // This models the release delta and active Home predicate on the imported
 // projection. No-op nights retain imported progress on the live side.
-export function projectViewer(viewer, fact, { shadow, now, zone, mode, events }) {
+export function projectViewer(viewer, fact, { shadow, now, zone, mode, events, exported = true }) {
   const watched = viewer.watched_episodes_count;
   const imported = viewer.remaining_episodes;
   const counts = scheduleCounts(viewer, events, now, zone);
@@ -135,7 +165,7 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events })
       // clock without another provider call. Keep future dates out of signals.
       const isAvailable = row => {
         const { day, airtime } = watchlistEpisodeTiming(row.air_date.slice(0, 10), row.air_date, zone);
-        return day < today || (day === today && (mode === "same_day" || airtime === null || airtime <= now));
+        return day < today || (day === today && (airtime === null || airtime <= now));
       };
       const available = fact.aired.filter(row => row.air_timestamp < now - 86400000 || isAvailable(row));
       const due = fact.future.filter(isAvailable);
@@ -145,11 +175,15 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events })
       released = Math.max(watched, released);
     }
     remainingEpisodes = Math.max(0, released - watched);
-    if (remainingEpisodes > 0 && latest) {
+    // A schedule can draw attention on the same day. Only an actual
+    // release can resume tracking or create a fresh signal.
+    const applySignal = !shadow || exported || (remainingEpisodes > (imported ?? 0) &&
+      (status === "watching" || status === "completed"));
+    if (remainingEpisodes > 0 && latest && applySignal) {
       signal = Math.max(signal ?? 0, Math.min(now, latest.airTimestamp));
       if (status === "completed") status = watched ? "watching" : "plan_to_watch";
     } else if (!remainingEpisodes) {
-      if ((shadow || fact.clearStaleEpisodeSignal) && signal > (viewer.last_watched_at ?? 0)) signal = null;
+      if ((shadow ? exported || imported > 0 : fact.clearStaleEpisodeSignal) && signal > (viewer.last_watched_at ?? 0)) signal = null;
       const caughtUp = shadow ? !fact.future.length && watched === fact.releasedEpisodes :
         ["available_now", "caught_up"].includes(fact.releaseState);
       if (status === "watching" && isTerminalLifecycleStatus(viewer.show_status) &&

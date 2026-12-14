@@ -25,7 +25,16 @@ export function releaseSummary(fact) {
 export function captureRun() {
   const observations = [];
   let failed = false;
+  let libraryDigest;
   return {
+    bindLibrary(items) {
+      try {
+        libraryDigest = digest(items);
+      } catch (error) {
+        failed = true;
+        console.warn("Cannot bind shadow import", error.code ?? error.name);
+      }
+    },
     observe(showId, match, result, payload) {
       if (failed) return;
       try {
@@ -34,9 +43,9 @@ export function captureRun() {
           sources: result?.sources ?? {}, errors: result?.errors.length ?? 0,
           candidate: payload ? releaseSummary(payload) : null,
         });
-      } catch {
+      } catch (error) {
         failed = true;
-        console.warn("Catalogue shadow capture failed, continuing normal reconciliation");
+        console.warn("Catalogue shadow capture failed, continuing normal reconciliation", error.code ?? error.name);
       }
     },
     save(directory, runId, nowMs, fetchProviders, deltaPath) {
@@ -45,12 +54,12 @@ export function captureRun() {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
         const file = path.join(directory, "capture.json");
         writeFileSync(file + ".tmp", JSON.stringify({
-          runId, nowMs, fetchProviders, deltaPath, observations,
+          runId, nowMs, fetchProviders, deltaPath, observations, libraryDigest,
           deltaDigest: digest(JSON.parse(readFileSync(deltaPath, "utf8")).deltas),
         }), { mode: 0o600 });
         renameSync(file + ".tmp", file);
-      } catch {
-        console.warn("Catalogue shadow capture unavailable, continuing normal reconciliation");
+      } catch (error) {
+        console.warn("Catalogue shadow capture unavailable, continuing normal reconciliation", error.code ?? error.name);
       }
     },
   };
@@ -59,6 +68,7 @@ export function captureRun() {
 // Snapshot the schedule actually sent to Convex, without account IDs or
 // progress. This is the control for Home, independent of proposed episodes.
 export function captureSchedule(directory, generatedAt, users) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
   const events = users.flatMap(user => user.events.map(event => ({
     viewer: digest(user.userId), showId: event.showId, season_number: event.seasonNumber,
     episode_number: event.episodeNumber, air_date: event.airDate ?? event.date,

@@ -123,6 +123,8 @@ test("capture leaves production output intact, replay checks input identity and 
   assert.deepEqual(compareRun(db, input, [payload]).catalogues, report.catalogues);
   assert.throws(() => compareRun(db, input, []), /Wrong delta/);
   assert.throws(() => compareRun(db, { ...input, runId: "old" }, [payload]), /stale/);
+  db.exec("PRAGMA query_only=OFF; UPDATE library_items SET imported_at=imported_at+1");
+  assert.throws(() => compareRun(db, input, [payload]), /Library changed/);
 });
 
 test("next import validates control predictions without treating a watch as an unexplained change", () => {
@@ -137,4 +139,50 @@ test("next import validates control predictions without treating a watch as an u
   assert.equal(result.changedOrMissing, 1);
   assert.equal(result.differences.length, 1);
   assert.equal(result.differences[0].viewer, "one");
+});
+
+test("a date-only summary and matching exact time do not release or resume a show early", () => {
+  const item = { ...viewer, show_status: "returning", watched_episodes_count: 150,
+    remaining_episodes: 0, status: "completed" };
+  const date = episode(7, 13, "2026-12-14");
+  const timed = { ...episode(7, 13, "2026-12-14T09:00:00Z"), source_provider: "tvmaze" };
+  for (const time of [timed, { ...timed, air_date: "2026-12-15T01:00:00Z",
+    air_timestamp: Date.parse("2026-12-15T01:00:00Z") }]) {
+    const fact = resolve([date, time], 151, 151, item);
+    assert.deepEqual(fact.holds, []);
+    assert.equal(fact.releasedEpisodes, 150);
+    assert.equal(fact.future.length, 1);
+    const early = view(fact, item, time.air_timestamp - 1, "Europe/Belgrade", "same_day");
+    assert.equal(early.home, true);
+    assert.equal(early.status, "completed");
+    assert.equal(early.remainingEpisodes, 0);
+    assert.equal(early.signal, null);
+    assert.equal(view(fact, item, time.air_timestamp - 1).home, false);
+    assert.equal(view(fact, item, time.air_timestamp).remainingEpisodes, 1);
+  }
+  const postponed = { ...timed, air_date: "2026-12-21T09:00:00Z", air_timestamp: timed.air_timestamp + 7*86400000 };
+  assert.ok(resolve([date, postponed], 151, 151, item).holds.includes("conflicting-dates"));
+});
+
+test("open-ended providers can announce another episode without declaring a series total", () => {
+  for (const key of ["anilist", "tvmaze"]) {
+    const item = { ...show, tmdb_id: null, media_type: key === "anilist" ? "anime" : "tv",
+      show_status: "returning", total_episodes: 12 };
+    const rows = [{ ...episode(1, 13, "2026-12-20"), source_provider: key }];
+    const sources = { [key]: { releasedEpisodes: 12, totalEpisodes: null } };
+    const fact = resolveCatalogue(item, { rows, sources }, now);
+    assert.deepEqual(fact.holds, []);
+    assert.equal(fact.totalEpisodes, 13);
+    sources[key].releasedEpisodes = null;
+    assert.ok(resolveCatalogue(item, { rows, sources }, now).holds.includes("missing-primary-count"));
+  }
+});
+
+test("no-op backlogs never invent fresh signals", () => {
+  const fact = resolve([episode(7, 13, "2015-02-18")], 151, 151);
+  for (const status of ["watching", "plan_to_watch", "dropped"]) {
+    const projected = projectViewer({ ...viewer, status }, fact, { now, zone: "Europe/Belgrade",
+      mode: "same_day", events: fact.events, shadow: true, exported: false });
+    assert.equal(projected.signal, null);
+  }
 });

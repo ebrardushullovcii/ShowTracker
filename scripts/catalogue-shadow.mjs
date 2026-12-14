@@ -36,7 +36,9 @@ export function compareRun(db, capture, deltas, schedule) {
   if (capture.deltaDigest !== digest(deltas)) throw Error("Wrong delta export");
   const run = db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
   if (run?.id !== runId || !run.finished_at || run.scanned_items === 0) throw Error("Missing or stale capture");
-  const items = getLibraryItems(db).filter(i => i.media_type !== "movie").map(i => applyManualProviderLink(db, i));
+  const library = getLibraryItems(db);
+  if (digest(library) !== capture.libraryDigest) throw Error("Library changed after capture");
+  const items = library.filter(i => i.media_type !== "movie").map(i => applyManualProviderLink(db, i));
   const groups = groupBy(items, i => i.show_id);
   const observed = groupBy(observations, o => o.showId);
   const outbound = groupBy(deltas, delta => delta.showId);
@@ -50,7 +52,7 @@ export function compareRun(db, capture, deltas, schedule) {
   const reviews = [];
   const predictions = [];
   const catalogues = [];
-  const readCatalogue = db.prepare("SELECT evidence_json FROM provider_catalogues WHERE provider_show_id=? AND show_id=?");
+  const readCatalogue = db.prepare("SELECT fetched_at, evidence_json FROM provider_catalogues WHERE provider_show_id=? AND show_id=?");
   for (const [showId, viewers] of groups) {
     const inputs = distinct(viewers.map(showInput));
     const records = observed.get(showId);
@@ -75,7 +77,11 @@ export function compareRun(db, capture, deltas, schedule) {
     if (records.some(r => r.events !== hash)) holds.push("events-changed-during-run");
     if (records.some(r => r.errors)) holds.push("provider-error");
     const sources = providerEvidence(records, holds);
-    const tmdbCatalogue = JSON.parse(readCatalogue.get("tmdb:tv:" + show.tmdb_id, showId)?.evidence_json ?? "null");
+    const fetched = readCatalogue.get("tmdb:tv:" + show.tmdb_id, showId);
+    if (fetchProviders && sources.tmdb && (!fetched || fetched.fetched_at < run.started_at)) {
+      holds.push("stale-primary-catalogue");
+    }
+    const tmdbCatalogue = JSON.parse(fetched?.evidence_json ?? "null");
     const ceiling = getHistoricalReleaseCeiling(db, show, match.rows, now, sources.tmdb?.releasedEpisodes);
     const catalogue = resolveCatalogue(show, { rows: match.rows, sources, ceiling,
       tmdbCatalogue, cached: !fetchProviders }, now);
@@ -91,7 +97,7 @@ export function compareRun(db, capture, deltas, schedule) {
     if (catalogue.holds.length) summary.held++;
     catalogues.push({ showId, title, ...proposed, evidence: hash, holds: catalogue.holds });
     const replaySchedule = control ? null : dedupeSingleShowEventsForSchedule(
-      match.rows.filter(r => r.air_timestamp >= now - 9 * 86400000 && r.air_timestamp <= now + 100 * 86400000)
+      match.rows.filter(r => r.season_number > 0 && r.episode_number > 0 && r.air_timestamp >= now - 9 * 86400000 && r.air_timestamp <= now + 100 * 86400000)
     );
     for (const viewer of viewers) {
       const viewerKey = digest(viewer.user_id);
@@ -117,7 +123,7 @@ export function compareRun(db, capture, deltas, schedule) {
       const boundaries = [];
       const cases = [];
       for (const scenario of scenarios) {
-        const options = { ...scenario, now, events: catalogue.events };
+        const options = { ...scenario, now, events: catalogue.events, exported: Boolean(live) };
         const dates = releaseBoundaries([...catalogue.events, ...liveEvents], now, scenario.zone, scenario.mode);
         for (const at of dates) {
           // Freeze the current production delta, let both schedules advance.
