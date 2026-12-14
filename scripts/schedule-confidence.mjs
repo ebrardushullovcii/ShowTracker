@@ -2684,6 +2684,71 @@ function getDenseTmdbReleasedEpisodeCeiling(item, rows, releasedEvents, nowMs) {
   return tmdbReleasedCount + newerRows;
 }
 
+// A returning show's TMDB fetch often covers only its latest season. TVMaze
+// supplies the history, but an old special listed as regular must not become a new
+// release. Only reconcile small discrepancies with a shared, named episode
+// separating the old seasons from the current run.
+function getHistoricalReleaseCeiling(db, item, rows, nowMs, tmdbReleasedEpisodes) {
+  if (item.media_type !== "tv" || !item.tmdb_id || !item.tvmaze_id ||
+      isTerminalLifecycleStatus(item.show_status)) return null;
+  const released = rows.filter(row => row.air_timestamp <= nowMs);
+  const maze = new Map();
+  for (const row of released) {
+    if (isDirectTmdbEventForItem(row, item)) continue;
+    if (row.source_provider !== "tvmaze" || row.tvmaze_id !== item.tvmaze_id) return null;
+    const key = episodeIdentityKey(row.season_number, row.episode_number);
+    if (maze.has(key)) return null;
+    maze.set(key, row);
+  }
+  const shared = released.findLast(row => {
+    if (!isDirectTmdbEventForItem(row, item) || row.season_number < 2 ||
+        isGenericEpisodeName(row.name)) return false;
+    const other = maze.get(episodeIdentityKey(row.season_number, row.episode_number));
+    return other && normalizeTitle(row.name) === normalizeTitle(other.name) &&
+      Math.abs(row.air_timestamp - other.air_timestamp) <= 2 * 86400000;
+  });
+  if (!shared) return null;
+  const catalogue = db.prepare(
+    "SELECT evidence_json FROM provider_catalogues WHERE provider_show_id = ? AND show_id = ?"
+  ).get(`tmdb:tv:${item.tmdb_id}`, item.show_id);
+  if (!catalogue) return null;
+  const seasons = parseJsonField(catalogue.evidence_json, null)?.seasonEpisodeCounts;
+  if (!Array.isArray(seasons)) return null;
+  const counts = new Map(seasons.map(season => [season.seasonNumber, season.episodeCount]));
+  const previous = new Map();
+  const current = new Set();
+  for (const row of released) {
+    const { season_number: season, episode_number: episode } = row;
+    if (season >= shared.season_number) {
+      current.add(episodeIdentityKey(season, episode));
+    } else {
+      // Never subtract a later release, even if it was numbered out of order.
+      if (row.air_timestamp >= shared.air_timestamp) return null;
+      if (row.source_provider === "tvmaze") {
+        previous.set(season, (previous.get(season) ?? 0) + 1);
+      } else if (episode > counts.get(season)) {
+        return null;
+      }
+    }
+  }
+  let history = 0;
+  let surplus = 0;
+  for (let season = 1; season < shared.season_number; season++) {
+    const expected = counts.get(season);
+    const actual = previous.get(season);
+    if (!expected || !actual || actual < expected) return null;
+    for (let episode = 1; episode <= actual; episode++) {
+      if (!maze.has(episodeIdentityKey(season, episode))) return null;
+    }
+    history += expected;
+    surplus += actual - expected;
+  }
+  // Incomplete event rows must never lower the tracked provider's own count.
+  const ceiling = history + current.size;
+  if (tmdbReleasedEpisodes > ceiling || surplus > maxProjectionRepairEpisodeDelta) return null;
+  return surplus > 0 ? ceiling : null;
+}
+
 function buildReleaseFact(item, match, nowMs, reconciledAt) {
   const releaseRows = dedupeProviderEventsForReleaseFact(match.rows, nowMs, item);
   const releasedEvents = releaseRows.filter((row) => row.air_timestamp <= nowMs);
@@ -2896,10 +2961,12 @@ function buildReleaseFact(item, match, nowMs, reconciledAt) {
       maxProjectionRepairEpisodeDelta
       ? providerMetadataReleasedEpisodes
       : null;
-  const releasedEpisodes =
+  const releasedEpisodes = Math.min(
     typeof metadataReleaseFloor === "number"
       ? metadataReleaseFloor
-      : importPreservedReleasedEpisodes;
+      : importPreservedReleasedEpisodes,
+    Math.max(watchedEpisodesCount, item.historical_release_ceiling ?? Infinity)
+  );
   const releaseState =
     latestReleased && item.watched_episodes_count < releasedEpisodes
       ? "available_now"
@@ -4150,6 +4217,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
   const errors = [];
   let metadata = null;
   let terminalTmdbMetadata = null;
+  let tmdbReleasedEpisodes = null;
   const scheduleCacheProviderPrunes = [];
   const upsertEvents = (events) => {
     for (const event of events) {
@@ -4167,6 +4235,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
 
   try {
     const tmdbResult = await fetchTmdbDetails(item, nowMs);
+    tmdbReleasedEpisodes = tmdbResult.metadata?.releasedEpisodes ?? null;
     upsertEvents(tmdbResult.events);
     pruneFetchedProviderEvents(tmdbResult.providerEventPrune);
     metadata = mergeProviderMetadata(metadata, tmdbResult.metadata);
@@ -4264,7 +4333,7 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       authoritativeTerminalRegularCount: true,
     };
   }
-  return { errors, metadata, scheduleCacheProviderPrunes };
+  return { errors, metadata, tmdbReleasedEpisodes, scheduleCacheProviderPrunes };
 }
 
 async function reconcile(db, options = {}) {
@@ -4398,6 +4467,19 @@ async function reconcile(db, options = {}) {
       });
     }
 
+    const ceiling = getHistoricalReleaseCeiling(
+      db, reconciledItem, match.rows, nowMs, providerResult?.tmdbReleasedEpisodes
+    );
+    if (ceiling !== null) {
+      // The repair path can replace the fact with the merged provider count.
+      // Give both paths the same bound, independent of the viewer's backlog.
+      reconciledItem.historical_release_ceiling = ceiling;
+      if (typeof reconciledItem.provider_released_episodes === "number") {
+        reconciledItem.provider_released_episodes = Math.min(
+          reconciledItem.provider_released_episodes, ceiling
+        );
+      }
+    }
     const fact = buildReleaseFact(reconciledItem, match, nowMs, Date.now());
     const stored = storeFactAndDelta(db, fact, reconciledItem, Date.now(), {
       scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
@@ -8887,7 +8969,7 @@ async function main() {
 }
 
 export { applyReleaseDeltaBatches, loadEnvFile, fetchTmdbDetails, fetchTvMazeEpisodes, dedupeProviderEventsForReleaseFact,
-  initDb, upsertLibraryItem, rememberProviderCatalogue, buildFreshCatalogueCachePrunes,
+  initDb, upsertLibraryItem, reconcile, rememberProviderCatalogue, buildFreshCatalogueCachePrunes,
   isUnconfirmedProviderPlaceholder, hydrateProviderEventsFromRealApis };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main().catch((error) => {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { initDb, upsertLibraryItem, rememberProviderCatalogue,
+import { initDb, upsertLibraryItem, reconcile, rememberProviderCatalogue,
   buildFreshCatalogueCachePrunes, isUnconfirmedProviderPlaceholder } from "./schedule-confidence.mjs";
 
 const now = Date.UTC(2026, 9, 1, 14);
@@ -98,4 +98,88 @@ test("fresh same-date provider aliases preserve canonical cache coordinates with
     rememberProviderCatalogue(db, { show_id: "apothecary" }, { ...timingCatalogue, validEpisodes: [episode(3, 2)] }, now);
     assert.equal(buildFreshCatalogueCachePrunes(db, cache(), now).length, 1, "A removed own-provider episode is still pruned");
   } finally { db.close(); }
+});
+
+// A long-running show with only the latest season hydrated on TMDB. TVMaze
+// counts an old special in season 1. Both viewers share one outbound show delta.
+test("old season count differences cannot turn a viewer's real backlog into a new release for everyone", async t => {
+  const previousKey = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+  process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.EXPO_PUBLIC_TMDB_API_KEY;
+    else process.env.EXPO_PUBLIC_TMDB_API_KEY = previousKey;
+  });
+  const finale = { season_number: 2, episode_number: 1, air_date: "2026-05-17", name: "The Finale" };
+  const premiere = { season_number: 3, episode_number: 1, air_date: "2026-10-05", name: "The Return" };
+  const second = { ...premiere, episode_number: 2, name: "Part Two" };
+  const mazeEpisodes = [
+    { season: 1, number: 1, name: "One", airdate: "2025-01-01" },
+    { season: 1, number: 2, name: "Two", airdate: "2025-01-08" },
+    { season: 1, number: 3, name: "Special", airdate: "2025-01-15" },
+    { season: 2, number: 1, name: finale.name, airdate: "2026-05-18" },
+  ];
+  let announced = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/episodes")) return Response.json(mazeEpisodes);
+    if (path.endsWith("/season/2")) return Response.json({ season_number: 2, episodes: [finale] });
+    if (path.endsWith("/season/3")) return Response.json({ season_number: 3, episodes: [premiere, second] });
+    assert.ok(path.endsWith("/tv/123"));
+    return Response.json({
+      name: "Returning", last_episode_to_air: finale, number_of_episodes: announced ? 5 : 3,
+      next_episode_to_air: announced ? premiere : null,
+      seasons: [{ season_number: 1, episode_count: 2 }, { season_number: 2, episode_count: 1 },
+        ...(announced ? [{ season_number: 3, episode_count: 2 }] : [])],
+    });
+  });
+
+  async function run(at, viewers, total = 3) {
+    const db = new DatabaseSync(":memory:");
+    try {
+      initDb(db);
+      for (const watched of viewers) {
+        upsertLibraryItem(db, {
+          userId: "viewer-" + watched, showId: "shared", title: "Returning", mediaType: "tv",
+          status: "watching", showStatus: "returning", tmdbId: 123, tvmazeId: 456,
+          watchedEpisodesCount: watched, totalEpisodes: total, remainingEpisodes: total - watched,
+          lastWatchedAt: Date.parse("2026-07-01"),
+        });
+      }
+      const result = await reconcile(db, { fetchProviders: true, nowMs: Date.parse(at) });
+      assert.equal(result.realProviderErrors, 0);
+      assert.equal(result.deltas, 1);
+      return JSON.parse(db.prepare("SELECT payload_json FROM convex_deltas").get().payload_json);
+    } finally { db.close(); }
+  }
+
+  for (const viewers of [[3, 1], [1, 3]]) {
+    for (const total of [3, 4]) {
+      const delta = await run("2026-10-01", viewers, total);
+      assert.equal(delta.releasedEpisodes, 3);
+      assert.equal(delta.totalEpisodes, 3);
+      assert.equal(delta.projectionRepair, undefined);
+      assert.equal(delta.simulatedProjection.remainingEpisodes, 3 - viewers.at(-1));
+    }
+  }
+  // Without a matching episode or contiguous history there is no proof
+  // that the extra count belongs to a past season. Keep the original result.
+  mazeEpisodes[3].name = "Another finale";
+  assert.equal((await run("2026-10-01", [3, 1])).releasedEpisodes, 4);
+  mazeEpisodes[3].name = finale.name;
+  mazeEpisodes[2].number = 4;
+  assert.equal((await run("2026-10-01", [3, 1])).releasedEpisodes, 4);
+  mazeEpisodes[2].number = 3;
+
+  announced = true;
+  mazeEpisodes.push({ season: 3, number: 1, name: premiere.name, airdate: "2026-10-04", airstamp: "2026-10-04T23:00:00Z" });
+  const future = await run("2026-10-04T22:59:59Z", [1, 3]);
+  assert.equal(future.releaseState, "upcoming");
+  assert.equal(future.releasedEpisodes, 3);
+  assert.equal(future.nextScheduled.seasonNumber, 3);
+  const first = await run("2026-10-04T23:00:00Z", [3, 1]);
+  assert.equal(first.releasedEpisodes, 4);
+  assert.equal(first.projectionRepair.providerReleasedEpisodes, 4);
+  const both = await run("2026-10-05T00:00:00Z", [1, 3]);
+  assert.equal(both.releasedEpisodes, 5);
+  assert.equal(both.simulatedProjection.remainingEpisodes, 2);
 });
