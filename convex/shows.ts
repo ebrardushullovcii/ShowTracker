@@ -584,9 +584,12 @@ export const resumeCompletedUserShowsForNewReleasedEpisodes = internalMutation({
     let skippedFutureOnly = 0;
     let skippedUnchanged = 0;
     const now = Date.now();
+    // A correction can land after the refresh commits or between resume pages.
+    // Only resume for episodes still released in this mutation's snapshot.
+    const currentCount = getReleasedEpisodeCountForResume(show);
     const releasedEpisodeCount =
-      typeof args.releasedEpisodeCount === "number"
-        ? Math.max(0, Math.floor(args.releasedEpisodeCount))
+      typeof args.releasedEpisodeCount === "number" && currentCount !== null
+        ? Math.min(currentCount, Math.max(0, Math.floor(args.releasedEpisodeCount)))
         : null;
 
     for (const userShow of page.page) {
@@ -2700,7 +2703,9 @@ async function refreshUserShowTrackingAggregatesForDoc(
   };
 }
 
-function getReleasedEpisodeCountForResume(show: NormalizedShow) {
+function getReleasedEpisodeCountForResume(
+  show: Pick<NormalizedShow, "releasedEpisodes" | "totalEpisodes" | "mediaType" | "status">
+) {
   const releasedEpisodes = normalizePositiveEpisodeCount(show.releasedEpisodes);
   if (typeof releasedEpisodes === "number") {
     const totalEpisodes = normalizePositiveEpisodeCount(show.totalEpisodes);
@@ -4239,9 +4244,21 @@ export const getShowById = internalQuery({
   handler: async (ctx, args) => ctx.db.get(args.showId),
 });
 
+// A nightly delta can change counts without advancing lastUpdated when its
+// reconciliation timestamp predates the last edit. Compare both, as well as
+// the provider identity used to fetch the response.
+function showRefreshVersion(show: Doc<"shows">) {
+  return JSON.stringify([
+    show.lastUpdated, show.releasedEpisodes, show.totalEpisodes, show.totalSeasons,
+    show.status, show.confirmedRelease?.verifiedAt, show.mediaType, show.tmdbId,
+    show.tvdbId, show.tvmazeId, show.anilistId, show.malId, show.imdbId,
+  ]);
+}
+
 export const upsertShowByInternalId = internalMutation({
   args: {
     showId: v.id("shows"),
+    expectedVersion: v.string(),
     show: v.object(showInput),
   },
   handler: async (ctx, args) => {
@@ -4250,6 +4267,9 @@ export const upsertShowByInternalId = internalMutation({
       throw new Error("Show not found");
     }
 
+    if (showRefreshVersion(existing) !== args.expectedVersion) {
+      return null;
+    }
     const payload = buildShowPatch(args.show, existing);
     await ctx.db.patch(args.showId, payload);
     return args.showId;
@@ -4271,7 +4291,7 @@ async function refreshShowMetadataAndRepairTracking(
       repairedUsers: number;
       resumedUserShows: number;
       externalShowId: string | null;
-      reason: "show_not_found" | "unsupported_show_source" | "not_tracked" | "throttled";
+      reason: "show_not_found" | "unsupported_show_source" | "not_tracked" | "throttled" | "superseded";
     }
   | {
       refreshed: true;
@@ -4385,10 +4405,20 @@ async function refreshShowMetadataAndRepairTracking(
 
   const refreshedShowId = await ctx.runMutation(internal.shows.upsertShowByInternalId, {
     showId,
+    expectedVersion: showRefreshVersion(show),
     show: buildShowPayloadFromNormalized(latest, {
       tvdbId: latest.tvdbId ?? show.tvdbId,
     }),
   });
+  if (refreshedShowId === null) {
+    return {
+      refreshed: false,
+      repairedUsers: 0,
+      resumedUserShows: 0,
+      externalShowId: getShowRouteId(show),
+      reason: "superseded",
+    };
+  }
 
   const repairedUsers = new Set<string>();
   if (options?.repairUserId !== undefined) {
