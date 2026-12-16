@@ -11,7 +11,7 @@ import { getWatchlistNotificationBody } from "../lib/tracking/watchlist-notifica
 import { backfillPage } from "../convex/watchedEpisodeRanges.ts";
 import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
-  getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
+  getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
@@ -152,6 +152,55 @@ function librarySeed() {
     feedProjections: [{ _id: "p", userId: "u", showId: "s", userShowId: "us", title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, status: "watching", watchedEpisodesCount: 1200, lastWatchedAt: 1200, remainingEpisodes: 1, updatedAt: 1, scheduleProjectionUpdatedAt: 1 }],
   };
 }
+
+test("Library counts only released episodes and picks up a premiere without changing tracking", async () => {
+  const instance = database({
+    users: [{ _id: "u" }],
+    shows: [{ _id: "s", title: "3 Body Problem", mediaType: "tv", status: "returning", totalEpisodes: 14, releasedEpisodes: 8 }],
+    userShows: [{ userId: "u", showId: "s", mediaType: "tv", status: "watching", watchedEpisodesCount: 8, addedAt: 1 }],
+  });
+  const ctx = { db: instance.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  const progress = async (args) => {
+    const [item] = await getLibrary._handler(ctx, args);
+    const { status, totalEpisodes, watchedEpisodes, remainingEpisodes, progressPercent } = item;
+    return { status, totalEpisodes, watchedEpisodes, remainingEpisodes, progressPercent };
+  };
+  const saved = { status: "watching", totalEpisodes: 14, watchedEpisodes: 8 };
+  assert.deepEqual(await progress({}), { ...saved, remainingEpisodes: 0, progressPercent: 100 });
+  instance.tables.shows[0].releasedEpisodes = 9;
+  assert.deepEqual(await progress({ mediaType: "tv", status: "watching" }),
+    { ...saved, remainingEpisodes: 1, progressPercent: 89 });
+  assert.equal(instance.writes, 0);
+  assert.equal(instance.reads.shows, 2);
+  assert.equal(instance.reads.watchedEpisodes, undefined);
+});
+
+test("Library handles incomplete schedules, long series and movies", async () => {
+  // title, media type, announced, released, watched, left, percent
+  const cases = [
+    ["Delicious in Dungeon", "tv", 25, 24, 24, 0, 100],
+    ["Airing anime", "anime", 12, 8, 6, 2, 75],
+    ["Before premiere", "tv", 8, 0, 0, 0, null],
+    ["Open ended", "anime", undefined, 10, 4, 6, 40],
+    ["Unknown release count", "tv", 10, undefined, 4, 6, 40],
+    ["Unknown schedule", "tv", undefined, undefined, 0, null, null],
+    ["Long running", "tv", 1225, 1224, 1223, 1, 99],
+    ["Movie", "movie", 1, 0, 0, 1, 0],
+  ];
+  const instance = database({
+    users: [{ _id: "u" }],
+    shows: cases.map(([title, mediaType, totalEpisodes, releasedEpisodes]) =>
+      ({ _id: title, title, mediaType, totalEpisodes, releasedEpisodes, status: "returning" })),
+    userShows: cases.map(([showId, mediaType, , , watchedEpisodesCount]) =>
+      ({ userId: "u", showId, mediaType, status: "watching", watchedEpisodesCount, addedAt: 1 })),
+  });
+  const ctx = { db: instance.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  const items = await getLibrary._handler(ctx, {});
+  for (const [title, , , , , remaining, percent] of cases) {
+    const item = items.find(row => row.title === title);
+    assert.deepEqual([item.remainingEpisodes, item.progressPercent], [remaining, percent], title);
+  }
+});
 
 test("Library category counts read only selected and untyped rows, preserving legacy totals", async () => {
   const instance = database({

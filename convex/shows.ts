@@ -5575,11 +5575,19 @@ export const getLibrary = query({
         const watchedCount = userShow.watchedEpisodesCount ?? 0;
         const totalEpisodes =
           typeof show.totalEpisodes === "number" ? show.totalEpisodes : null;
+        // Keep announced episodes in the catalogue total. Library and Profile
+        // should count the same watchable episodes as the Home feed.
+        const watchableEpisodes =
+          show.mediaType === "movie" ? totalEpisodes : getWatchableEpisodeCountForShow(show);
         const remainingEpisodes =
-          totalEpisodes === null ? null : Math.max(totalEpisodes - watchedCount, 0);
+          watchableEpisodes === null ? null : Math.max(watchableEpisodes - watchedCount, 0);
+        // Rounding a long series up to 100% would turn the card green with episodes left.
         const progressPercent =
-          totalEpisodes && totalEpisodes > 0
-            ? Math.min(100, Math.round((watchedCount / totalEpisodes) * 100))
+          watchableEpisodes && watchableEpisodes > 0
+            ? Math.min(
+                remainingEpisodes ? 99 : 100,
+                Math.round((watchedCount / watchableEpisodes) * 100)
+              )
             : null;
 
         return {
