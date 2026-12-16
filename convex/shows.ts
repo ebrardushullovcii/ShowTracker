@@ -1,3 +1,5 @@
+import { showRefreshVersion } from "./lib/showRefreshVersion";
+import { hasReleaseSinceAutoPause, INACTIVITY_THRESHOLD_DAYS } from "../lib/tracking/auto-pause";
 import { action, mutation, query } from "./lib/approvedFunctions";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
@@ -90,6 +92,7 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
 
   const todayMs = startOfUtcDayMs(new Date());
   let releasedEpisodes = 0;
+  let latestReleaseAt: number | undefined;
 
   for (const seasonNumber of seasonNumbers) {
     const season = await getTmdbSeasonDetails(tmdbId, seasonNumber);
@@ -97,11 +100,12 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
       const airDateMs = parseTmdbAirDateMs(episode.air_date);
       if (airDateMs !== null && airDateMs <= todayMs) {
         releasedEpisodes++;
+        latestReleaseAt = Math.max(latestReleaseAt ?? 0, airDateMs);
       }
     }
   }
 
-  return releasedEpisodes;
+  return { releasedEpisodes, latestReleaseAt };
 }
 const COMPLETED_SHOW_METADATA_REFRESH_MAX_CANDIDATES = 25;
 const COMPLETED_SHOW_METADATA_REFRESH_CURSOR_KEY = "completed-show-refresh";
@@ -554,6 +558,7 @@ export const resumeCompletedUserShowsForNewReleasedEpisodes = internalMutation({
   args: {
     showId: v.id("shows"),
     releasedEpisodeCount: v.union(v.number(), v.null()),
+    latestReleaseAt: v.optional(v.number()),
     cursor: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -592,6 +597,11 @@ export const resumeCompletedUserShowsForNewReleasedEpisodes = internalMutation({
         ? Math.min(currentCount, Math.max(0, Math.floor(args.releasedEpisodeCount)))
         : null;
 
+    // An intervening correction may have removed the very episode that
+    // supplied the timestamp, leaving only an older unwatched backlog.
+    const latestReleaseAt = releasedEpisodeCount === args.releasedEpisodeCount
+      ? args.latestReleaseAt : undefined;
+
     for (const userShow of page.page) {
       scanned += 1;
 
@@ -603,7 +613,7 @@ export const resumeCompletedUserShowsForNewReleasedEpisodes = internalMutation({
       if (shouldCheckForResume) {
         if (releasedEpisodeCount === null) {
           skippedFutureOnly += 1;
-        } else if (!shouldResumeForNewContent(userShow, releasedEpisodeCount)) {
+        } else if (!shouldResumeForNewContent(userShow, releasedEpisodeCount, latestReleaseAt, now)) {
           skippedUnchanged += 1;
         } else {
           const watchedEpisodesCount = Math.max(
@@ -657,6 +667,7 @@ export const runResumeCompletedUserShowsForNewReleasedEpisodes = internalAction(
   args: {
     showId: v.id("shows"),
     releasedEpisodeCount: v.union(v.number(), v.null()),
+    latestReleaseAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const releasedEpisodeCount =
@@ -698,6 +709,7 @@ export const runResumeCompletedUserShowsForNewReleasedEpisodes = internalAction(
         {
           showId: args.showId,
           releasedEpisodeCount,
+          latestReleaseAt: args.latestReleaseAt,
           cursor,
         }
       );
@@ -2757,14 +2769,13 @@ function shouldBypassTrackedShowMetadataRefreshThrottle(show: Doc<"shows">) {
 function shouldResumeForNewContent(
   userShow: Pick<
     Doc<"userShows">,
-    "status" | "watchedEpisodesCount" | "autoPausedAt"
+    "status" | "watchedEpisodesCount" | "autoPausedAt" | "lastWatchedAt" | "addedAt"
   >,
-  releasedEpisodeCount: number | null
+  releasedEpisodeCount: number | null,
+  latestReleaseAt: number | undefined,
+  now: number
 ): boolean {
-  const isSystemPaused =
-    userShow.status === "paused" && typeof userShow.autoPausedAt === "number";
-
-  if (userShow.status !== "completed" && !isSystemPaused) {
+  if (userShow.status !== "completed" && !hasReleaseSinceAutoPause(userShow, latestReleaseAt, now)) {
     return false;
   }
   if (typeof releasedEpisodeCount !== "number") {
@@ -3116,7 +3127,9 @@ async function ensureShow(
   return ensureShowRecordId(ctx, args);
 }
 
-async function fetchLatestNormalizedShowForExistingShow(show: Doc<"shows">) {
+async function fetchLatestNormalizedShowForExistingShow(
+  show: Doc<"shows">
+): Promise<(NormalizedShow & { latestReleaseAt?: number }) | null> {
   if (show.mediaType === "anime") {
     if (typeof show.anilistId === "number") {
       try {
@@ -3153,15 +3166,15 @@ async function fetchLatestNormalizedShowForExistingShow(show: Doc<"shows">) {
       try {
         const releasedFromSeasons =
           await getTmdbReleasedEpisodeCountFromSeasonDetails(show.tmdbId, details.seasons);
-        if (typeof releasedFromSeasons === "number") {
+        if (releasedFromSeasons) {
           const totalEpisodes = Math.max(
             normalized.totalEpisodes ?? 0,
-            releasedFromSeasons
+            releasedFromSeasons.releasedEpisodes
           );
           return {
             ...normalized,
             totalEpisodes: totalEpisodes > 0 ? totalEpisodes : normalized.totalEpisodes,
-            releasedEpisodes: releasedFromSeasons,
+            ...releasedFromSeasons,
           };
         }
       } catch (error) {
@@ -4244,17 +4257,6 @@ export const getShowById = internalQuery({
   handler: async (ctx, args) => ctx.db.get(args.showId),
 });
 
-// A nightly delta can change counts without advancing lastUpdated when its
-// reconciliation timestamp predates the last edit. Compare both, as well as
-// the provider identity used to fetch the response.
-function showRefreshVersion(show: Doc<"shows">) {
-  return JSON.stringify([
-    show.lastUpdated, show.releasedEpisodes, show.totalEpisodes, show.totalSeasons,
-    show.status, show.confirmedRelease?.verifiedAt, show.mediaType, show.tmdbId,
-    show.tvdbId, show.tvmazeId, show.anilistId, show.malId, show.imdbId,
-  ]);
-}
-
 export const upsertShowByInternalId = internalMutation({
   args: {
     showId: v.id("shows"),
@@ -4440,6 +4442,7 @@ async function refreshShowMetadataAndRepairTracking(
       ? await ctx.runAction(internal.shows.runResumeCompletedUserShowsForNewReleasedEpisodes, {
           showId: refreshedShowId,
           releasedEpisodeCount,
+          latestReleaseAt: latest.latestReleaseAt,
         })
       : { resumed: 0 };
 
@@ -8973,7 +8976,6 @@ export const getEpisodeWatchCounts = query({
 
 // Status Automation Functions
 
-const INACTIVITY_THRESHOLD_DAYS = 30;
 const DROPPED_REMINDER_DAYS = 90;
 
 /**
@@ -9030,22 +9032,7 @@ function shouldResumeAutoPausedForRecentReleasedSignal(
   show: Pick<Doc<"shows">, "releasedEpisodes">,
   now: number
 ) {
-  if (
-    userShow.status !== "paused" ||
-    typeof userShow.autoPausedAt !== "number" ||
-    typeof userShow.newEpisodeSignalAt !== "number"
-  ) {
-    return false;
-  }
-
-  const lastUserWatchAt = userShow.lastWatchedAt ?? userShow.addedAt ?? 0;
-  if (userShow.newEpisodeSignalAt <= lastUserWatchAt) {
-    return false;
-  }
-
-  const daysSinceSignal =
-    (now - userShow.newEpisodeSignalAt) / (1000 * 60 * 60 * 24);
-  if (daysSinceSignal >= INACTIVITY_THRESHOLD_DAYS) {
+  if (!hasReleaseSinceAutoPause(userShow, userShow.newEpisodeSignalAt, now)) {
     return false;
   }
 

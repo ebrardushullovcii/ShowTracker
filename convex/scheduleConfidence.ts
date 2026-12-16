@@ -1,3 +1,5 @@
+import { showRefreshVersion } from "./lib/showRefreshVersion";
+import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -94,6 +96,7 @@ const scheduleCacheProviderPruneValidator = v.object({
 });
 
 const releaseDeltaValidator = v.object({
+  expectedShowVersion: v.optional(v.string()),
   showId: v.optional(v.id("shows")),
   canonicalKey: v.string(),
   title: v.string(),
@@ -1672,6 +1675,7 @@ export const exportTrackedLibrary = query({
       showId: v.id("shows"), userShowId: v.id("userShows"),
       title: v.string(), mediaType: mediaTypeValidator,
       posterUrl: v.union(v.string(), v.null()), status: v.string(),
+      showVersion: v.union(v.string(), v.null()), autoPausedAt: v.union(v.number(), v.null()),
       showStatus: v.union(v.string(), v.null()), projectionNeedsRepair: v.boolean(),
       watchedEpisodesCount: v.number(),
       watchedEpisodeAnchors: v.array(v.object({ season: v.number(), episode: v.number() })),
@@ -1747,6 +1751,8 @@ export const exportTrackedLibrary = query({
             ? show.posterUrl ?? null
             : projection.posterUrl ?? null,
           status: projection.status,
+          showVersion: show ? showRefreshVersion(show) : null,
+          autoPausedAt: projection.autoPausedAt ?? null,
           showStatus: show?.status ?? null,
           projectionNeedsRepair,
           watchedEpisodesCount: projection.watchedEpisodesCount,
@@ -2210,7 +2216,7 @@ export const applyConfirmedReleasePage = mutation({
       const patch: Partial<Doc<"userShows">> = {};
       if ((row.watchedEpisodesCount ?? 0) < releasedEpisodes) {
         patch.newEpisodeSignalAt = Math.max(row.newEpisodeSignalAt ?? 0, correction.airTimestamp);
-        if (row.status === "completed" || (row.status === "paused" && row.autoPausedAt)) {
+        if (row.status === "completed" || hasReleaseSinceAutoPause(row, correction.airTimestamp, now)) {
           patch.status = (row.watchedEpisodesCount ?? 0) > 0 ? "watching" : "plan_to_watch";
           patch.completedAt = undefined; patch.autoPausedAt = undefined; patch.statusChangedAt = now;
         }
@@ -2254,6 +2260,7 @@ export const applyReleaseDeltas = mutation({
   },
   returns: v.object({
     runId: v.string(), generatedAt: v.number(), scanned: v.number(),
+    supersededShowIds: v.array(v.id("shows")),
     matchedShows: v.number(), missingShows: v.number(), patchedShows: v.number(),
     patchedUserShows: v.number(), patchedFeedProjections: v.number(),
     resumedCompletedShows: v.number(), resumedAutoPausedShows: v.number(),
@@ -2278,6 +2285,7 @@ export const applyReleaseDeltas = mutation({
       runId: args.runId,
       generatedAt: args.generatedAt,
       scanned: args.deltas.length,
+      supersededShowIds: [] as Id<"shows">[],
       matchedShows: 0,
       missingShows: 0,
       patchedShows: 0,
@@ -2303,6 +2311,17 @@ export const applyReleaseDeltas = mutation({
         continue;
       }
 
+      // The import precedes all provider requests. A late response can have
+      // a newer reconciliation timestamp than a detail edit made mid-fetch.
+      // Reject the entire stale delta before cache, catalogue or viewer writes.
+      const show = delta.scheduleCachePruneOnly ? null : await findShowByProviderIds(ctx, delta);
+      if (show && (delta.expectedShowVersion !== undefined
+        ? showRefreshVersion(show) !== delta.expectedShowVersion
+        : show.lastUpdated > delta.reconciledAt)) {
+        result.supersededShowIds.push(show._id);
+        continue;
+      }
+
       let scheduleCacheAlreadyMaintained = false;
       if (
         delta.scheduleCacheProviderPrunes &&
@@ -2325,7 +2344,6 @@ export const applyReleaseDeltas = mutation({
         scheduleCacheAlreadyMaintained = true;
       }
 
-      const show = await findShowByProviderIds(ctx, delta);
       if (!show) {
         if (!scheduleCacheAlreadyMaintained) {
           result.missingShows += 1;
@@ -2443,10 +2461,9 @@ export const applyReleaseDeltas = mutation({
             userPatch.droppedAt = undefined;
             userPatch.statusChangedAt = args.generatedAt;
             result.resumedCompletedShows += 1;
-          } else if (
-            userShow.status === "paused" &&
-            typeof userShow.autoPausedAt === "number"
-          ) {
+          } else if (hasReleaseSinceAutoPause(
+            { ...userShow, lastWatchedAt }, signalAt, Date.now()
+          )) {
             userPatch.status = watchedCount > 0 ? "watching" : "plan_to_watch";
             userPatch.completedAt = undefined;
             userPatch.autoPausedAt = undefined;

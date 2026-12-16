@@ -1020,6 +1020,8 @@ function initDb(db) {
     CREATE INDEX IF NOT EXISTS idx_audit_type ON audit_issues(issue_type);
     CREATE INDEX IF NOT EXISTS idx_manual_provider_media_title ON manual_provider_links(media_type, title);
   `);
+  addColumnIfMissing(db, "library_items", "show_version", "TEXT");
+  addColumnIfMissing(db, "library_items", "auto_paused_at", "INTEGER");
   addColumnIfMissing(db, "library_items", "last_watched_at", "INTEGER");
   addColumnIfMissing(db, "library_items", "remaining_episodes", "INTEGER");
   addColumnIfMissing(db, "library_items", "new_episode_signal_at", "INTEGER");
@@ -1373,9 +1375,9 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
       id, user_id, show_id, projection_id, user_show_id, title, normalized_title,
       media_type, poster_url, status, show_status, projection_needs_repair, watched_episodes_count, watched_episode_anchors_json, total_episodes, released_episodes,
       remaining_episodes, new_episode_signal_at, tmdb_id, tvmaze_id, anilist_id,
-      mal_id, imdb_id, first_aired, last_watched_at, imported_at
+      mal_id, imdb_id, first_aired, last_watched_at, imported_at, show_version, auto_paused_at
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       user_id = excluded.user_id,
@@ -1402,7 +1404,9 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
       imdb_id = excluded.imdb_id,
       first_aired = excluded.first_aired,
       last_watched_at = excluded.last_watched_at,
-      imported_at = excluded.imported_at
+      imported_at = excluded.imported_at,
+      show_version = excluded.show_version,
+      auto_paused_at = excluded.auto_paused_at
   `).run(
     item.id ?? `${item.showId}:${item.userId ?? "unknown"}`,
     stringOrNull(item.userId ?? item.user_id),
@@ -1433,7 +1437,9 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
     providerIds.imdbId,
     stringOrNull(item.firstAired ?? item.first_aired),
     numberOrNull(item.lastWatchedAt ?? item.last_watched_at),
-    importedAt
+    importedAt,
+    stringOrNull(item.showVersion ?? item.show_version),
+    numberOrNull(item.autoPausedAt ?? item.auto_paused_at)
   );
 }
 
@@ -3178,6 +3184,7 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   const payload = {
     canonicalKey: fact.canonicalKey,
     showId: item.show_id,
+    expectedShowVersion: item.show_version ?? undefined,
     title: fact.title,
     mediaType: fact.mediaType,
     providerIds: fact.providerIds,
@@ -3236,6 +3243,8 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     feedProjectionRepair: undefined,
     trackingAggregateRepair: undefined,
   };
+  // Concurrency metadata must not cause a new delta on every detail refresh.
+  delete stablePayload.expectedShowVersion;
   delete stablePayload.reconciledAt;
   delete stablePayload.clearStaleEpisodeSignal;
   delete stablePayload.scheduleCacheProviderPrunes;
@@ -5450,6 +5459,8 @@ async function importConvex(db, options) {
         posterUrl: item.posterUrl,
         status: item.status,
         showStatus: item.showStatus,
+        showVersion: item.showVersion,
+        autoPausedAt: item.autoPausedAt,
         projectionNeedsRepair: item.projectionNeedsRepair,
         watchedEpisodesCount: item.watchedEpisodesCount,
         watchedEpisodeAnchors: item.watchedEpisodeAnchors,
@@ -5638,7 +5649,7 @@ async function applyScheduleProjections(db, options) {
   if (options.shadowDirectory) {
     try {
       const { captureSchedule } = await import("./catalogue-capture.mjs");
-      captureSchedule(options.shadowDirectory, options.shadowExportTime, projectionPayload.users);
+      captureSchedule(options.shadowDirectory, options.shadowExportTime, projectionPayload.users, options.supersededShowIds);
     } catch (error) {
       console.warn("Catalogue shadow schedule capture failed", error.code ?? error.name);
     }
@@ -5699,6 +5710,23 @@ async function applyReleaseDeltaBatches(deltas, { batchSize, applyBatch, onAppli
   return results;
 }
 
+function recordAppliedBatch(db, batch, result) {
+  const superseded = new Set(result.supersededShowIds ?? []);
+  const appliedAt = Date.now();
+  const mark = db.prepare("UPDATE convex_deltas SET applied_at = ? WHERE canonical_key = ?");
+  for (const delta of batch) {
+    const key = convexDeltaStorageKey(delta.canonicalKey, delta.showId);
+    if (superseded.has(delta.showId)) {
+      // Discard this stale payload. Force a fresh comparison on the next
+      // import even when the provider returns the same episode list.
+      db.prepare("UPDATE release_facts SET checksum = '' WHERE canonical_key = ?").run(delta.canonicalKey);
+      db.prepare("DELETE FROM convex_deltas WHERE canonical_key = ?").run(key);
+    } else {
+      mark.run(appliedAt, key);
+    }
+  }
+}
+
 async function applyConvex(deltaPath, options) {
   const convexUrl = options.convexUrl ?? process.env.EXPO_PUBLIC_CONVEX_URL;
   const importToken = options.importToken ?? process.env.SCHEDULE_CONFIDENCE_IMPORT_TOKEN;
@@ -5717,15 +5745,8 @@ async function applyConvex(deltaPath, options) {
     applyBatch: (batch) => client.mutation(applyReleaseDeltas, {
       importToken, runId, generatedAt: generatedAt ?? payload.generatedAt, deltas: batch,
     }),
-    onApplied: (batch) => {
-      if (!markApplied || !options.db) return;
-      const appliedAt = Date.now();
-      const markAppliedStatement = options.db.prepare(
-        "UPDATE convex_deltas SET applied_at = ? WHERE canonical_key = ?"
-      );
-      for (const delta of batch) {
-        markAppliedStatement.run(appliedAt, convexDeltaStorageKey(delta.canonicalKey, delta.showId));
-      }
+    onApplied: (batch, result) => {
+      if (markApplied && options.db) recordAppliedBatch(options.db, batch, result);
     },
   });
 
@@ -5779,6 +5800,7 @@ async function applyConvex(deltaPath, options) {
         "patchedUserShows",
         "patchedFeedProjections",
         "resumedCompletedShows",
+        "resumedAutoPausedShows",
         "clearedStaleEpisodeSignals",
         "repairedStaleProjections",
         "scheduleCacheRowsUpdated",
@@ -5813,6 +5835,7 @@ async function applyConvex(deltaPath, options) {
       : await applyScheduleProjections(options.db, {
           shadowDirectory: options.shadowDirectory,
           shadowExportTime: payload.generatedAt,
+          supersededShowIds: results.flatMap(result => result.supersededShowIds ?? []),
           client,
           makeFunctionReference,
           importToken,
@@ -9018,7 +9041,7 @@ export {
   dedupeSingleShowEventsForSchedule, isTerminalLifecycleStatus, scheduleLookaheadMs,
   getScheduleAbsoluteSeasonOffsets, isProjectedScheduleEventWatched, parseWatchedEpisodeAnchors,
   getDenseTmdbReleasedEpisodeCeiling,
-  applyReleaseDeltaBatches, loadEnvFile, fetchTmdbDetails, fetchTvMazeEpisodes, dedupeProviderEventsForReleaseFact,
+  applyReleaseDeltaBatches, recordAppliedBatch, loadEnvFile, fetchTmdbDetails, fetchTvMazeEpisodes, dedupeProviderEventsForReleaseFact,
   initDb, upsertLibraryItem, reconcile, rememberProviderCatalogue, buildFreshCatalogueCachePrunes,
   isUnconfirmedProviderPlaceholder, hydrateProviderEventsFromRealApis };
 

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { initDb, reconcile, upsertLibraryItem } from "./schedule-confidence.mjs";
+import { initDb, reconcile, recordAppliedBatch, upsertLibraryItem } from "./schedule-confidence.mjs";
 import { captureRun, captureSchedule, digest } from "./catalogue-capture.mjs";
 import { compareRun, checkPreviousPredictions } from "./catalogue-shadow.mjs";
 import { projectViewer, resolveCatalogue, showInput, viewerHold, releaseBoundaries } from "./release-catalogue.mjs";
@@ -104,6 +104,8 @@ test("capture leaves production output intact, replay checks input identity and 
   assert.equal(schedule.events[0].viewer, digest("viewer13"));
   db.exec("PRAGMA query_only=ON");
   const report = compareRun(db, input, [payload], schedule.events);
+  assert.ok(compareRun(db, input, [payload], schedule.events, ["mental"])
+    .catalogues[0].holds.includes("superseded-during-refresh"));
   assert.equal(report.summary.shows, 1);
   assert.equal(report.summary.viewers, 2);
   assert.equal(report.reviews[0].baseline.released, payload.releasedEpisodes);
@@ -184,5 +186,46 @@ test("no-op backlogs never invent fresh signals", () => {
     const projected = projectViewer({ ...viewer, status }, fact, { now, zone: "Europe/Belgrade",
       mode: "same_day", events: fact.events, shadow: true, exported: false });
     assert.equal(projected.signal, null);
+  }
+});
+
+test("stale nightly payload is discarded and rebuilt on fresh import without permanent churn", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  initDb(db);
+  const item = { showId: "mental", userId: "u", title: "The Mentalist", mediaType: "tv",
+    tmdbId: 1, showStatus: "ended", status: "paused", watchedEpisodesCount: 13,
+    totalEpisodes: 151, remainingEpisodes: 138, autoPausedAt: now - 100 };
+  db.exec(`INSERT INTO provider_events
+    (id,source_provider,provider_show_id,title,normalized_title,media_type,season_number,
+    episode_number,name,air_date,air_timestamp,tmdb_id,inserted_at)
+    VALUES ('one','tmdb','tmdb:tv:1','The Mentalist','thementalist','tv',7,12,'Finale','2015-02-18',1424217600000,1,1)`);
+  async function run(showVersion) {
+    upsertLibraryItem(db, { ...item, showVersion });
+    await reconcile(db, { nowMs: now });
+    return db.prepare("SELECT payload_json FROM convex_deltas WHERE applied_at IS NULL").all()
+      .map(r => JSON.parse(r.payload_json));
+  }
+  const first = await run("before");
+  assert.equal(first[0].expectedShowVersion, "before");
+  assert.equal(db.prepare("SELECT auto_paused_at FROM library_items").get().auto_paused_at, item.autoPausedAt);
+  recordAppliedBatch(db, first, { supersededShowIds: ["mental"] });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM convex_deltas").get().n, 0);
+  const second = await run("after");
+  assert.equal(second[0].expectedShowVersion, "after");
+  recordAppliedBatch(db, second, { supersededShowIds: [] });
+  assert.deepEqual(await run("cosmetic-edit"), []);
+});
+
+test("shadow and control only bring a paused backlog back for a post-pause episode", () => {
+  const row = { ...viewer, status: "paused", auto_paused_at: now - 1000 };
+  for (const shadow of [false, true]) {
+    for (const offset of [-2000, -1000, -1]) {
+      const fact = resolve([episode(7, 13, new Date(now + offset).toISOString())], 151, 151);
+      const result = projectViewer(row, fact, { shadow, now, events: fact.events,
+        zone: "Europe/Belgrade", mode: "after_airtime" });
+      assert.equal(result.status, offset === -1 ? "watching" : "paused");
+      assert.equal(result.home, offset === -1);
+    }
   }
 });

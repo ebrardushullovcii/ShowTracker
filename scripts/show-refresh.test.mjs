@@ -7,9 +7,9 @@ import { database } from "./convex-test-db.mjs";
 process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
 process.env.SCHEDULE_CONFIDENCE_IMPORT_TOKEN = "fixture";
 const shows = await import("../convex/shows.ts");
-const { applyReleaseDeltas } = await import("../convex/scheduleConfidence.ts");
+const { applyReleaseDeltas, exportTrackedLibrary } = await import("../convex/scheduleConfidence.ts");
 
-function fixture(t, { initial = 50, provider = 50, total = provider } = {}) {
+function fixture(t, { initial = 50, provider = 50, total = provider, releaseDate = "2025-01-01" } = {}) {
   const db = database({
     users: [{ _id: "u" }],
     shows: [{ _id: "s", title: "Mystery", mediaType: "tv", tmdbId: 42, status: "returning",
@@ -29,18 +29,18 @@ function fixture(t, { initial = 50, provider = 50, total = provider } = {}) {
   const ctx = { ...db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) },
     runQuery: run, runAction: run, runMutation: run };
   const refresh = () => shows.refreshTrackedShowMetadata._handler(ctx, { mediaType: "tv", tmdbId: 42 });
-  const nightly = (count, reconciledAt = Date.now()) => applyReleaseDeltas._handler(ctx, {
+  const nightly = (count, reconciledAt = Date.now(), overrides = {}) => applyReleaseDeltas._handler(ctx, {
     importToken: "fixture", runId: "race", generatedAt: Date.now(), deltas: [{
       canonicalKey: "tmdb:tv:42", showId: "s", title: "Mystery", mediaType: "tv", providerIds: { tmdbId: 42 },
       matchConfidence: "direct_id", releaseState: "available_now", releasedEpisodes: count, totalEpisodes: count,
-      latestReleased: { seasonNumber: 1, episodeNumber: count, airDate: "2026-01-01" }, reconciledAt,
+      latestReleased: { seasonNumber: 1, episodeNumber: count, airDate: "2026-01-01" }, reconciledAt, ...overrides,
     }],
   });
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     const path = new URL(url).pathname;
     if (path.endsWith("/tv/42/season/1")) {
       return Response.json({ episodes: Array.from({ length: total }, (_, i) => ({
-        episode_number: i + 1, air_date: i < provider ? "2025-01-01" : "2099-01-01",
+        episode_number: i + 1, air_date: i < provider ? releaseDate : "2099-01-01",
       })) });
     }
     assert.ok(path.endsWith("/tv/42"));
@@ -146,4 +146,119 @@ test("a fresh detail response still resumes a completed show for real releases",
   assert.equal((await refresh()).resumedUserShows, 1);
   assert.equal(ctx.tables.userShows[0].status, "watching");
   assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 2);
+});
+
+const day = 86_400_000;
+const home = ctx => shows.getHomeActiveFeed._handler(ctx, { limit: 24 });
+function pause(ctx, at) {
+  Object.assign(ctx.tables.userShows[0], { status: "paused", autoPausedAt: at, statusChangedAt: at });
+}
+function latest(airTimestamp, episodeNumber = 52) {
+  return { latestReleased: { seasonNumber: 1, episodeNumber, airTimestamp,
+    airDate: new Date(airTimestamp).toISOString() } };
+}
+
+test("old backlog stays paused across nightly, cron and repeat, then a new season brings it back", async t => {
+  const now = Date.now();
+  const { ctx, nightly } = fixture(t, { initial: 52 });
+  pause(ctx, now - day);
+  for (const at of [now - 365 * day, now - 2 * day, now - day]) {
+    const result = await nightly(52, now, latest(at));
+    assert.equal(result.resumedAutoPausedShows, 0);
+    await shows.autoPauseInactiveShows._handler(ctx, {});
+    assert.equal(ctx.tables.userShows[0].autoPausedAt, now - day);
+    assert.equal(ctx.tables.feedProjections[0].status, "paused");
+    assert.deepEqual(await home(ctx), []);
+  }
+  const episode = { latestReleased: { seasonNumber: 2, episodeNumber: 1, airTimestamp: now } };
+  assert.equal((await nightly(53, now, episode)).resumedAutoPausedShows, 1);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 3);
+  assert.equal((await nightly(53, now, episode)).resumedAutoPausedShows, 0);
+});
+
+test("no early resume, including when the pause job checks a future signal", async t => {
+  const at = Date.now() + day;
+  const clock = t.mock.method(Date, "now", () => at - 1);
+  const { ctx, nightly } = fixture(t, { initial: 52 });
+  pause(ctx, at - day);
+  await nightly(52, at - 1, latest(at));
+  await shows.autoPauseInactiveShows._handler(ctx, {});
+  assert.equal(ctx.tables.userShows[0].status, "paused");
+  assert.deepEqual(await home(ctx), []);
+  clock.mock.mockImplementation(() => at);
+  await nightly(52, at, latest(at));
+  assert.equal((await home(ctx))[0].remainingEpisodes, 2);
+});
+
+test("a newly discovered historical episode on Details is not a new release", async t => {
+  const { ctx, refresh } = fixture(t, { provider: 52 });
+  pause(ctx, Date.now() - day);
+  assert.equal((await refresh()).resumedUserShows, 0);
+  assert.equal(ctx.tables.userShows[0].status, "paused");
+  assert.deepEqual(await home(ctx), []);
+});
+
+test("an older nightly result cannot remove episodes discovered on Details", async t => {
+  const { ctx, refresh, nightly } = fixture(t, { provider: 52 });
+  await refresh();
+  const before = structuredClone(ctx.tables);
+  await nightly(50, 1);
+  assert.deepEqual(ctx.tables, before);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 2);
+});
+
+test("nightly uses the imported version even if the provider fetch finishes after Details", async t => {
+  const { ctx, refresh, nightly } = fixture(t, { initial: 52, provider: 50 });
+  await nightly(52);
+  const readVersion = async () => (await exportTrackedLibrary._handler(ctx, {
+    importToken: "fixture", paginationOpts: { cursor: null, numItems: 10 },
+  })).page[0].showVersion;
+  const expectedShowVersion = await readVersion();
+  assert.ok(expectedShowVersion);
+  await refresh();
+  const before = structuredClone(ctx.tables);
+  const stale = await nightly(52, Date.now() + 1, { expectedShowVersion, scheduleCacheMaintenance: true });
+  assert.deepEqual(stale.supersededShowIds, ["s"]);
+  assert.deepEqual(ctx.tables, before);
+  const fresh = await nightly(53, Date.now() + 2, { expectedShowVersion: await readVersion() });
+  assert.deepEqual(fresh.supersededShowIds, []);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 3);
+});
+
+test("a dated release on Details can resume a paused show without counting future episodes", async t => {
+  const now = Date.now();
+  const { ctx, refresh } = fixture(t, {
+    provider: 52, total: 54, releaseDate: new Date(now - day).toISOString().slice(0, 10),
+  });
+  pause(ctx, now - 3 * day);
+  assert.equal((await refresh()).resumedUserShows, 1);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 2);
+});
+
+test("a corrected release cannot resume a paused viewer with an older backlog", async t => {
+  const { ctx } = fixture(t, { initial: 51 });
+  pause(ctx, Date.now() - day);
+  const result = await shows.resumeCompletedUserShowsForNewReleasedEpisodes._handler(ctx, {
+    showId: "s", releasedEpisodeCount: 52, latestReleaseAt: Date.now(),
+  });
+  assert.equal(result.resumed, 0);
+  assert.equal(ctx.tables.userShows[0].status, "paused");
+});
+
+test("same-timestamp changes are protected and a genuine later correction can still lower counts", async t => {
+  const { ctx, nightly } = fixture(t, { initial: 52 });
+  await nightly(52, 1);
+  const page = await exportTrackedLibrary._handler(ctx, {
+    importToken: "fixture", paginationOpts: { cursor: null, numItems: 10 },
+  });
+  const expectedShowVersion = page.page[0].showVersion;
+  ctx.tables.shows[0].totalEpisodes = 56;
+  assert.deepEqual((await nightly(50, 1, { expectedShowVersion })).supersededShowIds, ["s"]);
+  assert.equal(ctx.tables.shows[0].totalEpisodes, 56);
+  const fresh = await exportTrackedLibrary._handler(ctx, {
+    importToken: "fixture", paginationOpts: { cursor: null, numItems: 10 },
+  });
+  await nightly(50, 2, { expectedShowVersion: fresh.page[0].showVersion });
+  assert.equal(ctx.tables.shows[0].releasedEpisodes, 50);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
 });
