@@ -47,6 +47,105 @@ test("only show evidence reaches the resolver, including with a lone S1E12 viewe
   assert.equal(viewerHold({ ...viewer, watched_episodes_count: 9 }, sparse), "imported-backlog-above-released");
 });
 
+function historicalFixture(tmdb = 13553) {
+  const cafe = tmdb === 83615;
+  const seasons = cafe ? [26, 22] : [13];
+  const prefix = cafe ? 17 : 6;
+  const total = cafe ? 48 : 13;
+  const date = cafe ? "2005-12-26" : "2002-06-29";
+  const item = { ...show, tmdb_id: tmdb, imdb_id: cafe ? "tt5102262" : "tt0360300",
+    total_episodes: total, show_status: "returning" };
+  const providerShowId = "tmdb:tv:" + tmdb;
+  const rows = Array.from({ length: prefix }, (_, i) => ({
+    ...episode(seasons.length, i + 1, new Date(Date.parse(date) - (prefix - i - 1) * 7 * 86400000)
+      .toISOString().slice(0, 10)), tmdb_id: tmdb, provider_show_id: providerShowId,
+  }));
+  const sources = { tmdb: { releasedEpisodes: cafe ? 43 : 6, totalEpisodes: total } };
+  const tmdbCatalogue = { providerShowId, exactSeasonNumbers: [seasons.length],
+    seasonEpisodeCounts: seasons.map((episodeCount, i) => ({ seasonNumber: i + 1, episodeCount })) };
+  return { item, evidence: { rows, sources, tmdbCatalogue } };
+}
+
+test("reviewed old seasons preserve counts without inventing air dates, alerts or status changes", () => {
+  for (const id of [13553, 83615]) {
+    const { item, evidence } = historicalFixture(id);
+    const total = item.total_episodes;
+    const fact = resolveCatalogue(item, evidence, now);
+    assert.equal(fact.releasedEpisodes, total);
+    assert.equal(fact.history.datedReleased, evidence.sources.tmdb.releasedEpisodes);
+    assert.deepEqual(fact.holds, []);
+    assert.equal(fact.events.length, evidence.rows.length);
+    assert.equal(fact.latestReleased.airDate, evidence.rows.at(-1).air_date);
+    assert.equal(fact.nextScheduled, undefined);
+    const done = { ...viewer, ...item, watched_episodes_count: total, remaining_episodes: 0 };
+    assert.equal(viewerHold(done, fact), null);
+    assert.equal(view(fact, done).home, false);
+    assert.equal(view(fact, done).status, "watching");
+    for (const status of ["watching", "paused", "completed"]) {
+      const partial = { ...done, status, watched_episodes_count: 3, remaining_episodes: total - 3 };
+      const result = view(fact, partial);
+      assert.equal(result.status, status);
+      assert.equal(result.remainingEpisodes, total - 3);
+      assert.equal(result.signal, null);
+      assert.equal(result.home, status === "watching");
+      const conflict = { ...partial, remaining_episodes: 0 };
+      assert.equal(viewerHold(conflict, fact), "historical-progress-conflict");
+      assert.equal(view(fact, conflict).home, false);
+    }
+  }
+});
+
+test("an old season alone, changed numbering, stale evidence and provider failures cannot promote undated episodes", () => {
+  for (const change of [
+    ({ item }) => { item.imdb_id = "tt999"; },
+    ({ evidence }) => { evidence.rows.splice(2, 1); },
+    ({ evidence }) => { evidence.tmdbCatalogue.seasonEpisodeCounts[0].episodeCount++; },
+    ({ evidence }) => { evidence.tmdbCatalogue.exactSeasonNumbers = []; },
+    ({ evidence }) => { evidence.cached = true; },
+    ({ evidence }) => { evidence.holds = ["stale-primary-catalogue"]; },
+    ({ evidence }) => { evidence.holds = ["provider-error"]; },
+    ({ evidence }) => { evidence.ceiling = 6; },
+    ({ evidence }) => { evidence.rows.push(episode(1, 7, "2027-01-14")); },
+  ]) {
+    const fixture = historicalFixture();
+    change(fixture);
+    assert.equal(resolveCatalogue(fixture.item, fixture.evidence, now).releasedEpisodes, 6);
+  }
+  const other = historicalFixture(999);
+  const uncertain = resolveCatalogue(other.item, other.evidence, now);
+  assert.ok(uncertain.holds.includes("unverified-historical-gap"));
+  assert.equal(uncertain.releasedEpisodes, 6);
+});
+
+test("historical coverage stops at the reviewed season and a real premiere still reaches Home", () => {
+  const { item, evidence } = historicalFixture();
+  const done = { ...viewer, ...item, status: "completed", watched_episodes_count: 13, remaining_episodes: 0 };
+  evidence.tmdbCatalogue.seasonEpisodeCounts.push({ seasonNumber: 2, episodeCount: 1 });
+  evidence.sources.tmdb.totalEpisodes = 14;
+  const undated = resolveCatalogue(item, evidence, now);
+  assert.equal(undated.releasedEpisodes, 13);
+  assert.equal(view(undated, done).home, false);
+  const first = { ...episode(2, 1, "2027-01-14T08:00:00Z"), tmdb_id: item.tmdb_id,
+    provider_show_id: evidence.tmdbCatalogue.providerShowId };
+  evidence.rows.push(first);
+  evidence.tmdbCatalogue.exactSeasonNumbers.push(2);
+  const dated = resolveCatalogue(item, evidence, now);
+  assert.equal(view(dated, done, first.air_timestamp - 1).home, false);
+  const aired = view(dated, done, first.air_timestamp);
+  assert.equal(aired.home, true);
+  assert.equal(aired.remainingEpisodes, 1);
+  assert.equal(aired.signal, first.air_timestamp);
+  // A provider may still omit the seven undated episodes from the new count.
+  evidence.sources.tmdb.releasedEpisodes = 7;
+  const sparse = resolveCatalogue(item, evidence, first.air_timestamp);
+  assert.equal(sparse.releasedEpisodes, 14);
+  assert.deepEqual(view(sparse, done, first.air_timestamp), aired);
+  evidence.sources.tmdb.releasedEpisodes = 14;
+  const refreshed = resolveCatalogue(item, evidence, first.air_timestamp);
+  assert.equal(refreshed.releasedEpisodes, 14);
+  assert.equal(refreshed.history, null);
+});
+
 test("regular count excludes specials, new seasons become available by clock and mode across DST", () => {
   const returning = { ...viewer, show_status: "returning", watched_episodes_count: 456,
     total_episodes: 456, remaining_episodes: 0, status: "completed" };

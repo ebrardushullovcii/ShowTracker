@@ -58,6 +58,50 @@ function alignAirtimes(rows, now) {
   return { aligned, delayed };
 }
 
+// Reviewed regular seasons in the 2026-10-15 archive, cross-checked against
+// TheTVDB 70800 and Cinemeta's tt5102262 episode list. These are historical
+// counts only. Neither source supplies trustworthy times for the undated tail.
+const reviewedHistory = new Map([
+  [13553, { imdb: "tt0360300", seasons: [13], datedThrough: 6, date: "2002-06-29" }],
+  [83615, { imdb: "tt5102262", seasons: [26, 22], datedThrough: 17, date: "2005-12-26" }],
+]);
+
+function historicalCoverage(show, evidence, regular, released, now) {
+  const { tmdbCatalogue: catalogue, sources, cached, ceiling } = evidence;
+  if (show.media_type !== "tv" || !show.tmdb_id || cached || ceiling != null ||
+      sources.tmdb?.releasedEpisodes == null || catalogue?.providerShowId !== "tmdb:tv:" + show.tmdb_id ||
+      !(released < sources.tmdb.totalEpisodes)) return null;
+  const counts = new Map(catalogue.seasonEpisodeCounts?.map(s => [s.seasonNumber, s.episodeCount]));
+  const review = reviewedHistory.get(show.tmdb_id);
+  const season = review?.seasons.length ?? Math.max(...counts.keys());
+  if (!catalogue.exactSeasonNumbers?.includes(season)) return null;
+  const dated = regular.filter(row => row.season_number === season && row.source_provider === "tmdb")
+    .sort((a, b) => a.episode_number - b.episode_number);
+  const last = dated.at(-1);
+  // Age flags a possible data gap. It can never make an episode available.
+  if (!last || !(last.air_timestamp <= now - 5 * 366 * 86400000) ||
+      last.episode_number >= counts.get(season) ||
+      regular.some(row => row.season_number === season && row.air_timestamp > now)) return null;
+  if (!review) return { uncertain: true };
+  const covered = review.seasons.reduce((sum, size) => sum + size, 0);
+  const later = regular.filter(row => row.season_number > season && row.air_timestamp <= now);
+  if (released >= covered + later.length) return null;
+  // Full hydration can count only dated episodes even after a new season
+  // starts. A summary including the old season needs no adjustment.
+  const missing = counts.get(season) - review.datedThrough;
+  if (show.imdb_id !== review.imdb || now < Date.parse("2026-10-15") || sources.tvmaze ||
+      review.seasons.some((size, i) => counts.get(i + 1) !== size) ||
+      !(show.total_episodes >= covered && sources.tmdb.totalEpisodes >= covered + later.length) ||
+      last.air_date !== review.date || last.episode_number !== review.datedThrough ||
+      dated.length !== review.datedThrough ||
+      dated.some((row, i) => row.episode_number !== i + 1 || row.provider_show_id !== catalogue.providerShowId) ||
+      later.some(row => row.provider_show_id !== catalogue.providerShowId ||
+        !catalogue.exactSeasonNumbers.includes(row.season_number) || !(row.episode_number <= counts.get(row.season_number))) ||
+      new Set(later.map(row => row.season_number + ":" + row.episode_number)).size !== later.length ||
+      released + missing !== covered + later.length) return { uncertain: true };
+  return { season, covered, datedReleased: released, missing };
+}
+
 export function resolveCatalogue(show, evidence, now) {
   const { rows, sources, ceiling, tmdbCatalogue, cached } = evidence;
   const { aligned: regular, delayed } = alignAirtimes(
@@ -76,11 +120,13 @@ export function resolveCatalogue(show, evidence, now) {
   const declared = primary?.totalEpisodes ?? (cached && tmdbCatalogue?.seasonEpisodeCounts?.length
     ? tmdbCatalogue.seasonEpisodeCounts.reduce((n, s) => n + s.episodeCount, 0)
     : show.total_episodes);
-  const releasedEpisodes = Math.min(released, ceiling ?? Infinity);
+  const holds = [];
+  const history = evidence.holds?.length ? null : historicalCoverage(show, evidence, regular, released, now);
+  const releasedEpisodes = Math.min(released + (history?.missing ?? 0), ceiling ?? Infinity);
   const fixedTotal = primary?.totalEpisodes != null;
   const totalEpisodes = Math.max(declared ?? 0, releasedEpisodes + (fixedTotal ? 0 : future.length));
   const upcoming = future.filter(r => r.air_timestamp <= now + scheduleLookaheadMs);
-  const holds = [];
+  if (history?.uncertain) holds.push("unverified-historical-gap");
   if (!cached && primary?.releasedEpisodes == null) holds.push("missing-primary-count");
   if (findProviderReleaseDateConflicts(regular, now).length) holds.push("conflicting-dates");
   if (show.total_episodes > totalEpisodes) holds.push("shrinking-total");
@@ -90,8 +136,9 @@ export function resolveCatalogue(show, evidence, now) {
   if (fixedTotal && releasedEpisodes + future.length > totalEpisodes) holds.push("schedule-exceeds-total");
   if (show.tmdb_id && sources.tvmaze?.releasedEpisodes > releasedEpisodes &&
       ceiling == null && !primary?.completeRegularSeasonHydration) holds.push("unverified-extra");
+  if (evidence.holds) holds.push(...evidence.holds);
   return {
-    releasedEpisodes, totalEpisodes, holds, events, aired, future,
+    releasedEpisodes, totalEpisodes, holds, events, aired, future, history,
     latestReleased: aired.length ? episodeFromEvent(aired.at(-1)) : undefined,
     nextScheduled: upcoming.length ? episodeFromEvent(upcoming[0]) : undefined,
     upcomingEpisodes: upcoming.map(episodeFromEvent),
@@ -141,6 +188,10 @@ export function viewerHold(viewer, catalogue) {
   if (catalogue.holds.length) return "catalogue-held";
   const watched = viewer.watched_episodes_count;
   if (watched > catalogue.releasedEpisodes) return "watched-above-released";
+  if (catalogue.history?.covered && (watched + viewer.remaining_episodes < catalogue.history.covered ||
+      watched + viewer.remaining_episodes > catalogue.releasedEpisodes)) {
+    return "historical-progress-conflict";
+  }
   if (watched + viewer.remaining_episodes > catalogue.releasedEpisodes && !catalogue.future.length) {
     return "imported-backlog-above-released";
   }
@@ -183,7 +234,10 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events, e
     }, latest.airTimestamp, now);
     const applySignal = resumePaused || !shadow || exported || (remainingEpisodes > (imported ?? 0) &&
       (status === "watching" || status === "completed"));
-    if (remainingEpisodes > 0 && latest && applySignal) {
+    // Restoring a historical count is never a premiere or a status change.
+    if (shadow && fact.history?.covered && released === fact.history.covered) {
+      remainingEpisodes = imported;
+    } else if (remainingEpisodes > 0 && latest && applySignal) {
       signal = Math.max(signal ?? 0, Math.min(now, latest.airTimestamp));
       if (status === "completed" || resumePaused) status = watched ? "watching" : "plan_to_watch";
     } else if (!remainingEpisodes) {

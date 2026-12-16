@@ -85,8 +85,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
     const tmdbCatalogue = JSON.parse(fetched?.evidence_json ?? "null");
     const ceiling = getHistoricalReleaseCeiling(db, show, match.rows, now, sources.tmdb?.releasedEpisodes);
     const catalogue = resolveCatalogue(show, { rows: match.rows, sources, ceiling,
-      tmdbCatalogue, cached: !fetchProviders }, now);
-    catalogue.holds.push(...holds);
+      tmdbCatalogue, cached: !fetchProviders, holds }, now);
     const proposed = releaseSummary(catalogue);
     const baseline = live ? releaseSummary(live) : records.at(-1).candidate;
     const differs = digest(baseline) !== digest(proposed);
@@ -96,7 +95,8 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
     else if (differs) summary.catalogueDiffs++;
     if (disagreement) summary.legacyDisagreements++;
     if (catalogue.holds.length) summary.held++;
-    catalogues.push({ showId, title, ...proposed, evidence: hash, holds: catalogue.holds });
+    catalogues.push({ showId, title, ...proposed, evidence: hash, holds: catalogue.holds,
+      history: catalogue.history ?? undefined });
     const replaySchedule = control ? null : dedupeSingleShowEventsForSchedule(
       match.rows.filter(r => r.season_number > 0 && r.episode_number > 0 && r.air_timestamp >= now - 9 * 86400000 && r.air_timestamp <= now + 100 * 86400000)
     );
