@@ -1,3 +1,4 @@
+import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause.ts";
 import {
   dedupeProviderEventsForReleaseFact, dedupeSingleShowEventsForSchedule, episodeFromEvent,
   findProviderReleaseDateConflicts, getDenseTmdbReleasedEpisodeCeiling,
@@ -177,11 +178,14 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events, e
     remainingEpisodes = Math.max(0, released - watched);
     // A schedule can draw attention on the same day. Only an actual
     // release can resume tracking or create a fresh signal.
-    const applySignal = !shadow || exported || (remainingEpisodes > (imported ?? 0) &&
+    const resumePaused = latest && hasReleaseSinceAutoPause({
+      status, autoPausedAt: viewer.auto_paused_at, lastWatchedAt: viewer.last_watched_at,
+    }, latest.airTimestamp, now);
+    const applySignal = resumePaused || !shadow || exported || (remainingEpisodes > (imported ?? 0) &&
       (status === "watching" || status === "completed"));
     if (remainingEpisodes > 0 && latest && applySignal) {
       signal = Math.max(signal ?? 0, Math.min(now, latest.airTimestamp));
-      if (status === "completed") status = watched ? "watching" : "plan_to_watch";
+      if (status === "completed" || resumePaused) status = watched ? "watching" : "plan_to_watch";
     } else if (!remainingEpisodes) {
       if ((shadow ? exported || imported > 0 : fact.clearStaleEpisodeSignal) && signal > (viewer.last_watched_at ?? 0)) signal = null;
       const caughtUp = shadow ? !fact.future.length && watched === fact.releasedEpisodes :

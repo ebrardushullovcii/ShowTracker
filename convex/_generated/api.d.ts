@@ -21,6 +21,7 @@ import type * as lib_authPolicy from "../lib/authPolicy.js";
 import type * as lib_homeScheduleSignalPolicy from "../lib/homeScheduleSignalPolicy.js";
 import type * as lib_scheduleCacheIndex from "../lib/scheduleCacheIndex.js";
 import type * as lib_scheduleCacheWriter from "../lib/scheduleCacheWriter.js";
+import type * as lib_showRefreshVersion from "../lib/showRefreshVersion.js";
 import type * as lib_watchlistPushSchedule from "../lib/watchlistPushSchedule.js";
 import type * as lists from "../lists.js";
 import type * as schedule from "../schedule.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   "lib/homeScheduleSignalPolicy": typeof lib_homeScheduleSignalPolicy;
   "lib/scheduleCacheIndex": typeof lib_scheduleCacheIndex;
   "lib/scheduleCacheWriter": typeof lib_scheduleCacheWriter;
+  "lib/showRefreshVersion": typeof lib_showRefreshVersion;
   "lib/watchlistPushSchedule": typeof lib_watchlistPushSchedule;
   lists: typeof lists;
   schedule: typeof schedule;

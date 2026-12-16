@@ -67,7 +67,7 @@ export function captureRun() {
 
 // Snapshot the schedule actually sent to Convex, without account IDs or
 // progress. This is the control for Home, independent of proposed episodes.
-export function captureSchedule(directory, generatedAt, users) {
+export function captureSchedule(directory, generatedAt, users, supersededShowIds = []) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const events = users.flatMap(user => user.events.map(event => ({
     viewer: digest(user.userId), showId: event.showId, season_number: event.seasonNumber,
@@ -75,6 +75,6 @@ export function captureSchedule(directory, generatedAt, users) {
     air_timestamp: event.airtimeMs, name: event.episodeName,
   })));
   const file = path.join(directory, "schedule.json");
-  writeFileSync(file + ".tmp", JSON.stringify({ generatedAt, events }), { mode: 0o600 });
+  writeFileSync(file + ".tmp", JSON.stringify({ generatedAt, events, supersededShowIds }), { mode: 0o600 });
   renameSync(file + ".tmp", file);
 }

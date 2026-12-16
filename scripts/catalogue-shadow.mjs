@@ -30,7 +30,7 @@ function providerEvidence(observations, holds) {
   return sources;
 }
 
-export function compareRun(db, capture, deltas, schedule) {
+export function compareRun(db, capture, deltas, schedule, supersededShowIds = []) {
   const control = schedule && groupBy(schedule, e => e.viewer + ":" + e.showId);
   const { runId, nowMs: now, fetchProviders, observations } = capture;
   if (capture.deltaDigest !== digest(deltas)) throw Error("Wrong delta export");
@@ -73,6 +73,7 @@ export function compareRun(db, capture, deltas, schedule) {
     }
     const show = inputs[0];
     const holds = [];
+    if (supersededShowIds.includes(showId)) holds.push("superseded-during-refresh");
     const hash = eventDigest(match.rows);
     if (records.some(r => r.events !== hash)) holds.push("events-changed-during-run");
     if (records.some(r => r.errors)) holds.push("provider-error");
@@ -204,7 +205,7 @@ function main() {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("BEGIN");
-    const report = compareRun(db, capture, payload.deltas, schedule?.events);
+    const report = compareRun(db, capture, payload.deltas, schedule?.events, schedule?.supersededShowIds);
     db.exec("COMMIT");
     if (nightly) {
       const previous = readdirSync(dir).filter(name => {

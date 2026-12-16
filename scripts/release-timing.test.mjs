@@ -104,3 +104,18 @@ test("idle VPS pass has zero provider or Convex work", async () => {
   assert.equal(result.mutationCalls, 0);
   assert.equal(result.writes, 0);
 });
+
+test("exact release resumes only viewers automatically paused before its airtime", async t => {
+  t.mock.method(Date, "now", () => now);
+  process.env.SCHEDULE_CONFIDENCE_IMPORT_TOKEN = "test-only-token";
+  const fake = makeDb(3);
+  for (const [index, row] of fake.tables.userShows.entries()) {
+    row.status = "paused";
+    if (index !== 2) row.autoPausedAt = index === 0 ? stamp - 1 : stamp + 1;
+  }
+  await applyConfirmedReleasePage._handler({ db: fake.db }, {
+    importToken: "test-only-token", tmdbId: 94664, tvmazeId: 52279,
+    correction: confirmConflict(candidate, tmdb, tvmaze, now),
+  });
+  assert.deepEqual(fake.tables.userShows.map(row => row.status), ["watching", "paused", "paused"]);
+});
