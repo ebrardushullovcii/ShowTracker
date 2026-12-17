@@ -33,10 +33,34 @@ function cachedTmdbCount(evidence, rows, now) {
   return previous.reduce((n, s) => n + s.episodeCount, 0) + current.size;
 }
 
+// Some full-season drops have a time only for episode 1. Use it as a
+// lower bound for date-only siblings, never for a partial or split season.
+function seasonPremiere(rows, show, catalogue, primary) {
+  if (show.media_type !== "tv" || !show.tvmaze_id ||
+      catalogue?.providerShowId !== "tmdb:tv:" + show.tmdb_id) return null;
+  const seasons = catalogue.seasonEpisodeCounts ?? [];
+  const season = seasons.length;
+  if (!season || !catalogue.exactSeasonNumbers?.includes(season) ||
+      seasons.some((s, i) => s.seasonNumber !== i + 1 || !(s.episodeCount > 0))) return null;
+  const size = seasons.at(-1).episodeCount;
+  const total = seasons.reduce((sum, s) => sum + s.episodeCount, 0);
+  if (size < 2 || primary?.totalEpisodes !== total) return null;
+  const candidates = rows.filter(r => r.season_number === season);
+  const times = candidates.filter(r => r.provider_show_id === "tvmaze:" + show.tvmaze_id);
+  const first = times[0];
+  if (times.length !== 1 || first.episode_number !== 1 || first.source_provider !== "tvmaze" ||
+      !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(first.air_date)) return null;
+  const day = first.air_date.slice(0, 10);
+  const batch = candidates.filter(r => r !== first).sort((a, b) => a.episode_number - b.episode_number);
+  if (batch.length !== size || batch.some((r, i) => r.provider_show_id !== catalogue.providerShowId ||
+      r.source_provider !== "tmdb" || r.episode_number !== i + 1 || r.air_date !== day)) return null;
+  return { season, first, start: batch[0].air_timestamp, previous: total - size };
+}
+
 // A provider calendar date is not proof of midnight availability. Prefer
 // an exact instant for the same regular episode. A UTC rollover requires
 // corroboration by a named episode, otherwise keep the conflict for review.
-function alignAirtimes(rows, now) {
+function alignAirtimes(rows, now, batch) {
   const key = row => [row.season_number, row.episode_number].join(":");
   const precise = new Map();
   for (const row of rows) {
@@ -47,12 +71,12 @@ function alignAirtimes(rows, now) {
   let delayed = 0;
   const aligned = rows.map(row => {
     if (row.source_provider !== "tmdb" || !/^\d{4}-\d{2}-\d{2}$/.test(row.air_date)) return row;
-    const exact = precise.get(key(row));
+    const exact = batch?.season === row.season_number ? batch.first : precise.get(key(row));
     if (!exact) return row;
     const offset = exact.air_timestamp - row.air_timestamp;
     const named = row.name && row.name === exact.name && !/^(?:episode ?\d+|tba|tbd)$/i.test(row.name);
     if (offset < 0 || offset >= 30 * 3600000 || (offset >= 86400000 && !named)) return row;
-    if (row.air_timestamp <= now && exact.air_timestamp > now) delayed++;
+    if (row.air_timestamp <= now && exact.air_timestamp > now && batch?.season !== row.season_number) delayed++;
     return { ...row, air_date: exact.air_date, air_timestamp: exact.air_timestamp };
   });
   return { aligned, delayed };
@@ -104,9 +128,9 @@ function historicalCoverage(show, evidence, regular, released, now) {
 
 export function resolveCatalogue(show, evidence, now) {
   const { rows, sources, ceiling, tmdbCatalogue, cached } = evidence;
-  const { aligned: regular, delayed } = alignAirtimes(
-    rows.filter(r => r.season_number > 0 && r.episode_number > 0), now
-  );
+  const numbered = rows.filter(r => r.season_number > 0 && r.episode_number > 0);
+  const batch = seasonPremiere(numbered, show, tmdbCatalogue, sources.tmdb);
+  const { aligned: regular, delayed } = alignAirtimes(numbered, now, batch);
   const events = dedupeProviderEventsForReleaseFact(regular, now, show);
   const aired = events.filter(row => row.air_timestamp <= now);
   const future = dedupeSingleShowEventsForSchedule(events.filter(row => row.air_timestamp > now));
@@ -114,9 +138,13 @@ export function resolveCatalogue(show, evidence, now) {
     show.tmdb_id ? sources.tmdb : sources.tvmaze;
   const dense = getDenseTmdbReleasedEpisodeCeiling(show, regular, aired, now);
   const cachedCount = cached ? cachedTmdbCount(tmdbCatalogue, regular, now) : null;
-  const released = primary?.releasedEpisodes != null
+  const reported = primary?.releasedEpisodes != null
     ? Math.max(0, primary.releasedEpisodes - (primary === sources.tmdb ? delayed : 0))
     : cachedCount ?? dense ?? aired.length;
+  // TMDB can either include today's batch already or still report yesterday's
+  // count. Cap once so a lagging summary cannot lose a second batch.
+  const released = batch && batch.start <= now && now < batch.first.air_timestamp
+    ? Math.min(reported, batch.previous) : reported;
   const declared = primary?.totalEpisodes ?? (cached && tmdbCatalogue?.seasonEpisodeCounts?.length
     ? tmdbCatalogue.seasonEpisodeCounts.reduce((n, s) => n + s.episodeCount, 0)
     : show.total_episodes);
