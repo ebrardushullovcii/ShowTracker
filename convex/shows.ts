@@ -3107,24 +3107,36 @@ export const findShowByLookupForRefresh = internalQuery({
   handler: async (ctx, args) => findShowByLookup(ctx, args),
 });
 
-async function ensureShowRecordId(
+async function ensureShowRecord(
   ctx: MutationCtx,
-  args: ShowPayload
-): Promise<Doc<"shows">["_id"]> {
+  args: ShowPayload,
+  source: "tracking" | "relationSync" = "tracking"
+) {
   const existing = await findShowByLookup(ctx, args);
-  const payload = buildShowPatch(args, existing ?? undefined);
-  if (existing) {
-    await ctx.db.patch(existing._id, payload);
-    return existing._id;
+  const show = buildShowPatch(args, existing ?? undefined);
+  if (!existing) {
+    return { showId: await ctx.db.insert("shows", show), show };
   }
-  return ctx.db.insert("shows", payload);
+
+  // Tracking requests carry a cached client snapshot. Even a recent request
+  // timestamp says nothing about when the catalogue was last verified.
+  if (source === "tracking" && existing.mediaType !== "movie") {
+    show.totalEpisodes = existing.totalEpisodes ??
+      (args.totalEpisodes !== undefined && args.totalEpisodes >= (existing.releasedEpisodes ?? 0)
+        ? args.totalEpisodes : undefined);
+    show.releasedEpisodes = existing.releasedEpisodes;
+    show.status = existing.status ?? args.status;
+    show.lastUpdated = existing.lastUpdated;
+    // The nightly feed can discover a premiere before the season count updates.
+    // Never narrow the season bounds while recording a watch.
+    show.totalSeasons = Math.max(existing.totalSeasons ?? 0, args.totalSeasons ?? 0) || undefined;
+  }
+  await ctx.db.patch(existing._id, show);
+  return { showId: existing._id, show };
 }
 
-async function ensureShow(
-  ctx: MutationCtx,
-  args: ShowPayload
-): Promise<Doc<"shows">["_id"]> {
-  return ensureShowRecordId(ctx, args);
+async function ensureShowRecordId(ctx: MutationCtx, args: ShowPayload) {
+  return (await ensureShowRecord(ctx, args)).showId;
 }
 
 async function fetchLatestNormalizedShowForExistingShow(
@@ -3482,7 +3494,7 @@ export const applyAnimeRelationSync = internalMutation({
     let autoTrackedInserted = 0;
 
     for (const showPayload of args.shows) {
-      const showId = await ensureShowRecordId(ctx, showPayload);
+      const { showId } = await ensureShowRecord(ctx, showPayload, "relationSync");
       const isRoot = showPayload.anilistId === args.rootAnilistId;
 
       const existingUserShow = await ctx.db
@@ -4246,7 +4258,7 @@ export const upsertShow = mutation({
   args: showInput,
   handler: async (ctx, args) => {
     await getCurrentUserId(ctx);
-    return ensureShow(ctx, args);
+    return ensureShowRecordId(ctx, args);
   },
 });
 
@@ -6201,7 +6213,7 @@ export const importTrackedShows = mutation({
     let unmatchedEpisodes = 0;
 
     for (const item of args.items) {
-      const showId = await ensureShowRecordId(ctx, item.show);
+      const { showId, show } = await ensureShowRecord(ctx, item.show);
 
       const existingUserShow = await ctx.db
         .query("userShows")
@@ -6622,7 +6634,7 @@ export const importTrackedShows = mutation({
       );
       const normalizedImportStatus = getImportedStatusFromProgress(
         importedStatus,
-        item.show,
+        show,
         watchedEpisodesCount
       );
 
@@ -6698,7 +6710,7 @@ export const toggleEpisodeWatched = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
 
     let userShow = await ctx.db
       .query("userShows")
@@ -6801,11 +6813,11 @@ export const toggleEpisodeWatched = mutation({
           watchHistory: [now],
         },
       ],
-      args.show
+      show
     ).watchedEpisodesCount;
     const nextStatus = getDerivedUserShowStatusFromProgress(
       userShow?.status,
-      args.show,
+      show,
       totalWatched
     );
     const statusChanged = userShow?.status !== nextStatus;
@@ -6862,7 +6874,7 @@ export const batchRewatchEpisodes = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
     const now = Date.now();
 
     let userShow = await ctx.db
@@ -6942,11 +6954,11 @@ export const batchRewatchEpisodes = mutation({
     }));
     const totalWatched = computeWatchedEpisodeAggregates(
       [...watchedEpisodes, ...insertedEpisodesForAggregate],
-      args.show
+      show
     ).watchedEpisodesCount;
     const nextStatus = getDerivedUserShowStatusFromProgress(
       userShow?.status,
-      args.show,
+      show,
       totalWatched
     );
 
@@ -7063,7 +7075,7 @@ export const batchMarkEpisodesWatched = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
     const now = Date.now();
 
     let userShow = await ctx.db
@@ -7139,7 +7151,7 @@ export const batchMarkEpisodesWatched = mutation({
           ? refreshed.watchedEpisodesCount
           : typeof userShow?.watchedEpisodesCount === "number"
           ? userShow.watchedEpisodesCount
-          : computeWatchedEpisodeAggregates(watchedEpisodes, args.show).watchedEpisodesCount;
+          : computeWatchedEpisodeAggregates(watchedEpisodes, show).watchedEpisodesCount;
 
       return {
         processedCount: uniqueEpisodes.length,
@@ -7148,7 +7160,7 @@ export const batchMarkEpisodesWatched = mutation({
         watchedEpisodes: currentWatchedEpisodes,
         status:
           userShow?.status ??
-          getDerivedUserShowStatusFromProgress(null, args.show, currentWatchedEpisodes),
+          getDerivedUserShowStatusFromProgress(null, show, currentWatchedEpisodes),
       };
     }
 
@@ -7164,11 +7176,11 @@ export const batchMarkEpisodesWatched = mutation({
       }));
     const totalWatched = computeWatchedEpisodeAggregates(
       [...watchedEpisodes, ...addedEpisodesForAggregate],
-      args.show
+      show
     ).watchedEpisodesCount;
     const nextStatus = getDerivedUserShowStatusFromProgress(
       userShow?.status,
-      args.show,
+      show,
       totalWatched
     );
 
@@ -7224,7 +7236,7 @@ export const markSeasonWatched = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
     const now = Date.now();
 
     let userShow = await ctx.db
@@ -7303,11 +7315,11 @@ export const markSeasonWatched = mutation({
       }));
     const totalWatched = computeWatchedEpisodeAggregates(
       [...watchedEpisodes, ...addedSeasonEpisodesForAggregate],
-      args.show
+      show
     ).watchedEpisodesCount;
     const nextStatus = getDerivedUserShowStatusFromProgress(
       userShow?.status,
-      args.show,
+      show,
       totalWatched
     );
 
@@ -8597,7 +8609,7 @@ export const batchMarkWatched = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
 
     let userShow = await ctx.db
       .query("userShows")
@@ -8631,7 +8643,9 @@ export const batchMarkWatched = mutation({
 
     const now = Date.now();
     let addedCount = 0;
-    const totalEpisodes = args.show.totalEpisodes;
+    // This legacy range operation must not insert more than the client
+    // requested, even when the server has since discovered another season.
+    const totalEpisodes = Math.min(show.totalEpisodes ?? Infinity, args.show.totalEpisodes ?? Infinity);
     let episodesInserted = 0;
     const addedRangeEpisodesForAggregate: TrackedWatchedEpisodeLike[] = [];
 
@@ -8641,7 +8655,7 @@ export const batchMarkWatched = mutation({
 
       for (let episode = 1; episode <= maxEpisode; episode++) {
         // Stop if we've reached the show's total episode count
-        if (typeof totalEpisodes === "number" && episodesInserted >= totalEpisodes) {
+        if (episodesInserted >= totalEpisodes) {
           break;
         }
 
@@ -8680,11 +8694,11 @@ export const batchMarkWatched = mutation({
 
     const totalWatched = computeWatchedEpisodeAggregates(
       [...watchedEpisodes, ...addedRangeEpisodesForAggregate],
-      args.show
+      show
     ).watchedEpisodesCount;
     const nextStatus = getDerivedUserShowStatusFromProgress(
       userShow?.status,
-      args.show,
+      show,
       totalWatched
     );
 

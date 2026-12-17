@@ -262,3 +262,59 @@ test("same-timestamp changes are protected and a genuine later correction can st
   assert.equal(ctx.tables.shows[0].releasedEpisodes, 50);
   assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
 });
+
+test("tracking a cached episode cannot replace a newer catalogue or complete the series early", async t => {
+  const { ctx, nightly } = fixture(t);
+  await nightly(52);
+  const saved = structuredClone(ctx.tables.shows[0]);
+  const stale = { title: "Mystery", mediaType: "tv", tmdbId: 42, status: "ended",
+    totalEpisodes: 50, totalSeasons: 1, lastUpdated: Date.now() + 1000 };
+  const result = await shows.toggleEpisodeWatched._handler(ctx, {
+    show: stale, season: 1, episode: 51, action: "toggle",
+  });
+  assert.equal(result.status, "watching");
+  assert.equal(result.watchedEpisodes, 51);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+  assert.equal((await shows.getHomeActiveFeed._handler(ctx, {}))[0].remainingEpisodes, 1);
+  const inflated = { ...stale, totalEpisodes: 60, releasedEpisodes: 60 };
+  await shows.batchMarkEpisodesWatched._handler(ctx, { show: inflated, episodes: [{ season: 1, episode: 52 }] });
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
+  await shows.setFavoriteStatus._handler(ctx, { show: inflated, isFavorite: true });
+  await shows.upsertShow._handler(ctx, stale);
+  const current = ctx.tables.shows[0];
+  for (const key of ["status", "totalEpisodes", "releasedEpisodes", "lastUpdated"]) {
+    assert.equal(current[key], saved[key], key);
+  }
+  await nightly(53, Date.now() + 2000);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+});
+
+test("new shows can be seeded and a guarded detail refresh can still lower an inflated total", async t => {
+  const { ctx, refresh } = fixture(t, { initial: 52, provider: 50 });
+  const input = { title: "Another", mediaType: "anime", anilistId: 7, totalEpisodes: 12,
+    releasedEpisodes: 5, totalSeasons: 1, lastUpdated: 1 };
+  const id = await shows.upsertShow._handler(ctx, input);
+  await shows.upsertShow._handler(ctx, { ...input, totalEpisodes: 3, releasedEpisodes: 3, lastUpdated: 2 });
+  const saved = await ctx.db.get(id);
+  assert.equal(saved.totalEpisodes, 12);
+  assert.equal(saved.releasedEpisodes, 5);
+  await refresh();
+  assert.equal(ctx.tables.shows[0].totalEpisodes, 50);
+});
+
+test("a new season can be watched even when the saved season count predates the premiere", async t => {
+  const { ctx, nightly } = fixture(t);
+  ctx.tables.shows[0].totalSeasons = 1;
+  await nightly(51);
+  const show = { title: "Mystery", mediaType: "tv", tmdbId: 42, totalEpisodes: 49,
+    totalSeasons: 2, lastUpdated: Date.now() };
+  await shows.toggleEpisodeWatched._handler(ctx, { show, season: 2, episode: 1, action: "toggle" });
+  assert.equal(ctx.tables.shows[0].totalEpisodes, 51);
+  assert.equal(ctx.tables.userShows[0].watchedEpisodesCount, 51);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
+  await shows.toggleEpisodeWatched._handler(ctx, {
+    show: { ...show, totalSeasons: 1 }, season: 2, episode: 1, action: "toggle",
+  });
+  assert.equal(ctx.tables.shows[0].totalSeasons, 2);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+});

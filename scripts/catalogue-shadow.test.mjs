@@ -328,3 +328,48 @@ test("shadow and control only bring a paused backlog back for a post-pause episo
     }
   }
 });
+
+test("a date-only season drop cannot appear before the timed premiere in after-airtime mode", () => {
+  const date = "2026-12-24";
+  const item = { ...viewer, tmdb_id: 1, tvmaze_id: 2, show_status: "returning", total_episodes: 50,
+    status: "completed", watched_episodes_count: 50, remaining_episodes: 0 };
+  const batch = Array.from({ length: 10 }, (_, i) => episode(6, i + 1, date));
+  const first = { ...episode(6, 1, date + "T12:00:00Z"), source_provider: "tvmaze",
+    provider_show_id: "tvmaze:2", tvmaze_id: 2, name: "TBA" };
+  const catalogue = { providerShowId: "tmdb:tv:1", exactSeasonNumbers: [5, 6],
+    seasonEpisodeCounts: Array.from({ length: 6 }, (_, i) => ({ seasonNumber: i + 1, episodeCount: 10 })) };
+  const snapshot = (at, count, rows = [...batch, first]) => resolveCatalogue(showInput(item), {
+    rows, tmdbCatalogue: catalogue, sources: { tmdb: { releasedEpisodes: count, totalEpisodes: 60 } },
+  }, at);
+  const fact = snapshot(now, 50);
+  assert.equal(fact.future.length, 10);
+  assert.deepEqual(fact.holds, []);
+  for (const zone of ["Europe/Belgrade", "Asia/Tokyo", "America/Los_Angeles"]) {
+    const before = view(fact, item, first.air_timestamp - 1, zone);
+    assert.equal(before.home, false);
+    assert.equal(before.remainingEpisodes, 0);
+    assert.equal(before.status, "completed");
+    assert.equal(before.signal, null);
+    assert.equal(view(fact, item, first.air_timestamp - 1, zone, "same_day").home, true);
+    const at = view(fact, item, first.air_timestamp, zone);
+    assert.equal(at.home, true);
+    assert.equal(at.remainingEpisodes, 10);
+    assert.equal(at.status, "watching");
+    assert.equal(at.signal, first.air_timestamp);
+  }
+  for (const reported of [50, 60]) {
+    const overnight = snapshot(Date.parse(date + "T00:15:00Z"), reported);
+    assert.equal(overnight.releasedEpisodes, 50);
+    assert.deepEqual(overnight.holds, []);
+    assert.equal(overnight.future.length, 10);
+  }
+  assert.equal(snapshot(first.air_timestamp, 60).releasedEpisodes, 60);
+  // A different date, an incomplete season, or a second time is independent evidence.
+  const split = { ...first, episode_number: 2, air_date: date + "T16:00:00Z",
+    air_timestamp: first.air_timestamp + 4 * 3600000 };
+  const timed = snapshot(now, 50, [...batch, first, split]);
+  assert.equal(timed.future.find(r => r.episode_number === 2).air_timestamp, split.air_timestamp);
+  const partial = snapshot(now, 50, [...batch.slice(0, 2), first]);
+  assert.equal(partial.future.find(r => r.episode_number === 2).air_date, date);
+  assert.equal(batch[1].air_date, date);
+});
