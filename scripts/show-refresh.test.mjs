@@ -318,3 +318,66 @@ test("a new season can be watched even when the saved season count predates the 
   assert.equal(ctx.tables.shows[0].totalSeasons, 2);
   assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
 });
+
+test("timed nightly release survives an early detail refresh and publishes once with fresh viewer progress", async t => {
+  const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { ctx, nightly, refresh } = fixture(t, { provider: 51, total: 51 });
+  const { tables } = ctx;
+  const show = tables.shows[0];
+  Object.assign(show, { tvmazeId: 12, totalEpisodes: 51 });
+  const now = Date.now();
+  const at = now + 3_600_000;
+  const jobs = [];
+  ctx.scheduler = { runAt: async (time, fn, args) => jobs.push([time, getFunctionName(fn), args]) };
+  const overrides = { timedReleaseAt: at, totalEpisodes: 51, releaseState: "upcoming",
+    providerIds: { tmdbId: 42, tvmazeId: 12 }, expectedShowVersion: showRefreshVersion(show),
+    nextScheduled: { seasonNumber: 1, episodeNumber: 51, airDate: new Date(at).toISOString(), airTimestamp: at } };
+  await nightly(50, now, overrides);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0].slice(0, 2), [at, "scheduleConfidence:publishTimedEpisode"]);
+  assert.equal((await refresh()).reason, "superseded");
+  assert.equal(tables.shows[0].releasedEpisodes, 50);
+  assert.equal(tables.userShows[0].status, "completed");
+  const fire = () => publishTimedEpisode._handler(ctx, jobs[0][2]);
+  await fire();
+  assert.equal(tables.shows[0].releasedEpisodes, 50);
+  const row = tables.userShows[0];
+  tables.userShows.push({ ...row, _id: "early", userId: "early", watchedEpisodesCount: 51 },
+    { ...row, _id: "manual", userId: "manual", status: "paused" },
+    { ...row, _id: "auto", userId: "auto", status: "paused", autoPausedAt: now - day });
+  t.mock.method(Date, "now", () => at);
+  await fire();
+  assert.equal(show.releasedEpisodes, 51);
+  assert.equal(show.timedReleaseAt, undefined);
+  assert.deepEqual(tables.userShows.map(r => r.status), ["watching", "completed", "paused", "watching"]);
+  assert.equal(row.newEpisodeSignalAt, at);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 1);
+  const after = structuredClone(tables);
+  await fire();
+  assert.deepEqual(tables, after);
+});
+
+test("a newer schedule invalidates a pending release, even when the total stays the same", async t => {
+  const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { ctx, nightly } = fixture(t);
+  const show = ctx.tables.shows[0];
+  Object.assign(show, { tvmazeId: 12, totalEpisodes: 51 });
+  const now = Date.now();
+  const at = now + 3600000;
+  const jobs = [];
+  ctx.scheduler = { runAt: async (_, fn, args) => jobs.push(args) };
+  for (const time of [at, at + 3600000]) {
+    await nightly(50, now, { timedReleaseAt: time, totalEpisodes: 51, releaseState: "upcoming",
+      providerIds: { tmdbId: 42, tvmazeId: 12 }, expectedShowVersion: showRefreshVersion(show),
+      nextScheduled: { seasonNumber: 1, episodeNumber: 51, airDate: new Date(time).toISOString(), airTimestamp: time } });
+  }
+  t.mock.method(Date, "now", () => at + 3600000);
+  await publishTimedEpisode._handler(ctx, jobs[0]);
+  assert.equal(show.releasedEpisodes, 50);
+  await nightly(50, Date.now(), { totalEpisodes: 51, releaseState: "upcoming" });
+  await publishTimedEpisode._handler(ctx, jobs[1]);
+  assert.equal(show.releasedEpisodes, 50);
+  assert.equal(ctx.tables.userShows[0].status, "completed");
+});

@@ -373,3 +373,49 @@ test("a date-only season drop cannot appear before the timed premiere in after-a
   assert.equal(partial.future.find(r => r.episode_number === 2).air_date, date);
   assert.equal(batch[1].air_date, date);
 });
+
+test("absolute vs season numbering needs corroboration before delaying a single episode", () => {
+  const item = { ...show, tvmaze_id: 2, show_status: "returning", total_episodes: 62 };
+  const sources = { tmdb: { releasedEpisodes: 62, totalEpisodes: 62 }, tvmaze: { releasedEpisodes: 61 } };
+  const dates = ["2026-11-30", "2026-12-07", "2026-12-14"];
+  const rows = dates.flatMap((date, i) => {
+    const r = { ...episode(1, 60 + i, date), inserted_at: now };
+    const stamp = date + "T15:00:00Z";
+    return [r, { ...r, source_provider: "tvmaze", provider_show_id: "tvmaze:2",
+      season_number: 4, episode_number: 10 + i, air_date: stamp, air_timestamp: Date.parse(stamp),
+      name: i === 2 ? "Episode 62" : r.name.toLowerCase() }];
+  });
+  const at = rows.at(-1).air_timestamp;
+  const caughtUp = { ...viewer, ...item, watched_episodes_count: 61, remaining_episodes: 0,
+    watched_episode_anchors_json: JSON.stringify([{ season: 1, episode: 61 }]) };
+  const fact = resolveCatalogue(item, { rows, sources }, now);
+  assert.deepEqual(fact.holds, []);
+  assert.equal(fact.releasedEpisodes, 61);
+  assert.equal(fact.nextScheduled.episodeNumber, 62);
+  for (const zone of ["Europe/Belgrade", "America/Los_Angeles", "Asia/Tokyo"]) {
+    const before = view(fact, caughtUp, at - 1, zone);
+    assert.equal(before.home, false);
+    assert.equal(before.remainingEpisodes, 0);
+    const early = view(fact, caughtUp, at - 1, zone, "same_day");
+    assert.equal(early.home, zone !== "Asia/Tokyo"); // 15:00 UTC is Tokyo midnight.
+    assert.equal(early.remainingEpisodes, 0);
+    assert.equal(early.signal, null);
+    const due = view(fact, caughtUp, at, zone);
+    assert.equal(due.home, true);
+    assert.equal(due.remainingEpisodes, 1);
+    assert.equal(due.signal, at);
+    const control = projectViewer(caughtUp, { ...fact, timedReleaseAt: at },
+      { shadow: false, now: at, mode: "after_airtime", events: fact.events, zone });
+    assert.equal(control.remainingEpisodes, 1);
+    assert.equal(control.home, true);
+  }
+  for (const changed of [
+    rows.slice(2), rows.with(1, { ...rows[1], name: "Other" }),
+    rows.with(5, { ...rows[5], name: "Episode 63" }),
+    rows.with(5, { ...rows[5], inserted_at: now - 86400000 }),
+    rows.with(5, { ...rows[5], provider_show_id: "tvmaze:9" }),
+    [...rows, { ...rows[4], episode_number: 63 }],
+  ]) {
+    assert.ok(resolveCatalogue(item, { rows: changed, sources }, now).holds.includes("schedule-exceeds-total"));
+  }
+});

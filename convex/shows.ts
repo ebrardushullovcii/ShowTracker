@@ -4284,7 +4284,18 @@ export const upsertShowByInternalId = internalMutation({
     if (showRefreshVersion(existing) !== args.expectedVersion) {
       return null;
     }
+    // TMDB only supplies a date. A refresh during a verified airing window
+    // cannot promote that date to a release or trigger a premature resume.
+    if (existing.timedReleaseAt && Date.now() < existing.timedReleaseAt &&
+        (args.show.releasedEpisodes ?? 0) > (existing.releasedEpisodes ?? 0)) {
+      return null;
+    }
     const payload = buildShowPatch(args.show, existing);
+    if (existing.timedReleaseAt) {
+      // A newer detail result can withdraw the episode (e.g. postponement).
+      await ctx.db.patch(args.showId, { ...payload, timedReleaseAt: undefined });
+      return args.showId;
+    }
     await ctx.db.patch(args.showId, payload);
     return args.showId;
   },

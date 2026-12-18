@@ -117,7 +117,10 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
       summary.comparedViewers++;
       // Validate the control model on the next import. Compare only fields
       // independent of simulated timezone and keep viewer identity pseudonymous.
-      const predicted = projectViewer(viewer, live, { ...scenarios[0], now, shadow: false, events: liveEvents });
+      // The next import should include a scheduled release even when the
+      // nightly run itself happened before the exact airtime.
+      const predicted = projectViewer(viewer, live, { ...scenarios[0], now: live?.timedReleaseAt ?? now,
+        shadow: false, events: liveEvents });
       predictions.push({ showId, viewer: subject.viewer, progress: digest([subject.watched, viewer.last_watched_at]),
         imported: [viewer.status, viewer.remaining_episodes], expected: [predicted.status, predicted.remainingEpisodes] });
       const changed = new Set();
@@ -127,7 +130,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
         const options = { ...scenario, now, events: catalogue.events, exported: Boolean(live) };
         const dates = releaseBoundaries([...catalogue.events, ...liveEvents], now, scenario.zone, scenario.mode);
         for (const at of dates) {
-          // Freeze the current production delta, let both schedules advance.
+          // Include a scheduled production increment as both clocks advance.
           const sample = time => {
             const controlView = projectViewer(viewer, live, { ...options, now: time, shadow: false, events: liveEvents });
             const proposedView = projectViewer(viewer, catalogue, { ...options, now: time, shadow: true });

@@ -1,6 +1,8 @@
 import { showRefreshVersion } from "./lib/showRefreshVersion";
 import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Infer } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { paginationOptsValidator } from "convex/server";
@@ -96,6 +98,7 @@ const scheduleCacheProviderPruneValidator = v.object({
 });
 
 const releaseDeltaValidator = v.object({
+  timedReleaseAt: v.optional(v.number()),
   expectedShowVersion: v.optional(v.string()),
   showId: v.optional(v.id("shows")),
   canonicalKey: v.string(),
@@ -2275,6 +2278,36 @@ export const applyReleaseDeltas = mutation({
   }),
   handler: async (ctx, args) => {
     requireImportToken(args.importToken);
+    return applyDeltas(ctx, args);
+  },
+});
+
+// Reuse the nightly viewer transitions, reading current progress at airtime.
+// Never replay a stale schedule, viewer snapshot, repair or provider prune.
+export const publishTimedEpisode = internalMutation({
+  args: { showId: v.id("shows"), version: v.string(), episode: episodeFactValidator },
+  handler: async (ctx, { showId, version, episode }): Promise<void> => {
+    const show = await ctx.db.get(showId);
+    const now = Date.now();
+    if (!show || !show.timedReleaseAt || show.timedReleaseAt !== episode.airTimestamp ||
+        show.timedReleaseAt > now || showRefreshVersion(show) !== version ||
+        show.releasedEpisodes == null || show.totalEpisodes == null ||
+        show.releasedEpisodes >= show.totalEpisodes) return;
+    await applyDeltas(ctx, {
+      runId: "airtime", generatedAt: now, deltas: [{
+        showId, expectedShowVersion: version, canonicalKey: "tmdb:tv:" + show.tmdbId,
+        mediaType: "tv", title: show.title, matchConfidence: "direct_id",
+        providerIds: { tmdbId: show.tmdbId, tvmazeId: show.tvmazeId },
+        releasedEpisodes: show.releasedEpisodes + 1, totalEpisodes: show.totalEpisodes,
+        latestReleased: episode, releaseState: "available_now", reconciledAt: now,
+      }],
+    }, true);
+  },
+});
+
+async function applyDeltas(ctx: MutationCtx, args: {
+  runId: string; generatedAt: number; deltas: Infer<typeof releaseDeltaValidator>[];
+}, atAirtime = false) {
     if (args.deltas.length > APPLY_DELTA_LIMIT) {
       throw new Error(`Apply at most ${APPLY_DELTA_LIMIT} release deltas per call.`);
     }
@@ -2322,7 +2355,27 @@ export const applyReleaseDeltas = mutation({
         continue;
       }
 
-      let scheduleCacheAlreadyMaintained = false;
+      // Reject inconsistent evidence before touching the cache. As with a
+      // stale detail response, skip just this show and preserve its schedule.
+      if (delta.timedReleaseAt !== undefined) {
+        const at = delta.timedReleaseAt;
+        const episode = delta.nextScheduled;
+        const count = delta.releasedEpisodes;
+        if (!show || episode?.airTimestamp !== at || !episode.airDate || Date.parse(episode.airDate) !== at ||
+            delta.matchConfidence !== "direct_id" || !delta.expectedShowVersion ||
+            show.mediaType !== "tv" || !show.tmdbId || show.tmdbId !== delta.providerIds.tmdbId ||
+            !show.tvmazeId || show.tvmazeId !== delta.providerIds.tvmazeId ||
+            count == null || !Number.isSafeInteger(count) || count < 1 || delta.totalEpisodes == null ||
+            count >= delta.totalEpisodes || (show.releasedEpisodes ?? 0) > count + 1 ||
+            confirmedReleaseFloor(count, delta.totalEpisodes, show.confirmedRelease) !== count ||
+            at > Date.now() + 86400000 || at < Date.now() - 86400000) {
+          if (show) result.supersededShowIds.push(show._id);
+          else result.missingShows++;
+          continue;
+        }
+      }
+
+      let scheduleCacheAlreadyMaintained = atAirtime;
       if (
         delta.scheduleCacheProviderPrunes &&
         delta.scheduleCacheProviderPrunes.length > 0
@@ -2380,14 +2433,21 @@ export const applyReleaseDeltas = mutation({
         showPatch.imdbId = delta.providerIds.imdbId;
       }
 
+      const catalogueChanged = Object.keys(showPatch).length > 0;
+      setChangedField(showPatch, show, "timedReleaseAt", delta.timedReleaseAt);
       if (Object.keys(showPatch).length > 0) {
-        showPatch.lastUpdated = Math.max(show.lastUpdated ?? 0, delta.reconciledAt);
+        if (catalogueChanged) showPatch.lastUpdated = Math.max(show.lastUpdated ?? 0, delta.reconciledAt);
         await ctx.db.patch(show._id, showPatch);
         result.patchedShows += 1;
       } else {
         result.skippedUnchangedShows += 1;
       }
       const patchedShow = { ...show, ...showPatch };
+      if (delta.timedReleaseAt !== undefined && delta.nextScheduled && Object.keys(showPatch).length) {
+        await ctx.scheduler.runAt(delta.timedReleaseAt, internal.scheduleConfidence.publishTimedEpisode, {
+          showId: show._id, version: showRefreshVersion(patchedShow), episode: delta.nextScheduled,
+        });
+      }
       const shouldRepairTrackingAggregates =
         shouldRepairTrackingAggregatesForShowPatch(show, patchedShow) ||
         delta.trackingAggregateRepair === true;
@@ -2402,7 +2462,7 @@ export const applyReleaseDeltas = mutation({
         ? getEpisodeSignalAt(delta.latestReleased)
         : null;
       const shouldVisitUserShows =
-        Object.keys(showPatch).length > 0 ||
+        catalogueChanged ||
         delta.clearStaleEpisodeSignal === true ||
         Boolean(delta.projectionRepair) ||
         delta.feedProjectionRepair === true ||
@@ -2539,8 +2599,7 @@ export const applyReleaseDeltas = mutation({
     return { ...result, scheduleCacheBucketsRead: cacheMetrics.bucketsRead, scheduleCacheBytesRead: cacheMetrics.bytesRead,
       scheduleCacheIndexRowsRead: cacheMetrics.indexRowsRead, scheduleCacheIndexBytesRead: cacheMetrics.indexBytesRead,
       scheduleCacheBucketsWritten: cacheMetrics.bucketsWritten, scheduleCacheBytesWritten: cacheMetrics.bytesWritten };
-  },
-});
+}
 
 export const repairTrackingAggregatesForShow = mutation({
   args: {
