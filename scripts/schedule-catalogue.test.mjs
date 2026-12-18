@@ -183,3 +183,62 @@ test("old season count differences cannot turn a viewer's real backlog into a ne
   assert.equal(both.releasedEpisodes, 5);
   assert.equal(both.simulatedProjection.remainingEpisodes, 2);
 });
+
+test("one timed episode uses the pre-air count even when the backlog repair runs last", async t => {
+  const previous = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+  process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+  t.after(() => {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_TMDB_API_KEY;
+    else process.env.EXPO_PUBLIC_TMDB_API_KEY = previous;
+  });
+  const at = Date.parse("2026-10-01T15:00:00Z");
+  const episodes = ["First", "Another", "Three", "Make Allies", "Inherit the Crown"].map((name, i) => ({
+    season_number: 1, episode_number: i + 1, name,
+    air_date: new Date(at - (4 - i) * 604800000).toISOString().slice(0, 10),
+  }));
+  const timed = episodes.map((e, i) => ({
+    season: i < 2 ? 1 : 2, number: i < 2 ? i + 1 : i - 1,
+    name: i === 4 ? "Episode 5" : e.name.toLowerCase(),
+    airdate: e.air_date, airstamp: e.air_date + "T15:00:00+00:00",
+  }));
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/episodes")) return Response.json(timed);
+    if (path.endsWith("/season/1")) return Response.json({ season_number: 1, episodes });
+    assert.ok(path.endsWith("/tv/123"));
+    return Response.json({ name: "Weekly", last_episode_to_air: episodes.at(-1),
+      number_of_episodes: 5, seasons: [{ season_number: 1, episode_count: 5 }] });
+  });
+  async function run(viewers, nowMs) {
+    const db = new DatabaseSync(":memory:");
+    try {
+      initDb(db);
+      for (const watched of viewers) upsertLibraryItem(db, {
+        userId: "viewer-" + watched, showId: "weekly", showVersion: "current", title: "Weekly",
+        status: "watching", mediaType: "tv", showStatus: "returning", tmdbId: 123, tvmazeId: 456,
+        watchedEpisodesCount: watched, totalEpisodes: 5, remainingEpisodes: 4 - watched,
+        lastWatchedAt: at - 86400000,
+      });
+      const result = await reconcile(db, { fetchProviders: true, nowMs });
+      assert.equal(result.realProviderErrors, 0);
+      assert.equal(result.deltas, 1);
+      return JSON.parse(db.prepare("SELECT payload_json FROM convex_deltas").get().payload_json);
+    } finally { db.close(); }
+  }
+  for (const viewers of [[4, 2], [2, 4]]) {
+    for (const name of ["Episode 5", "Inherit the Crown"]) {
+      timed[4].name = name;
+      const delta = await run(viewers, at - 1);
+      assert.equal(delta.timedReleaseAt, at);
+      assert.equal(delta.nextScheduled.airTimestamp, at);
+      assert.equal(delta.nextScheduled.episodeNumber, 5);
+      assert.equal(delta.releasedEpisodes, 4);
+      assert.equal(delta.totalEpisodes, 5);
+      assert.equal(delta.projectionRepair, undefined);
+      assert.equal(delta.simulatedProjection.remainingEpisodes, 4 - viewers.at(-1));
+      const aired = await run(viewers, at);
+      assert.equal(aired.timedReleaseAt, undefined);
+      assert.equal(aired.releasedEpisodes, 5);
+    }
+  }
+});

@@ -4,7 +4,7 @@ import {
   findProviderReleaseDateConflicts, getDenseTmdbReleasedEpisodeCeiling,
   getScheduleAbsoluteSeasonOffsets,
   isProjectedScheduleEventWatched, isTerminalLifecycleStatus,
-  parseWatchedEpisodeAnchors, scheduleLookaheadMs,
+  parseWatchedEpisodeAnchors, scheduleLookaheadMs, singleTimedRelease,
 } from "./schedule-confidence.mjs";
 import { shouldShowActiveWatchlistItem } from "../lib/tracking/home-watchlist-visibility.ts";
 import {
@@ -130,7 +130,8 @@ export function resolveCatalogue(show, evidence, now) {
   const { rows, sources, ceiling, tmdbCatalogue, cached } = evidence;
   const numbered = rows.filter(r => r.season_number > 0 && r.episode_number > 0);
   const batch = seasonPremiere(numbered, show, tmdbCatalogue, sources.tmdb);
-  const { aligned: regular, delayed } = alignAirtimes(numbered, now, batch);
+  const timed = singleTimedRelease(show, numbered, sources, now);
+  const { aligned: regular, delayed } = alignAirtimes(timed?.rows ?? numbered, now, batch);
   const events = dedupeProviderEventsForReleaseFact(regular, now, show);
   const aired = events.filter(row => row.air_timestamp <= now);
   const future = dedupeSingleShowEventsForSchedule(events.filter(row => row.air_timestamp > now));
@@ -138,7 +139,7 @@ export function resolveCatalogue(show, evidence, now) {
     show.tmdb_id ? sources.tmdb : sources.tvmaze;
   const dense = getDenseTmdbReleasedEpisodeCeiling(show, regular, aired, now);
   const cachedCount = cached ? cachedTmdbCount(tmdbCatalogue, regular, now) : null;
-  const reported = primary?.releasedEpisodes != null
+  const reported = timed ? timed.released : primary?.releasedEpisodes != null
     ? Math.max(0, primary.releasedEpisodes - (primary === sources.tmdb ? delayed : 0))
     : cachedCount ?? dense ?? aired.length;
   // TMDB can either include today's batch already or still report yesterday's
@@ -239,6 +240,10 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events, e
   if (fact && !held) {
     let released = Math.min(fact.releasedEpisodes, fact.totalEpisodes ?? Infinity);
     let latest = fact.latestReleased;
+    if (!shadow && fact.timedReleaseAt && now >= fact.timedReleaseAt) {
+      released++;
+      latest = fact.nextScheduled;
+    }
     if (shadow) {
       const today = watchlistLocalDate(now, zone);
       // Evaluate near-midnight dates and exact times against the viewer's

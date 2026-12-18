@@ -2755,6 +2755,53 @@ function getHistoricalReleaseCeiling(db, item, rows, nowMs, tmdbReleasedEpisodes
   return surplus > 0 ? ceiling : null;
 }
 
+// A date-only summary can include tonight's episode at midnight. Accept a
+// single regular episode only when both fresh counts bracket that exact step.
+// Some providers use absolute numbering and others restart each season.
+function singleTimedRelease(show, rows, sources, now) {
+  const released = sources?.tvmaze?.releasedEpisodes;
+  if (show.media_type !== "tv" || !show.tmdb_id || !show.tvmaze_id ||
+      !Number.isSafeInteger(released) || released <= 0 ||
+      sources.tmdb?.releasedEpisodes !== released + 1 ||
+      !(sources.tmdb.totalEpisodes >= released + 1) ||
+      show.total_episodes > sources.tmdb.totalEpisodes) return null;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const today = rows.filter(r => r.season_number > 0 && r.episode_number > 0 &&
+    r.air_date?.slice(0, 10) === day);
+  if (today.length !== 2) return null; // No inference across a batch.
+  const t = today.find(r => r.source_provider === "tmdb" && r.provider_show_id === "tmdb:tv:" + show.tmdb_id);
+  const v = today.find(r => r.source_provider === "tvmaze" && r.provider_show_id === "tvmaze:" + show.tvmaze_id);
+  if (!t || !v || t.inserted_at !== v.inserted_at || !(t.inserted_at >= now) ||
+      t.air_date !== day || !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(v.air_date) ||
+      Date.parse(v.air_date) !== v.air_timestamp || v.air_timestamp <= now ||
+      v.air_timestamp >= Date.parse(day) + 86400000) return null;
+  const sameName = (a, b) => !isGenericEpisodeName(a.name) &&
+    !/^(tba|tbd)$/i.test(a.name) && normalizeTitle(a.name) === normalizeTitle(b.name);
+  const sameNumber = t.season_number === v.season_number && t.episode_number === v.episode_number;
+  if (!sameName(t, v)) {
+    if (!isGenericEpisodeName(v.name) && !isGenericEpisodeName(t.name)) return null;
+    if (!sameNumber) {
+      // A generic "Episode 62" is useful only with two consecutive, named
+      // matches establishing the same offset on this pair of seasons.
+      if (normalizeTitle(v.name) !== "episode" + t.episode_number || t.season_number !== 1 ||
+          t.episode_number !== released + 1) return null;
+      for (const offset of [1, 2]) {
+        const preceding = row => rows.filter(r => r.provider_show_id === row.provider_show_id &&
+          r.season_number === row.season_number && r.episode_number === row.episode_number - offset);
+        const left = preceding(t), right = preceding(v);
+        if (left.length !== 1 || right.length !== 1 || !sameName(left[0], right[0]) ||
+            left[0].inserted_at !== t.inserted_at || right[0].inserted_at !== t.inserted_at ||
+            left[0].air_date !== right[0].air_date.slice(0, 10) ||
+            !(right[0].air_timestamp < Date.parse(day))) return null;
+      }
+    }
+  }
+  // Keep one canonical coordinate with the precise timestamp. Do not mutate
+  // raw evidence used for the parallel comparison or next reconciliation.
+  const episode = { ...t, air_date: v.air_date, air_timestamp: v.air_timestamp };
+  return { released, episode, rows: rows.filter(r => r !== v).map(r => r === t ? episode : r) };
+}
+
 function buildReleaseFact(item, match, nowMs, reconciledAt) {
   const releaseRows = dedupeProviderEventsForReleaseFact(match.rows, nowMs, item);
   const releasedEvents = releaseRows.filter((row) => row.air_timestamp <= nowMs);
@@ -3122,6 +3169,7 @@ function buildProjectionRepairFromFact(item, fact) {
 
   const importedTotalEpisodes = positiveIntegerOrNull(item.total_episodes);
   const repairTotalEpisodes = Math.max(
+    fact.timedReleaseAt ? fact.totalEpisodes : 0,
     providerReleasedEpisodes,
     importedTotalEpisodes ?? 0
   );
@@ -3194,6 +3242,7 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     totalEpisodes,
     latestReleased: fact.latestReleased,
     nextScheduled: fact.nextScheduled,
+    ...(fact.timedReleaseAt ? { timedReleaseAt: fact.timedReleaseAt } : {}),
     upcomingEpisodes: fact.upcomingEpisodes,
     sourceProvider: fact.sourceProvider,
     reconciledAt: fact.reconciledAt,
@@ -4510,7 +4559,21 @@ async function reconcile(db, options = {}) {
         );
       }
     }
-    const fact = buildReleaseFact(reconciledItem, match, nowMs, Date.now());
+    const timed = reconciledItem.show_version && item.tmdb_id === reconciledItem.tmdb_id &&
+      item.tvmaze_id === reconciledItem.tvmaze_id && match.confidence === "direct_id" &&
+      !conflicts.length && !providerResult?.errors.length
+      ? singleTimedRelease(reconciledItem, match.rows, providerResult?.sources, nowMs) : null;
+    const fact = buildReleaseFact(reconciledItem, timed ? { ...match, rows: timed.rows } : match, nowMs, Date.now());
+    if (timed && fact.nextScheduled?.airTimestamp === timed.episode.air_timestamp &&
+        timed.released <= (ceiling ?? Infinity)) {
+      // The repair path below can otherwise replace a correct fact with the
+      // larger date-only summary. Both must use the same pre-airtime count.
+      reconciledItem.provider_released_episodes = timed.released;
+      fact.releasedEpisodes = timed.released;
+      fact.totalEpisodes = Math.max(reconciledItem.total_episodes ?? 0, timed.released + 1);
+      fact.releaseState = reconciledItem.watched_episodes_count < timed.released ? "available_now" : "upcoming";
+      fact.timedReleaseAt = timed.episode.air_timestamp;
+    }
     const stored = storeFactAndDelta(db, fact, reconciledItem, Date.now(), {
       scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
     });
@@ -9036,6 +9099,7 @@ async function main() {
 }
 
 export {
+  singleTimedRelease,
   getLibraryItems, applyManualProviderLink, findEventsForItem, findProviderConflicts,
   findProviderReleaseDateConflicts, getHistoricalReleaseCeiling, episodeFromEvent,
   dedupeSingleShowEventsForSchedule, isTerminalLifecycleStatus, scheduleLookaheadMs,

@@ -8,5 +8,6 @@ export function showRefreshVersion(show: Doc<"shows">) {
     show.lastUpdated, show.releasedEpisodes, show.totalEpisodes, show.totalSeasons,
     show.status, show.confirmedRelease?.verifiedAt, show.mediaType, show.tmdbId,
     show.tvdbId, show.tvmazeId, show.anilistId, show.malId, show.imdbId,
+    ...(show.timedReleaseAt === undefined ? [] : [show.timedReleaseAt]),
   ]);
 }
