@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { initDb, upsertLibraryItem, reconcile, recordAppliedBatch } from "./schedule-confidence.mjs";
+import * as shared from "./shared-catalogue.mjs";
+import { captureRun } from "./catalogue-capture.mjs";
+
+process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+const now = Date.parse("2026-10-01T00:15:00Z");
+
+function fixture(t, { order = [2, 5], previous = 6, size = 12, last = "2026-08-01", time,
+  missing = false, broken = false, status = "watching" } = {}) {
+  const db = new DatabaseSync(":memory:");
+  initDb(db);
+  t.after(() => db.close());
+  const called = [];
+  const episodes = Array.from({ length: size }, (_, i) => ({
+    season_number: 1, episode_number: i + 1, name: "Chapter " + (i + 1),
+    air_date: i + 1 === size ? last : new Date(Date.parse(last) - (size - i - 1) * 604800000).toISOString().slice(0, 10),
+  }));
+  const maze = episodes.map((e, i) => ({ season: 1, number: i + 1, name: e.name, airdate: e.air_date,
+    airstamp: i + 1 === size && time ? time : e.air_date + "T12:00:00Z" }));
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    called.push(path);
+    if (path.endsWith("/episodes")) {
+      if (broken) throw new Error("simulated outage");
+      return Response.json(missing ? maze.slice(0, -1) : maze);
+    }
+    if (path.endsWith("/season/1")) return Response.json({ episodes });
+    return Response.json({ id: 123, name: "Weekly", status: "Returning Series",
+      number_of_episodes: size, seasons: [{ season_number: 1, episode_count: size }],
+      ...(Date.parse(last) > now ? { last_episode_to_air: episodes.at(-2), next_episode_to_air: episodes.at(-1) }
+        : { last_episode_to_air: episodes.at(-1) }) });
+  });
+  for (const n of order) upsertLibraryItem(db, {
+    userId: "viewer-" + n, showId: "weekly", title: "Weekly", status, mediaType: "tv",
+    showVersion: JSON.stringify([1,previous,size,1,"returning",null,"tv",123,null,456,null,null,null]),
+    showStatus: "returning", tmdbId: 123, tvmazeId: 456, watchedEpisodesCount: n, totalEpisodes: size,
+    remainingEpisodes: Math.max(0, previous - n), newEpisodeSignalAt: Date.parse(maze.at(-1).airstamp),
+  });
+  return { db, called, async run(at = now, enabled = true) {
+    const result = await reconcile(db, { nowMs: at, fetchProviders: true, capture: captureRun(),
+      shared: enabled ? shared : undefined });
+    const deltas = db.prepare("SELECT payload_json FROM convex_deltas WHERE applied_at IS NULL")
+      .all().map(r => JSON.parse(r.payload_json));
+    return { summary: result.sharedCatalogue, deltas };
+  }};
+}
+
+for (const order of [[2,5,1], [1,5,2]]) {
+  test("one provider pass and one count for a shared backlog in order " + order, async t => {
+    const { run, called } = fixture(t, { order });
+    const { summary, deltas } = await run();
+    assert.equal(summary.selected, 1);
+    assert.equal(summary.changed, 1);
+    assert.equal(summary.providerReads, 1);
+    assert.equal(called.length, 3);
+    assert.equal(deltas.length, 1);
+    assert.equal(deltas[0].releasedEpisodes, 12);
+    assert.equal(deltas[0].totalEpisodes, 12);
+    assert.equal(deltas[0].projectionRepair, undefined);
+    assert.equal(deltas[0].releaseState, "available_now");
+  });
+}
+
+test("the flag alone cannot re-signal or reorder an unchanged planned show", async t => {
+  const { db, run } = fixture(t, { status: "plan_to_watch", previous: 12, order: [0] });
+  const baseline = await run(now, false);
+  assert.equal(baseline.deltas.length, 1);
+  recordAppliedBatch(db, baseline.deltas, {});
+  assert.deepEqual((await run()).deltas, []);
+  assert.deepEqual((await run()).deltas, []);
+  assert.deepEqual((await run(now, false)).deltas, []);
+});
+
+test("partial provider failures retain the fallback path", async t => {
+  const { summary } = await fixture(t, { broken: true }).run();
+  assert.equal(summary.selected, 0);
+  assert.equal(summary.fallback["provider-error"], 1);
+});
+
+test("conflicting released counts cannot raise an old backlog", async t => {
+  const { summary, deltas } = await fixture(t, { missing: true }).run();
+  assert.equal(summary.selected, 0);
+  assert.equal(deltas[0].releasedEpisodes, 6);
+});
+
+test("a new season or episode announced for the future stays unavailable", async t => {
+  const { summary, deltas } = await fixture(t, { last: "2026-10-07", previous: 11, order: [11, 2] }).run();
+  assert.equal(summary.selected, 1, JSON.stringify(summary));
+  assert.equal(deltas[0].releasedEpisodes, 11);
+  assert.equal(deltas[0].totalEpisodes, 12);
+  assert.equal(deltas[0].nextScheduled.episodeNumber, 12);
+});
+
+test("a precise midnight rollover supersedes an early date-only count and gets a timer", async t => {
+  const time = "2026-10-02T01:00:00Z";
+  const { run } = fixture(t, { last: "2026-10-01", time, previous: 11, order: [2,11] });
+  const first = await run();
+  assert.equal(first.summary.selected, 1, JSON.stringify(first.summary));
+  assert.equal(first.deltas[0].releasedEpisodes, 11);
+  assert.equal(first.deltas[0].timedReleaseAt, undefined);
+  const next = await run(now + 86400000);
+  assert.equal(next.deltas[0].timedReleaseAt, Date.parse(time));
+  assert.equal(next.deltas[0].releasedEpisodes, 11);
+  const aired = await run(Date.parse(time));
+  assert.equal(aired.deltas[0].releasedEpisodes, 12);
+  assert.equal(aired.deltas[0].timedReleaseAt, undefined);
+});
+
+test("a provider shrink cannot erase watched history, even in fallback", async t => {
+  const { run } = fixture(t, { previous: 13, size: 12, order: [13] });
+  const { summary, deltas } = await run();
+  assert.equal(summary.selected, 0);
+  assert.ok(deltas.every(d => d.releasedEpisodes >= 13));
+});
+
+test("absence of a consistent version prevents shared selection", async t => {
+  const { db, run } = fixture(t);
+  db.exec("UPDATE library_items SET show_version=NULL WHERE watched_episodes_count=2");
+  const { summary } = await run();
+  assert.equal(summary.selected, 0);
+  assert.equal(summary.fallback["missing-or-conflicting-match"], 1);
+});

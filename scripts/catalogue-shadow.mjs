@@ -36,7 +36,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
   if (capture.deltaDigest !== digest(deltas)) throw Error("Wrong delta export");
   const run = db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
   if (run?.id !== runId || !run.finished_at || run.scanned_items === 0) throw Error("Missing or stale capture");
-  const { catalogueCanary } = JSON.parse(run.summary_json);
+  const { catalogueCanary, sharedCatalogue } = JSON.parse(run.summary_json);
   const library = getLibraryItems(db);
   if (digest(library) !== capture.libraryDigest) throw Error("Library changed after capture");
   const items = library.filter(i => i.media_type !== "movie").map(i => applyManualProviderLink(db, i));
@@ -63,7 +63,8 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
     const batch = outbound.get(showId) ?? [];
     const live = batch.at(-1);
     const candidates = distinct(records.map(r => r.candidate));
-    const review = { showId, title, exported: Boolean(live), candidates, changes: [] };
+    const selection = records[0].selection;
+    const review = { showId, title, exported: Boolean(live), candidates, selection, changes: [] };
     if (inputs.length !== 1 || match.confidence !== "direct_id" || batch.length > 1 ||
         records.some(r => r.confidence !== match.confidence) ||
         findProviderConflicts(inputs[0], match.rows).length) {
@@ -96,7 +97,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
     else if (differs) summary.catalogueDiffs++;
     if (disagreement) summary.legacyDisagreements++;
     if (catalogue.holds.length) summary.held++;
-    catalogues.push({ showId, title, ...proposed, evidence: hash, holds: catalogue.holds,
+    catalogues.push({ showId, title, ...proposed, selection, evidence: hash, holds: catalogue.holds,
       history: catalogue.history ?? undefined });
     const replaySchedule = control ? null : dedupeSingleShowEventsForSchedule(
       match.rows.filter(r => r.season_number > 0 && r.episode_number > 0 && r.air_timestamp >= now - 9 * 86400000 && r.air_timestamp <= now + 100 * 86400000)
@@ -162,7 +163,12 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
       if (changed.size || boundaries.length) review.changes.push({ ...subject, cases, boundaries });
     }
     const selected = catalogueCanary?.mode === "shared" && catalogueCanary.tmdbId === show.tmdb_id;
-    if (selected || differs || disagreement || catalogue.holds.length || review.changes.length) {
+    // Keep both calculations after activation, including when the two new
+    // paths agree but the original per-viewer worker would have disagreed.
+    const legacyDiff = sharedCatalogue && (selection?.mode !== "shared" ||
+      candidates.some(candidate => candidate && (candidate.released !== selection.count ||
+        candidate.total !== selection.total)));
+    if (legacyDiff || selected || differs || disagreement || catalogue.holds.length || review.changes.length) {
       // Retain the evidence needed to investigate even if a later fetch
       // reschedules the episode or deletes it from SQLite.
       const nearby = match.rows.filter(row => Math.abs(row.air_timestamp - now) <= 9 * 86400000)
@@ -173,7 +179,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
         catalogueDiff: differs, legacyDisagreement: disagreement });
     }
   }
-  return { runId, now, ...(catalogueCanary && { catalogueCanary }), simulation: "Imported progress and active Home predicate, excluding concurrent detail writes, aggregate repairs, confirmed release floors and private settings",
+  return { runId, now, ...(sharedCatalogue && { sharedCatalogue }), ...(catalogueCanary && { catalogueCanary }), simulation: "Imported progress and active Home predicate, excluding concurrent detail writes, aggregate repairs, confirmed release floors and private settings",
     scheduleSource: schedule ? "applied" : "replay", mode: fetchProviders ? "providers" : "cached-replay", summary, reviews, catalogues, predictions };
 }
 

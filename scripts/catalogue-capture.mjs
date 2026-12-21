@@ -35,13 +35,13 @@ export function captureRun() {
         console.warn("Cannot bind shadow import", error.code ?? error.name);
       }
     },
-    observe(showId, match, result, payload) {
+    observe(showId, match, result, payload, selection) {
       if (failed) return;
       try {
         observations.push({
           showId, confidence: match.confidence, events: eventDigest(match.rows),
           sources: result?.sources ?? {}, errors: result?.errors.length ?? 0,
-          candidate: payload ? releaseSummary(payload) : null,
+          selection, candidate: payload ? releaseSummary(payload) : null,
         });
       } catch (error) {
         failed = true;
