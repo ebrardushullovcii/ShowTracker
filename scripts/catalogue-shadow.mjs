@@ -36,6 +36,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
   if (capture.deltaDigest !== digest(deltas)) throw Error("Wrong delta export");
   const run = db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
   if (run?.id !== runId || !run.finished_at || run.scanned_items === 0) throw Error("Missing or stale capture");
+  const { catalogueCanary } = JSON.parse(run.summary_json);
   const library = getLibraryItems(db);
   if (digest(library) !== capture.libraryDigest) throw Error("Library changed after capture");
   const items = library.filter(i => i.media_type !== "movie").map(i => applyManualProviderLink(db, i));
@@ -160,7 +161,8 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
       }
       if (changed.size || boundaries.length) review.changes.push({ ...subject, cases, boundaries });
     }
-    if (differs || disagreement || catalogue.holds.length || review.changes.length) {
+    const selected = catalogueCanary?.mode === "shared" && catalogueCanary.tmdbId === show.tmdb_id;
+    if (selected || differs || disagreement || catalogue.holds.length || review.changes.length) {
       // Retain the evidence needed to investigate even if a later fetch
       // reschedules the episode or deletes it from SQLite.
       const nearby = match.rows.filter(row => Math.abs(row.air_timestamp - now) <= 9 * 86400000)
@@ -171,7 +173,7 @@ export function compareRun(db, capture, deltas, schedule, supersededShowIds = []
         catalogueDiff: differs, legacyDisagreement: disagreement });
     }
   }
-  return { runId, now, simulation: "Imported progress and active Home predicate, excluding concurrent detail writes, aggregate repairs, confirmed release floors and private settings",
+  return { runId, now, ...(catalogueCanary && { catalogueCanary }), simulation: "Imported progress and active Home predicate, excluding concurrent detail writes, aggregate repairs, confirmed release floors and private settings",
     scheduleSource: schedule ? "applied" : "replay", mode: fetchProviders ? "providers" : "cached-replay", summary, reviews, catalogues, predictions };
 }
 

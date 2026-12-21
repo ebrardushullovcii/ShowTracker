@@ -34,7 +34,7 @@
     "schedule-confidence:dev:workflow": "node --no-warnings=ExperimentalWarning scripts/schedule-confidence.mjs validate-dev-workflow --deltas .schedule-confidence/dev-convex-deltas.json --audit .schedule-confidence/dev-audit-report.json",
     "schedule-confidence:validate": "node --no-warnings=ExperimentalWarning scripts/schedule-confidence.mjs validate-fixtures",
     "test:schedule-confidence": "tsx --test scripts/catalogue-shadow.test.mjs scripts/release-timing.test.mjs scripts/schedule-catalogue.test.mjs scripts/schedule-cache-prune.test.mjs",
-    "test:convex-io": "node --conditions=import --import tsx --test scripts/convex-io.test.mjs scripts/show-refresh.test.mjs lib/tracking/watched-episode-ranges.test.ts",
+    "test:convex-io": "node --conditions=import --import tsx --test scripts/catalogue-canary.test.mjs scripts/convex-io.test.mjs scripts/show-refresh.test.mjs lib/tracking/watched-episode-ranges.test.ts",
     "test:profile-stats": "playwright test scripts/profile-stats.spec.mjs --output=artifacts/profile-stats",
     "test:account-deletion": "node --conditions=import --import tsx --test scripts/account-deletion.test.mjs",
     "test:account-approval": "node --conditions=import --import tsx --test scripts/account-approval.test.mjs",
