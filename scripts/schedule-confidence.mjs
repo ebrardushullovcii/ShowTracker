@@ -4433,6 +4433,17 @@ async function reconcile(db, options = {}) {
   const items = getLibraryItems(db);
   options.capture?.bindLibrary(items);
   let changedFacts = 0;
+  const pendingCanary = [];
+  const canary = options.fetchProviders && options.capture && options.canary;
+  function store({ fact, item, match, providerResult }, selection) {
+    const selected = selection?.mode === "shared" ? { ...fact, releasedEpisodes: selection.count } : fact;
+    const stored = storeFactAndDelta(db, selected, item, Date.now(), {
+      scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
+    });
+    // Keep the original candidate for comparison with the actual exported delta.
+    options.capture?.observe(item.show_id, match, providerResult, selection?.mode === "shared" ? fact : stored.payload);
+    if (stored.changed) changedFacts++;
+  }
   let realProviderErrors = 0;
   let skippedStaticMissingProviders = 0;
 
@@ -4574,13 +4585,19 @@ async function reconcile(db, options = {}) {
       fact.releaseState = reconciledItem.watched_episodes_count < timed.released ? "available_now" : "upcoming";
       fact.timedReleaseAt = timed.episode.air_timestamp;
     }
-    const stored = storeFactAndDelta(db, fact, reconciledItem, Date.now(), {
-      scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
-    });
-    options.capture?.observe(item.show_id, match, providerResult, stored.payload);
-    if (stored.changed) {
-      changedFacts += 1;
+    const candidate = { fact, item: reconciledItem, match, providerResult };
+    if (canary && canary.isCanaryTitle(item)) pendingCanary.push(candidate);
+    else store(candidate);
+  }
+
+  let catalogueCanary;
+  if (canary) {
+    try {
+      catalogueCanary = canary.selectCatalogueCount(db, items, pendingCanary, nowMs, startedAt);
+    } catch (error) {
+      catalogueCanary = { mode: "legacy", reason: error.code ?? error.name };
     }
+    for (const candidate of pendingCanary) store(candidate, catalogueCanary);
   }
 
   const auditCount = db.prepare("SELECT COUNT(*) AS count FROM audit_issues").get().count;
@@ -4594,6 +4611,7 @@ async function reconcile(db, options = {}) {
   const summary = {
     runId,
     scannedItems: items.length,
+    ...(catalogueCanary && { catalogueCanary }),
     changedFacts,
     auditIssues: auditCount,
     realProviderErrors,
@@ -8965,8 +8983,17 @@ async function main() {
         }
       }
       const nowMs = flags.has("now-ms") ? Number(getFlag(flags, "now-ms", Date.now())) : Date.now();
+      let canary;
+      if (capture && flags.has("fetch-providers") && !flags.has("now-ms") &&
+          existsSync(path.join(path.dirname(dbPath), "enable-lupin-canary"))) {
+        try {
+          canary = await import("./catalogue-canary.mjs");
+        } catch (error) {
+          console.warn("Catalogue canary disabled for this run", error.code ?? error.name);
+        }
+      }
       const summary = await reconcile(db, {
-        capture, nowMs,
+        canary, capture, nowMs,
         fetchProviders: flags.has("fetch-providers"),
         mode: flags.has("fetch-providers") ? "providers" : "local",
       });
@@ -9109,7 +9136,9 @@ export {
   initDb, upsertLibraryItem, reconcile, rememberProviderCatalogue, buildFreshCatalogueCachePrunes,
   isUnconfirmedProviderPlaceholder, hydrateProviderEventsFromRealApis };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main().catch((error) => {
+// The optional resolver imports this module's pure helpers. Let module evaluation
+// finish before it loads, otherwise awaiting main here creates a cyclic await.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch((error) => {
   console.error(error instanceof Error ? error.message : error);
   if (error?.details) {
     console.error(JSON.stringify(error.details, null, 2));
