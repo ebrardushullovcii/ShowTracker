@@ -3205,9 +3205,12 @@ function convexDeltaStorageKey(canonicalKey, showId) {
 }
 
 function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
-  const clearStaleEpisodeSignal = shouldClearStaleEpisodeSignal(item, fact);
-  const scheduleCacheMaintenance = shouldRefreshScheduleCacheFromFact(item, fact);
-  const projectionRepair = buildProjectionRepairFromFact(item, fact);
+  const viewers = options.viewers ?? [item];
+  const clearStaleEpisodeSignal = viewers.some(v => shouldClearStaleEpisodeSignal(v, fact));
+  const scheduleCacheMaintenance = viewers.some(v => shouldRefreshScheduleCacheFromFact(v, fact));
+  // Legacy projection repair may substitute a viewer-specific count. A shared
+  // fact instead refreshes the projections against its own verified count.
+  const projectionRepair = options.viewers ? null : buildProjectionRepairFromFact(item, fact);
   const deltaStorageKey = convexDeltaStorageKey(fact.canonicalKey, item.show_id);
   const existingDelta = db
     .prepare(
@@ -3219,10 +3222,12 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
       ? parseJsonField(existingDelta.payload_json, {})
       : {};
   const feedProjectionRepair =
-    item.projection_needs_repair === 1 ||
+    viewers.some(v => v.projection_needs_repair === 1) ||
+    (options.viewers && viewers.some(v => v.remaining_episodes != null &&
+      Math.max(0, fact.releasedEpisodes - v.watched_episodes_count) !== v.remaining_episodes)) ||
     existingPendingPayload.feedProjectionRepair === true;
   const trackingAggregateRepair =
-    shouldRepairTrackingAggregatesFromAnchors(item) ||
+    viewers.some(shouldRepairTrackingAggregatesFromAnchors) ||
     existingPendingPayload.trackingAggregateRepair === true;
   const scheduleCacheProviderPrunes = options.scheduleCacheProviderPrunes ?? [];
   const hasScheduleCacheProviderPrunes = scheduleCacheProviderPrunes.length > 0;
@@ -3302,7 +3307,14 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   delete stablePayload.projectionRepair;
   delete stablePayload.feedProjectionRepair;
   delete stablePayload.trackingAggregateRepair;
-  const checksum = hashJson(stablePayload);
+  // Migrate an unchanged legacy checksum in place. Re-exporting every show
+  // solely because the hash format changed would re-signal old backlogs.
+  const legacyChecksum = hashJson(stablePayload);
+  const sharedPayload = { ...stablePayload };
+  delete sharedPayload.simulatedProjection;
+  const sharedChecksum = hashJson(sharedPayload);
+  if (options.viewers) delete stablePayload.simulatedProjection;
+  const checksum = options.viewers ? sharedChecksum : legacyChecksum;
   const deltaChecksum =
     clearStaleEpisodeSignal ||
     hasScheduleCacheProviderPrunes ||
@@ -3328,7 +3340,7 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   const previousFact = db
     .prepare("SELECT checksum FROM release_facts WHERE canonical_key = ?")
     .get(fact.canonicalKey);
-  const changed = previousFact?.checksum !== checksum;
+  const changed = previousFact?.checksum !== sharedChecksum && previousFact?.checksum !== legacyChecksum;
   const maintenanceAlreadyApplied =
     scheduleCacheMaintenance &&
     existingDelta?.checksum === deltaChecksum &&
@@ -3596,12 +3608,12 @@ function getTmdbSeasonNumbersToHydrate(details, item = null, options = {}) {
     rawSummaryReleasedEpisodes > declaredTotalEpisodes;
   const terminalBacklogRisk =
     isTerminalShow &&
-    (positiveIntegerOrNull(item?.remaining_episodes) !== null ||
+    (item?.needsHistory === true || positiveIntegerOrNull(item?.remaining_episodes) !== null ||
       // A previous bad completion can leave total == watched and no backlog.
       (positiveIntegerOrNull(item?.total_episodes) !== null &&
         declaredTotalEpisodes > item.total_episodes) ||
-      (positiveIntegerOrNull(item?.total_episodes) ?? 0) >
-        Math.max(0, positiveIntegerOrNull(item?.watched_episodes_count) ?? 0));
+      (item?.needsHistory === undefined && (positiveIntegerOrNull(item?.total_episodes) ?? 0) >
+        Math.max(0, positiveIntegerOrNull(item?.watched_episodes_count) ?? 0)));
   const regularSeasonNumbers =
     (options.forceCompleteRegularSeasonHydration === true ||
       terminalBacklogRisk ||
@@ -4433,6 +4445,10 @@ async function reconcile(db, options = {}) {
   const items = getLibraryItems(db);
   options.capture?.bindLibrary(items);
   let changedFacts = 0;
+  const shared = options.fetchProviders && options.capture && options.shared;
+  const groups = shared ? Map.groupBy(items.filter(i => i.media_type !== "movie"), i => i.show_id) : null;
+  const pending = new Map();
+  const sharedSummary = { selected: 0, changed: 0, preserved: 0, fallback: {}, providerReads: 0 };
   const pendingCanary = [];
   const canary = options.fetchProviders && options.capture && options.canary;
   function store({ fact, item, match, providerResult }, selection) {
@@ -4441,7 +4457,7 @@ async function reconcile(db, options = {}) {
       scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
     });
     // Keep the original candidate for comparison with the actual exported delta.
-    options.capture?.observe(item.show_id, match, providerResult, selection?.mode === "shared" ? fact : stored.payload);
+    options.capture?.observe(item.show_id, match, providerResult, selection?.mode === "shared" ? fact : stored.payload, selection);
     if (stored.changed) changedFacts++;
   }
   let realProviderErrors = 0;
@@ -4454,12 +4470,18 @@ async function reconcile(db, options = {}) {
     let reconciledItem = applyManualProviderLink(db, item);
     let providerResult = null;
     if (options.fetchProviders) {
-      providerResult = await hydrateProviderEventsFromRealApis(
-        db,
-        reconciledItem,
-        Date.now(),
-        nowMs
-      );
+      if (shared && !pending.has(item.show_id)) {
+        const group = groups.get(item.show_id);
+        const input = shared.sharedFetchInput(group.map(v => applyManualProviderLink(db, v)));
+        pending.set(item.show_id, { input, candidates: [], remaining: group.length });
+      }
+      const group = pending.get(item.show_id);
+      providerResult = group?.providerResult;
+      if (!providerResult) {
+        providerResult = await hydrateProviderEventsFromRealApis(db, group?.input ?? reconciledItem, Date.now(), nowMs);
+        if (group?.input) group.providerResult = providerResult;
+        if (shared) sharedSummary.providerReads++;
+      }
       if (providerResult.metadata) {
         reconciledItem = {
           ...reconciledItem,
@@ -4490,6 +4512,7 @@ async function reconcile(db, options = {}) {
     const match = findEventsForItem(db, reconciledItem);
     if (match.confidence === "missing_provider") {
       options.capture?.observe(item.show_id, match, providerResult, null);
+      if (shared) finish(item.show_id, null);
       if (!needsMissingProviderAudit(reconciledItem)) {
         skippedStaticMissingProviders += 1;
         continue;
@@ -4586,8 +4609,69 @@ async function reconcile(db, options = {}) {
       fact.timedReleaseAt = timed.episode.air_timestamp;
     }
     const candidate = { fact, item: reconciledItem, match, providerResult };
-    if (canary && canary.isCanaryTitle(item)) pendingCanary.push(candidate);
+    if (shared) finish(item.show_id, candidate);
+    else if (canary && canary.isCanaryTitle(item)) pendingCanary.push(candidate);
     else store(candidate);
+  }
+
+  function finish(showId, candidate) {
+    const group = pending.get(showId);
+    if (candidate) group.candidates.push(candidate);
+    if (--group.remaining) return;
+    pending.delete(showId);
+    const rows = group.candidates;
+    let decision = { mode: "legacy", reason: "missing-or-conflicting-match" };
+    if (group.input && rows.length === groups.get(showId).length) {
+      try {
+        decision = shared.selectSharedCatalogue(db, rows, nowMs, startedAt);
+      } catch (error) {
+        console.warn("Shared catalogue unavailable", error.code ?? error.name);
+        decision = { mode: "legacy", reason: "resolver-error" };
+      }
+    }
+    if (decision.mode !== "shared") {
+      const counts = sharedSummary.fallback;
+      counts[decision.reason] = (counts[decision.reason] ?? 0) + 1;
+      // A fallback still must not let the last viewer erase another viewer's
+      // history. With conflicting counts keep the snapshot until a clean run.
+      const prior = parseJsonField(rows[0]?.item.show_version, null)?.[1];
+      const conflicting = new Set(rows.map(r => r.fact.releasedEpisodes)).size > 1;
+      const belowHistory = rows.some(r => r.fact.releasedEpisodes < prior &&
+        r.fact.releasedEpisodes < r.item.watched_episodes_count);
+      if (conflicting || belowHistory) {
+        sharedSummary.preserved++;
+        for (const row of rows) {
+          const key = convexDeltaStorageKey(row.fact.canonicalKey, showId);
+          db.prepare("DELETE FROM convex_deltas WHERE canonical_key = ? AND applied_at IS NULL").run(key);
+          db.prepare("UPDATE release_facts SET checksum = '' WHERE canonical_key = ?").run(row.fact.canonicalKey);
+          options.capture.observe(showId, row.match, row.providerResult, row.fact, { ...decision, preserved: true });
+        }
+        return;
+      }
+      for (const row of rows) store(row, decision);
+      return;
+    }
+    sharedSummary.selected++;
+    if (decision.changed) sharedSummary.changed++;
+    const { fact, item, providerResult } = rows[0];
+    const viewers = rows.map(r => r.item);
+    const available = viewers.some(v => v.watched_episodes_count < decision.count);
+    const { aligned, ...selection } = decision;
+    const events = aligned ?? fact;
+    const selected = {
+      ...fact, ...aligned, releasedEpisodes: decision.count, totalEpisodes: decision.total,
+      releaseState: available && events.latestReleased ? "available_now" : events.nextScheduled ? "upcoming" : "caught_up",
+    };
+    const stored = storeFactAndDelta(db, selected, item, Date.now(), {
+      viewers, scheduleCacheProviderPrunes: providerResult.scheduleCacheProviderPrunes,
+    });
+    if (stored.changed) changedFacts++;
+    for (const row of rows) {
+      const repair = buildProjectionRepairFromFact(row.item, row.fact);
+      const legacy = repair ? { ...row.fact, releasedEpisodes: repair.providerReleasedEpisodes,
+        totalEpisodes: repair.providerTotalEpisodes } : row.fact;
+      options.capture.observe(showId, row.match, row.providerResult, legacy, selection);
+    }
   }
 
   let catalogueCanary;
@@ -4612,6 +4696,7 @@ async function reconcile(db, options = {}) {
     runId,
     scannedItems: items.length,
     ...(catalogueCanary && { catalogueCanary }),
+    ...(shared && { sharedCatalogue: sharedSummary }),
     changedFacts,
     auditIssues: auditCount,
     realProviderErrors,
@@ -8983,8 +9068,16 @@ async function main() {
         }
       }
       const nowMs = flags.has("now-ms") ? Number(getFlag(flags, "now-ms", Date.now())) : Date.now();
-      let canary;
-      if (capture && flags.has("fetch-providers") && !flags.has("now-ms") &&
+      let canary, shared;
+      const nightly = capture && flags.has("fetch-providers") && !flags.has("now-ms");
+      if (nightly && existsSync(path.join(path.dirname(dbPath), "enable-shared-catalogue"))) {
+        try {
+          shared = await import("./shared-catalogue.mjs");
+        } catch (error) {
+          console.warn("Shared catalogue disabled for this run", error.code ?? error.name);
+        }
+      }
+      if (!shared && nightly &&
           existsSync(path.join(path.dirname(dbPath), "enable-lupin-canary"))) {
         try {
           canary = await import("./catalogue-canary.mjs");
@@ -8993,7 +9086,7 @@ async function main() {
         }
       }
       const summary = await reconcile(db, {
-        canary, capture, nowMs,
+        shared, canary, capture, nowMs,
         fetchProviders: flags.has("fetch-providers"),
         mode: flags.has("fetch-providers") ? "providers" : "local",
       });
