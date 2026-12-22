@@ -277,7 +277,18 @@ test("the same day and turn give the same page; a refresh leads with something e
   const refreshed = await page(1, [first.map((item) => item.key)]);
   assert.notDeepEqual(titles(refreshed), titles(first));
   const seenBefore = new Set(first.map((item) => item.key));
-  assert.ok(refreshed.slice(0, 10).filter((item) => seenBefore.has(item.key)).length <= 3);
+  const firstRepeat = refreshed.findIndex((item) => seenBefore.has(item.key));
+  assert.ok(firstRepeat === -1 || firstRepeat >= 15, "new picks lead a refreshed page");
+  assert.equal(
+    refreshed.slice(Math.max(firstRepeat, 0)).every((item) => firstRepeat === -1 || seenBefore.has(item.key)),
+    true,
+    "earlier picks only fill what is left"
+  );
+  // With nothing new left, the earlier picks return rather than leaving the page empty.
+  const small = profileOf([seed("tv:1")]);
+  const only = { lists: { "tv:1": [title("tv", 10), title("tv", 11)] } };
+  const again = await start(small, only, { tab: "tv", turn: 1, recentlyShown: [["tmdb:tv:11"], ["tmdb:tv:10"]] }).nextRound();
+  assert.deepEqual(titles(again.items), ["tv 11", "tv 10"]);
 });
 
 test("more pages keep coming from the rest of the library without repeating", async () => {

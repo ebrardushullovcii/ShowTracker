@@ -246,6 +246,15 @@ export function createForYouSession(options: ForYouSessionOptions) {
   let tvAnimeWeight = 0;
   const pool = new Map<string, PoolEntry>();
   const titles = new Map<string, string>();
+  // Names of the viewer's own titles, learned from provider lists when the
+  // library rows do not carry them.
+  const seedTitles = new Map<string, string>();
+  const noteSeedTitle = (show: NormalizedShow) => {
+    if (show.mediaType === "anime" || !show.tmdbId) return null;
+    const key = `${show.mediaType}:${show.tmdbId}`;
+    if (seeds.has(key) && show.title) seedTitles.set(key, show.title);
+    return key;
+  };
   const affinity: GenreAffinity = new Map();
   let affinityTotal = 0;
   const bucketWeight: Record<Bucket, number> = { tv: 0, anime: 0, movie: 0 };
@@ -255,7 +264,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
   const batches = options.recentlyShown ?? [];
   batches.forEach((batch, index) => {
     const age = batches.length - 1 - index;
-    for (const key of batch) seenFactor.set(key, age === 0 ? 0.5 : age === 1 ? 0.65 : 0.8);
+    // Among titles shown before, the ones seen longest ago return first.
+    for (const key of batch) seenFactor.set(key, age === 0 ? 0.25 : age === 1 ? 0.4 : 0.6);
   });
   let fetchRound = 0;
   let floor = 0;
@@ -308,6 +318,7 @@ export function createForYouSession(options: ForYouSessionOptions) {
   const addCandidate = (candidate: SourceCandidate, sourceKey: string, contribution: number, negative: boolean) => {
     const { show, signals } = candidate;
     if (show.mediaType === "tv" && show.tmdbId) animeTitles.set(`tv:${show.tmdbId}`, signals.japaneseAnimation);
+    noteSeedTitle(show);
     if (!show.posterUrl) return;
     const bucket = bucketOf(show, signals.japaneseAnimation);
     let key = candidateKey(show);
@@ -472,8 +483,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
           return;
         }
         audience.candidates.forEach((watched, rank) => {
-          if (!watched.show.tmdbId) return;
-          const key = `${watched.show.mediaType}:${watched.show.tmdbId}`;
+          const key = noteSeedTitle(watched.show);
+          if (!key) return;
           const state = seeds.get(key);
           if (state) addCandidate(candidate, key, Math.sqrt(state.weight) * rankDecay(rank), false);
           const dropped = avoided.get(key);
@@ -523,7 +534,7 @@ export function createForYouSession(options: ForYouSessionOptions) {
     }
     if (!lead) return { reason: entry.support.has(TRENDING_KEY) ? { kind: "trending" } : null, lead: TRENDING_KEY };
     const state = seeds.get(lead);
-    const title = state?.seed.title || seedMeta.get(lead)?.title;
+    const title = state?.seed.title || seedMeta.get(lead)?.title || seedTitles.get(lead);
     return { reason: state && title ? { kind: "seed", title, relation: state.seed.relation } : null, lead };
   };
 
@@ -550,18 +561,25 @@ export function createForYouSession(options: ForYouSessionOptions) {
     const taken = new Set<string>();
     const adjusted = (item: (typeof ranked)[number]) =>
       item.score * 0.8 ** leads.slice(-6).filter((lead) => lead === item.lead).length;
+    // After a refresh, titles from recent pages wait until nothing new is left.
+    let repeats = false;
     while (items.length < limit) {
       let best: (typeof ranked)[number] | null = null;
       const bestByBucket = new Map<Bucket, (typeof ranked)[number]>();
       for (const item of ranked) {
         if (taken.has(item.entry.key) || (leadCount.get(item.lead) ?? 0) >= MAX_LEADS_PER_SEED) continue;
+        if (!repeats && seenFactor.has(item.entry.key)) continue;
         const value = adjusted(item);
         if (value < floor) continue;
         if (!best || value > adjusted(best)) best = item;
         const leader = bestByBucket.get(item.entry.bucket);
         if (!leader || value > adjusted(leader)) bestByBucket.set(item.entry.bucket, item);
       }
-      if (!best) break;
+      if (!best) {
+        if (repeats || seenFactor.size === 0) break;
+        repeats = true;
+        continue;
+      }
       // The strongest pick leads. Once a kind is a whole place short of the
       // viewer's own split between shows, anime and movies it goes next,
       // unless that would put a much weaker pick ahead of a strong one.
