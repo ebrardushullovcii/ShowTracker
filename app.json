@@ -4,7 +4,7 @@
     "description": "Track shows, anime, and movies across web and mobile.",
     "slug": "showtracker",
     "scheme": "showtracker",
-    "version": "0.1.9",
+    "version": "0.1.10",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -65,7 +65,12 @@
         ]
       },
       "infoPlist": {
-        "UIViewControllerBasedStatusBarAppearance": true
+        "UIViewControllerBasedStatusBarAppearance": true,
+        "UISupportedInterfaceOrientations": [
+          "UIInterfaceOrientationPortrait",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight"
+        ]
       },
       "config": {
         "usesNonExemptEncryption": false

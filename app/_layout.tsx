@@ -92,6 +92,8 @@ function RootLayoutContent() {
                   gestureEnabled: true,
                   fullScreenGestureEnabled: false,
                   animationMatchesGesture: Platform.OS === "ios",
+                  // Trailers may turn with the phone (useFillsScreen). Nothing else does.
+                  orientation: Platform.OS === "web" ? undefined : "portrait",
                   contentStyle: Platform.OS === "ios" ? { backgroundColor: "#09090b" } : undefined,
                 }}
               >

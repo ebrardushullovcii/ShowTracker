@@ -4,9 +4,11 @@ import { Platform, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useTabReselect } from "@/hooks/use-tab-reselect";
+import { useTabBarHidden } from "@/lib/navigation/tab-bar";
 
 export default function TabsLayout() {
   const reselect = useTabReselect();
+  const hidden = useTabBarHidden();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
@@ -35,7 +37,7 @@ export default function TabsLayout() {
         screenOptions={{
           headerShown: false,
           tabBarHideOnKeyboard: true,
-          tabBarStyle: isDesktop
+          tabBarStyle: isDesktop || hidden
             ? { display: "none" }
             : {
                 backgroundColor: "#09090b",

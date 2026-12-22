@@ -12,7 +12,7 @@ import { LikedTrailers } from "@/components/trailers/LikedTrailers";
 import type { TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPager, type TrailerPagerHandle } from "@/components/trailers/TrailerPager";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
-import { useHiddenStatusBar } from "@/hooks/use-hidden-status-bar";
+import { useFillsScreen } from "@/hooks/use-fills-screen";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import {
   useTrailerLibrary,
@@ -37,6 +37,11 @@ const SCOPE_STORAGE_KEY = "showtracker.trailers.tab.v1";
 
 /** Height of the title row, below the status bar. */
 const BAR = 52;
+
+/** Lower than this and wider than tall is a phone held sideways. */
+const SIDEWAYS_UNDER = 500;
+/** What is turned by hand is touched. A low browser window on a desktop is not. */
+const IN_HAND = Platform.OS !== "web" || (typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
 
 /** In an app, taking a view out of the layout takes its web views down with it. */
 const HIDDEN = Platform.OS === "web" ? ({ display: "none" } as const) : ({ ...StyleSheet.absoluteFillObject, opacity: 0 } as const);
@@ -86,7 +91,6 @@ export function TrailersScreen() {
   const [likedPlayback, setLikedPlayback] = useState<{ items: TrailerFeedItem[]; index: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [full, setFull] = useState(false);
-  useHiddenStatusBar(full);
 
   // The tab they used last opens first.
   const [scope, setScope] = useState<TrailerScope | null>(null);
@@ -109,9 +113,13 @@ export function TrailersScreen() {
   const library = useTrailerLibrary();
   const pager = useRef<TrailerPagerHandle>(null);
 
+  const playingLiked = view === "liked" && likedPlayback !== null;
+  const picture = (view === "feed" && feed.status === "ready") || playingLiked;
+  // With a trailer in front, turning the phone fills the screen with it, and turning it back brings the page back.
+  const sideways = IN_HAND && picture && size !== null && size.width > size.height && size.height < SIDEWAYS_UNDER;
+  useFillsScreen({ turns: focused && pathname === "/trailers" && picture, fills: focused && sideways });
   const chrome = useMemo(
     () => ({
-      inset: insets.top,
       top: insets.top + BAR,
       // iOS draws its tab bar over the page. Elsewhere the bar sits below it.
       bottom: Platform.OS === "ios" ? Math.max(insets.bottom, 84) : desktop ? 24 : 4,
@@ -215,8 +223,6 @@ export function TrailersScreen() {
     }, [showLiked, view])
   );
 
-  const playingLiked = view === "liked" && likedPlayback !== null;
-  const picture = (view === "feed" && feed.status === "ready") || playingLiked;
   const compact = (size?.width ?? windowWidth) < 480;
 
   return (
@@ -246,6 +252,7 @@ export function TrailersScreen() {
                 items={feedItems}
                 size={size}
                 chrome={chrome}
+                sideways={sideways}
                 visible={!playingLiked}
                 playing={feedPlaying}
                 muted={sound.muted}
@@ -300,6 +307,7 @@ export function TrailersScreen() {
                 items={likedPlayback.items}
                 size={size}
                 chrome={chrome}
+                sideways={sideways}
                 visible
                 playing={inFront}
                 muted={sound.muted}
@@ -324,8 +332,8 @@ export function TrailersScreen() {
             )
           ) : null}
 
-          {full && Platform.OS !== "ios" ? <StatusBar hidden animated /> : null}
-          {full ? null : (
+          {sideways && Platform.OS === "android" ? <StatusBar hidden animated /> : null}
+          {full || sideways ? null : (
             <>
               {picture ? (
                 <LinearGradient

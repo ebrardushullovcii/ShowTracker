@@ -55,7 +55,9 @@ type TrailerPagerProps = {
   feed?: string;
   items: TrailerFeedItem[];
   size: { width: number; height: number };
-  chrome: { top: number; bottom: number; inset: number };
+  chrome: { top: number; bottom: number };
+  /** A phone held sideways: every page is only its picture. */
+  sideways: boolean;
   /** The pager is the view being looked at. Players stay loaded while it is. */
   visible: boolean;
   /** The screen is in front and the app is active: the page on screen plays. */
@@ -217,6 +219,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     items,
     size,
     chrome,
+    sideways,
     visible,
     playing,
     muted,
@@ -321,8 +324,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
   const layout = useMemo(
-    () => getTrailerLayout({ width, height, ...chrome }),
-    [chrome, height, width]
+    () => getTrailerLayout({ width, height, ...chrome, sideways }),
+    [chrome, height, sideways, width]
   );
   const pages = items.length + (tail === "none" ? 0 : 1);
   // In the apps a few players go from page to page. A browser starts one quickly
@@ -379,13 +382,16 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   );
   useImperativeHandle(ref, () => ({ scrollToTop: () => goTo(0) }), [goTo]);
 
-  // Start on the requested page, and stay on the same page when the window is resized.
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      list.current?.scrollToOffset({ offset: current.current * height, animated: false });
-    });
+  // Start on the requested page, and stay on the same page when the window is
+  // resized or the phone is turned. At once, so no other page flashes by, and again
+  // when the pages have their new size.
+  useLayoutEffect(() => {
+    const stay = () => list.current?.scrollToOffset({ offset: current.current * height, animated: false });
+    offset.value = current.current * height;
+    stay();
+    const frame = requestAnimationFrame(stay);
     return () => cancelAnimationFrame(frame);
-  }, [height]);
+  }, [height, offset]);
 
   useEffect(() => {
     onIndexChange?.(index);
@@ -541,6 +547,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       muted={muted}
       liked={likedKeys.has(item.key)}
       tracked={trackedStates.get(item.key)}
+      canExpand={!!desktop}
       full={full && page === index}
       onFullChange={onFullChange}
       onHoldChange={setHeld}
@@ -602,7 +609,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         // Ahead of the pages, so behind them: each page leaves its picture frame open.
         ListHeaderComponent={
           staged && visible ? (
-            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} full={full} muted={muted} onEnded={runShort} />
+            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} muted={muted} onEnded={runShort} />
           ) : null
         }
         renderScrollComponent={renderScroller}
