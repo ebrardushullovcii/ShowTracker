@@ -9,6 +9,9 @@ export function getTrackedCardHeight(width: number, columns: number) {
   return Math.round(Math.max(240, Math.min(360, cellWidth + 76)));
 }
 
+// FlashList does not redraw a card that only changed position. A list with a
+// stable renderItem passes its data as extraData, or moved cards keep this
+// spacing, and any rank badge, from where they were before.
 export function getPosterGridCellStyle(index: number, columns: number) {
   const column = index % columns;
   // FlashList gives each column an equal slot. Distribute the gap across
