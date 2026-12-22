@@ -91,7 +91,7 @@ const CONFIRM_MS = 60;
  * In a browser every page brings its own player. The one they came from keeps its
  * player until it is out of sight, and the next one's is loaded once this page has settled.
  */
-const SETTLED_MS = 700;
+const SETTLED_MS = 1100;
 /** This close, it is no longer moving fast enough for anything else to move against it. */
 const ARRIVING = 0.06;
 /** How what is on a page hangs on to it: softly, with a small bounce as it arrives. */

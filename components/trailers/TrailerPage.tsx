@@ -18,6 +18,7 @@ import {
 import Animated, {
   FadeIn,
   FadeOut,
+  interpolate,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -108,19 +109,19 @@ const HAND_OVER_MS = 8000;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
 /** The key art making way for the picture once a page has arrived: unhurried, with a small bounce at the end. */
-const SETTLE = { mass: 1, stiffness: 85, damping: 13.5 };
+const SETTLE = { mass: 1, stiffness: 85, damping: 12 };
 /** The time line fades in once the art is in its place, so it never lies across it. */
 const LINE_FROM = 0.97;
 const LINE_MS = 220;
-/** A page's words are there for the page on screen. Further off than this they are fading, so they never meet the ones above. */
-const WORDS_FADE = { from: 0.4, to: 0.8 };
+/** On a page that is leaving the words dim, and are gone before they reach the bar at the top. Shares of a page, and what is left of them there. */
+const WORDS_FADE = { away: [0.35, 0.65, 0.9], left: [1, 0.45, 0] };
 /** How much of the pull each part of a page gives in to. The buttons are the loosest. */
-const GIVE = { line: 0.07, words: 0.12, buttons: 0.19 };
-const GIVE_MAX = 44;
+const GIVE = { line: 0.07, words: 0.15, buttons: 0.24 };
+const GIVE_MAX = 52;
 /** The picture is a touch larger on its way, and comes to its size as it lands. */
 const PICTURE_ZOOM = 0.08;
-/** A swipe has carried a page off the screen by then. */
-const GONE_MS = 500;
+/** A swipe has carried a page off the screen by then. A browser clears up on the same thread it moves things on, so there it waits for the next page to have opened. */
+const GONE_MS = Platform.OS === "web" ? 900 : 500;
 const BURST = 110;
 /** Room for the time line and buttons under a picture that fills a wide screen. */
 const WIDE_FULL_BAR = 64;
@@ -464,7 +465,7 @@ export const TrailerPage = memo(function TrailerPage({
     words.value = withTiming(held ? 0 : 1, { duration: 160 });
   }, [held, words]);
   const wordsStyle = useAnimatedStyle(() => ({
-    opacity: words.value * Math.min(1, Math.max(0, (WORDS_FADE.to - away.value) / (WORDS_FADE.to - WORDS_FADE.from))),
+    opacity: words.value * interpolate(away.value, WORDS_FADE.away, WORDS_FADE.left, "clamp"),
   }));
 
   const [burst, setBurst] = useState<{ x: number; y: number; tilt: number } | null>(null);
@@ -687,7 +688,7 @@ export const TrailerPage = memo(function TrailerPage({
         pointerEvents={handedOver ? "auto" : "none"}
         style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !full ? 16 : 0 }, frameBox]}
       >
-        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted} touchable={handedOver} /> : null}
+        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted || leaving} touchable={handedOver} /> : null}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
           {backdropUrl ? (
             <Animated.Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={[StyleSheet.absoluteFill, pictureStyle]} />
