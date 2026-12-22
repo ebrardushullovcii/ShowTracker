@@ -310,6 +310,38 @@ test("For You finishes ties, skips invalid and duplicate seeds, and respects acc
   }, {}), /Sign in/);
 });
 
+test("For You's inputs carry title, year and last activity without reading anything extra", async () => {
+  const base = librarySeed().feedProjections[0];
+  const rows = [
+    { title: "Dated", tmdbId: 21, firstAired: "2019-04-07", lastWatchedAt: 500, watchedEpisodesCount: 3, totalEpisodes: 10 },
+    { title: "No date", mediaType: "movie", tmdbId: 22, firstAired: undefined, status: "plan_to_watch", lastWatchedAt: 400, watchedEpisodesCount: 0, totalEpisodes: 1 },
+    { title: "Bad date", mediaType: "anime", tmdbId: undefined, anilistId: 23, firstAired: "TBA", status: "completed", lastWatchedAt: 300, watchedEpisodesCount: 12, totalEpisodes: undefined },
+  ].map((row, i) => ({ ...base, ...row, _id: `p${i}`, _creationTime: i + 1 }));
+  const { instance, ctx } = recommendationFixture(rows);
+  const tracked = await getTrackedIds._handler(ctx, {});
+  assert.equal(instance.reads.feedProjections, 3);
+  assert.deepEqual(
+    tracked.map(({ title, year, lastWatchedAt, status }) => ({ title, year, lastWatchedAt, status })),
+    [
+      { title: "Dated", year: 2019, lastWatchedAt: 500, status: base.status },
+      { title: "No date", year: null, lastWatchedAt: 400, status: "plan_to_watch" },
+      { title: "Bad date", year: null, lastWatchedAt: 300, status: "completed" },
+    ]
+  );
+  const recent = await getRecommendationSeedsByMedia._handler(ctx, { limitPerType: 5 });
+  assert.deepEqual(recent.tv, [{
+    id: "tmdb:tv:21", tmdbId: 21, anilistId: base.anilistId, malId: base.malId, mediaType: "tv", title: "Dated",
+    status: base.status, watchedEpisodesCount: 3, totalEpisodes: 10, year: 2019, lastWatchedAt: 500,
+  }]);
+  assert.deepEqual(
+    recent.anime.map(({ title, status, totalEpisodes, year }) => ({ title, status, totalEpisodes, year })),
+    [{ title: "Bad date", status: "completed", totalEpisodes: null, year: null }]
+  );
+  // A watchlist entry nobody started is still not recent activity.
+  assert.deepEqual(recent.movie, []);
+  assert.equal(instance.writes, 0);
+});
+
 function profileFixture() {
   const seed = librarySeed();
   seed.users = [{ _id: "u" }];

@@ -122,6 +122,11 @@ export type TmdbMedia = {
   backdrop_path?: string | null;
   genre_ids?: number[];
   vote_average?: number;
+  vote_count?: number;
+  popularity?: number;
+  original_language?: string;
+  origin_country?: string[];
+  adult?: boolean;
   first_air_date?: string;
   release_date?: string;
 };
@@ -685,6 +690,144 @@ export async function getSimilarTv(
     .map((item) => normalizeTmdbMedia(item));
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;
+}
+
+// What list endpoints say about a title beyond its card: enough to judge it
+// as a recommendation without another request per title.
+export type TmdbCandidateSignals = {
+  genreIds: number[];
+  voteAverage: number;
+  voteCount: number;
+  popularity: number;
+  originalLanguage?: string;
+  originCountry?: string[];
+};
+
+export type TmdbCandidate = {
+  show: NormalizedShow;
+  signals: TmdbCandidateSignals;
+};
+
+export type TmdbSeedRecommendations = {
+  // Only the first page carries the seed itself.
+  seed: (TmdbCandidateSignals & { title: string; year?: number }) | null;
+  candidates: TmdbCandidate[];
+  totalPages: number;
+};
+
+function toTmdbCandidates(results: TmdbMedia[] | undefined, mediaType: "tv" | "movie") {
+  const candidates: TmdbCandidate[] = [];
+  for (const item of results ?? []) {
+    if (item.media_type === "person" || item.adult || !item.id) continue;
+    candidates.push({
+      show: normalizeTmdbMedia({ ...item, media_type: mediaType }),
+      signals: {
+        genreIds: item.genre_ids ?? [],
+        voteAverage: item.vote_average ?? 0,
+        voteCount: item.vote_count ?? 0,
+        popularity: item.popularity ?? 0,
+        originalLanguage: item.original_language,
+        originCountry: item.origin_country,
+      },
+    });
+  }
+  return candidates;
+}
+
+const recommendationCacheTtlMs = 60 * 60 * 1000;
+
+// TMDB's "recommendations" follow what viewers of a title also watched. Its
+// "similar" list only matches genres and keywords, so it is not used here.
+export async function getTmdbSeedRecommendations(
+  mediaType: "tv" | "movie",
+  id: number,
+  page = 1,
+  options?: RequestOptions
+): Promise<TmdbSeedRecommendations> {
+  const cacheKey = `tmdb-seed-recommendations:${mediaType}:${id}:${page}`;
+  const cached = getCached<TmdbSeedRecommendations>(cacheKey);
+  if (cached) return cached;
+
+  let result: TmdbSeedRecommendations;
+  if (page === 1) {
+    const details = await request<
+      TmdbShowDetails & {
+        vote_count?: number;
+        popularity?: number;
+        original_language?: string;
+        origin_country?: string[];
+        recommendations?: TmdbSearchResult;
+      }
+    >(`/${mediaType}/${id}`, { append_to_response: "recommendations" }, options);
+    const year = Number((details.first_air_date ?? details.release_date ?? "").slice(0, 4));
+    result = {
+      seed: {
+        title: details.name ?? details.title ?? "",
+        year: Number.isFinite(year) && year > 0 ? year : undefined,
+        genreIds: details.genres?.map((genre) => genre.id) ?? [],
+        voteAverage: details.vote_average ?? 0,
+        voteCount: details.vote_count ?? 0,
+        popularity: details.popularity ?? 0,
+        originalLanguage: details.original_language,
+        originCountry: details.origin_country,
+      },
+      candidates: toTmdbCandidates(details.recommendations?.results, mediaType),
+      totalPages: details.recommendations?.total_pages ?? 1,
+    };
+  } else {
+    const data = await request<TmdbSearchResult>(
+      `/${mediaType}/${id}/recommendations`,
+      { page },
+      options
+    );
+    result = {
+      seed: null,
+      candidates: toTmdbCandidates(data.results, mediaType),
+      totalPages: data.total_pages,
+    };
+  }
+  setCached(cacheKey, result, recommendationCacheTtlMs);
+  return result;
+}
+
+export async function getTmdbTrendingCandidates(
+  mediaType: "tv" | "movie",
+  options?: RequestOptions
+): Promise<TmdbCandidate[]> {
+  const cacheKey = `tmdb-trending-candidates:${mediaType}`;
+  const cached = getCached<TmdbCandidate[]>(cacheKey);
+  if (cached) return cached;
+  const data = await request<TmdbSearchResult>(`/trending/${mediaType}/week`, { page: 1 }, options);
+  const candidates = toTmdbCandidates(data.results, mediaType);
+  setCached(cacheKey, candidates, recommendationCacheTtlMs);
+  return candidates;
+}
+
+// Titles of one kind that many people have watched and rated highly, most
+// rated first. The same lists for every viewer, so they cache well.
+const ACCLAIMED_FILTERS = {
+  tv: { "vote_average.gte": 7.6, "vote_count.gte": 600, without_genres: "10763,10764,10766,10767" },
+  anime: { "vote_average.gte": 7.6, "vote_count.gte": 300, with_genres: 16, with_original_language: "ja" },
+  movie: { "vote_average.gte": 7.4, "vote_count.gte": 3000 },
+} as const;
+
+export async function getTmdbAcclaimedCandidates(
+  kind: keyof typeof ACCLAIMED_FILTERS,
+  page = 1,
+  options?: RequestOptions
+): Promise<TmdbCandidate[]> {
+  const cacheKey = `tmdb-acclaimed-candidates:${kind}:${page}`;
+  const cached = getCached<TmdbCandidate[]>(cacheKey);
+  if (cached) return cached;
+  const mediaType = kind === "movie" ? "movie" : "tv";
+  const data = await request<TmdbSearchResult>(
+    `/discover/${mediaType}`,
+    { ...ACCLAIMED_FILTERS[kind], sort_by: "vote_count.desc", include_adult: "false", page },
+    options
+  );
+  const candidates = toTmdbCandidates(data.results, mediaType);
+  setCached(cacheKey, candidates, recommendationCacheTtlMs);
+  return candidates;
 }
 
 export { request as requestTmdb };
