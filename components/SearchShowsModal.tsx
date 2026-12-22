@@ -13,6 +13,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { Ionicons } from "@expo/vector-icons";
 import { BrandLoader } from "@/components/BrandLoader";
+import { selectionFeedback } from "@/lib/feedback";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { toHttpsImageUrl } from "@/lib/image-url";
 
@@ -37,20 +38,18 @@ function ShowItemRow({
   show,
   isAlreadyInList,
   first, last,
-  isAdding,
   onPress,
 }: {
   show: WatchlistShow;
   isAlreadyInList: boolean;
   first: boolean;
   last: boolean;
-  isAdding: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       onPress={onPress}
-      disabled={isAlreadyInList || isAdding}
+      disabled={isAlreadyInList}
       accessibilityRole="button"
       accessibilityLabel={
         isAlreadyInList
@@ -95,9 +94,7 @@ function ShowItemRow({
       </View>
 
       {/* Status */}
-      {isAdding ? (
-        <BrandLoader micro />
-      ) : isAlreadyInList ? (
+      {isAlreadyInList ? (
         <View className="h-6 w-6 items-center justify-center rounded-full bg-success">
           <Ionicons name="checkmark" size={14} color="#fff" />
         </View>
@@ -110,7 +107,8 @@ function ShowItemRow({
 
 export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: SearchShowsModalProps) {
   const [query, setQuery] = useState("");
-  const [addingShowId, setAddingShowId] = useState<string | null>(null);
+  // Tapped here: on the list from then on, and saved behind it.
+  const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const [addError, setAddError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -151,7 +149,7 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
     if (visible === false) {
       setQuery("");
       setAddError(null);
-      setAddingShowId(null);
+      setAdded(new Set());
       setVisibleCount(ITEMS_PER_PAGE);
       setIsLoadingMore(false);
       isMomentumLatchRef.current = false;
@@ -165,15 +163,15 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
 
   const handleAddShow = useCallback(async (show: WatchlistShow) => {
     setAddError(null);
-    setAddingShowId(show.id);
+    setAdded((current) => new Set(current).add(show.id));
+    selectionFeedback();
 
     try {
       await addToList({ listId: listId as any, showId: show.id as any });
     } catch (err) {
       console.error("Failed to add show to list:", err);
-      setAddError("Failed to add show to list");
-    } finally {
-      setAddingShowId(null);
+      setAdded((current) => new Set([...current].filter((id) => id !== show.id)));
+      setAddError(`Couldn't add ${show.title}. Try again.`);
     }
   }, [listId, addToList]);
 
@@ -204,14 +202,13 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
     setVisibleCount(ITEMS_PER_PAGE);
     setIsLoadingMore(false);
     setAddError(null);
-    setAddingShowId(null);
+    setAdded(new Set());
     isMomentumLatchRef.current = false;
     onClose();
   };
 
   const renderItem = useCallback(({ item, index }: { item: WatchlistShow; index: number }) => {
-    const isAlreadyInList = existingShowIdsSet.has(item.id);
-    const isAdding = addingShowId === item.id;
+    const isAlreadyInList = existingShowIdsSet.has(item.id) || added.has(item.id);
 
     return (
       <ShowItemRow
@@ -219,11 +216,10 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
         first={index === 0}
         last={index === paginatedShows.length - 1}
         isAlreadyInList={isAlreadyInList}
-        isAdding={isAdding}
         onPress={() => handleAddShow(item)}
       />
     );
-  }, [existingShowIdsSet, addingShowId, handleAddShow, paginatedShows.length]);
+  }, [added, existingShowIdsSet, handleAddShow, paginatedShows.length]);
 
   const renderFooter = () => {
     if (!hasMore && !isLoadingMore) return null;

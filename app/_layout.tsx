@@ -16,6 +16,7 @@ import { SignOutProvider, useSignOut } from "@/components/SignOutProvider";
 import { AuthGate } from "@/components/AuthGate";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { IosUpdatePrompt } from "@/components/IosUpdatePrompt";
+import { NoticeBar } from "@/components/Notice";
 import { Sidebar } from "@/components/Sidebar";
 import { nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { RecentSearchProvider } from "@/hooks/use-recent-searches";
@@ -139,6 +140,7 @@ export function RootLayout() {
           <SignOutProvider>
             <TabReselectProvider>
               <RootLayoutContent />
+              <NoticeBar />
               <IosUpdatePrompt />
             </TabReselectProvider>
           </SignOutProvider>

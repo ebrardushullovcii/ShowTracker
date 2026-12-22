@@ -228,12 +228,8 @@ export function normalizeTmdbShowDetails(
     mediaType === "movie"
       ? details.runtime ?? details.episode_run_time?.[0]
       : details.episode_run_time?.[0] ?? details.runtime;
-  const normalizedRuntime =
-    typeof runtimeMinutes === "number" && runtimeMinutes > 0
-      ? runtimeMinutes
-      : mediaType === "movie"
-        ? DEFAULTS.MOVIE_RUNTIME_MINUTES
-        : DEFAULTS.EPISODE_RUNTIME_MINUTES;
+  // Left out when nobody knows: a guess would be shown as a fact.
+  const normalizedRuntime = typeof runtimeMinutes === "number" && runtimeMinutes > 0 ? runtimeMinutes : undefined;
 
   const normalizedStatus = normalizeStatus(details.status);
   const alternativeTitles = [

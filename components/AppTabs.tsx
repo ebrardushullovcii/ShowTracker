@@ -76,20 +76,20 @@ export default function TabsLayout() {
           }}
         />
         <Tabs.Screen
-          name="trailers"
-          options={{
-            title: "Trailers",
-            tabBarIcon: ({ color, focused }) => (
-              <Ionicons name={focused ? "film" : "film-outline"} size={22} color={color} />
-            ),
-          }}
-        />
-        <Tabs.Screen
           name="recommendations"
           options={{
             title: "For You",
             tabBarIcon: ({ color, focused }) => (
               <Ionicons name={focused ? "sparkles" : "sparkles-outline"} size={22} color={color} />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="trailers"
+          options={{
+            title: "Trailers",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "film" : "film-outline"} size={22} color={color} />
             ),
           }}
         />

@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   BackHandler,
@@ -19,7 +19,6 @@ import Animated, {
   FadeIn,
   FadeOut,
   interpolate,
-  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
@@ -66,10 +65,10 @@ type TrailerPageProps = {
   /** Its place in the feed, and how far the feed is scrolled. */
   place: number;
   offset: SharedValue<number>;
-  /** The place of the page the feed is on, or all but there. */
-  arrived: SharedValue<number>;
   /** How far something soft hanging on the pages is behind them, in points. */
   behind: SharedValue<number>;
+  /** The feed opens on this page: its key art makes way for the picture. Every other page arrives open. */
+  opening: boolean;
   /** This is the page the swipe came to rest on, playing or not. */
   landed: boolean;
   /** This is the page on screen and the feed is in view: play. */
@@ -81,7 +80,6 @@ type TrailerPageProps = {
   muted: boolean;
   liked: boolean;
   tracked?: TrackedTitleState;
-  saving: boolean;
   /** The picture fills the screen. */
   full: boolean;
   onFullChange: (full: boolean) => void;
@@ -102,24 +100,29 @@ const HOLD_RATE = 2;
 const MAX_REBUILDS = 2;
 /** A start slower than this gets a spinner. Most take about a second. */
 const SLOW_START_MS = 1500;
+/**
+ * In the apps: a trailer that has not started by now gets a new player. The
+ * second wait is longer, for a slow connection. After it the page says so.
+ */
+const STUCK_MS = [10_000, 20_000];
 /** On the web: a trailer that has not started with sound by now is tried without. */
 const SILENT_RETRY_MS = 4000;
 /** And by now YouTube's own player is uncovered, so its play button or its message can be reached. */
 const HAND_OVER_MS = 8000;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
-/** The key art making way for the picture once a page has arrived: unhurried, with a small bounce at the end. */
+/** The key art making way for the picture as the feed opens: unhurried, with a small bounce at the end. */
 const SETTLE = { mass: 1, stiffness: 85, damping: 12 };
 /** How far it stretches for what the spring goes past its end: a few hundredths of its size. */
 const STRETCH = 0.5;
-/** The time line fades in once the art is in its place, so it never lies across it. */
-const LINE_FROM = 0.97;
+/** By then the art is in its place, and the time line fades in. */
+const OPENED_MS = 520;
 const LINE_MS = 220;
 /** On a page that is leaving the words dim, and are gone before they reach the bar at the top. Shares of a page, and what is left of them there. */
 const WORDS_FADE = { away: [0.35, 0.65, 0.9], left: [1, 0.45, 0] };
 /** How much of the pull each part of a page gives in to. The buttons are the loosest. */
-const GIVE = { line: 0.07, words: 0.15, buttons: 0.24 };
-const GIVE_MAX = 52;
+const GIVE = { line: 0.03, words: 0.07, buttons: 0.11 };
+const GIVE_MAX = 24;
 /**
  * How far a part is from its place. Takes the value, not the shared value: a
  * style only follows the shared values it reads itself, not those a helper reads.
@@ -128,8 +131,6 @@ function give(behind: number, share: number) {
   "worklet";
   return Math.max(-GIVE_MAX, Math.min(GIVE_MAX, behind * share));
 }
-/** The picture is a touch larger on its way, and comes to its size as it lands. */
-const PICTURE_ZOOM = 0.08;
 /** A swipe has carried a page off the screen by then. A browser clears up on the same thread it moves things on, so there it waits for the next page to have opened. */
 const GONE_MS = Platform.OS === "web" ? 900 : 500;
 const BURST = 110;
@@ -146,8 +147,8 @@ export const TrailerPage = memo(function TrailerPage({
   layout,
   place,
   offset,
-  arrived,
   behind,
+  opening,
   landed,
   active,
   preload,
@@ -155,7 +156,6 @@ export const TrailerPage = memo(function TrailerPage({
   muted,
   liked,
   tracked,
-  saving,
   full,
   onFullChange,
   onHoldChange,
@@ -168,6 +168,7 @@ export const TrailerPage = memo(function TrailerPage({
   const theatre = wide || side !== null;
   const viewport = useWindowDimensions();
   const reduceMotion = useReducedMotion();
+  const opens = opening && !reduceMotion;
 
   // A liked trailer is stored without artwork. Look it up when its turn is near.
   const [details, setDetails] = useState<TrailerFeedItem | null>(null);
@@ -253,6 +254,18 @@ export const TrailerPage = memo(function TrailerPage({
     };
   }, [attempt, videoIndex, waiting]);
 
+  const waits = useRef(0);
+  const stuck = !web && wantPlaying && !started;
+  useEffect(() => {
+    if (!stuck) return;
+    const timer = setTimeout(() => {
+      waits.current += 1;
+      if (waits.current < STUCK_MS.length) setAttempt((current) => current + 1);
+      else setFailure("player");
+    }, STUCK_MS[Math.min(waits.current, STUCK_MS.length - 1)]);
+    return () => clearTimeout(timer);
+  }, [attempt, stuck, videoIndex]);
+
   const rewind = useCallback(() => {
     setStarted(false);
     setBuffering(false);
@@ -331,7 +344,10 @@ export const TrailerPage = memo(function TrailerPage({
           setFailure((current) => (current === "player" ? null : current));
           break;
         case "state":
-          if (message.state === 1) setStarted(true);
+          if (message.state === 1) {
+            waits.current = 0;
+            setStarted(true);
+          }
           // It ended and starts over: back to the still, like any other start.
           else if (message.state === 0) rewind();
           setBuffering(message.state === 3);
@@ -406,54 +422,11 @@ export const TrailerPage = memo(function TrailerPage({
   useLayoutEffect(() => () => stage?.set(given.key, null), [given.key, stage]);
 
   // --- Motion -------------------------------------------------------------
-  // On its way a page is one thing: the title's key art, moving with the finger
-  // and with nothing moving on it. Only when it has all but arrived does the art
-  // make way for the picture, on a soft spring. The page they leave goes as it
-  // is, and is covered again once it is out of sight.
-  const settle = useSharedValue(reduceMotion ? 1 : 0);
+  // A swipe is movement enough: pages arrive open, and only their words and
+  // buttons give a little. The feed's first page has an opening (see OpeningArt).
   const away = useDerivedValue(() => Math.abs(offset.value / height - place), [height, place]);
-  useAnimatedReaction(
-    () => arrived.value === place,
-    (here, before) => {
-      if (here && !before && !reduceMotion) settle.value = withSpring(1, SETTLE);
-    },
-    [place, reduceMotion]
-  );
-  useAnimatedReaction(
-    () => away.value > 0.999,
-    (gone, before) => {
-      if (gone && !before && !reduceMotion) settle.value = 0;
-    },
-    [reduceMotion]
-  );
-  const line = useSharedValue(reduceMotion ? 1 : 0);
-  useAnimatedReaction(
-    () => settle.value > LINE_FROM,
-    (inPlace, before) => {
-      if (inPlace !== before) line.value = withTiming(inPlace ? 1 : 0, { duration: inPlace ? LINE_MS : 0 });
-    }
-  );
   const loose = reduceMotion ? 0 : 1;
-  const posterStyle = useAnimatedStyle(() => {
-    const left = Math.max(0, 1 - settle.value);
-    // It bounces by stretching from its upper edge. Moving on past its place, it
-    // would open a gap under the picture.
-    const over = Math.max(0, settle.value - 1);
-    return {
-      transform: [
-        { translateY: -poster.top * left },
-        { scale: 1 + (poster.coverScale - 1) * left + STRETCH * over },
-      ],
-    };
-  }, [poster.coverScale, poster.top]);
-  // Its upper edge is a shadow, never a cut. Covering the page it has none.
-  const edgeStyle = useAnimatedStyle(() => ({ opacity: Math.min(1, settle.value) }));
-  const pictureStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + PICTURE_ZOOM * Math.max(0, 1 - settle.value) }] }));
-  const backdropStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - settle.value) }));
-  const settledStyle = useAnimatedStyle(() => ({
-    opacity: line.value,
-    transform: [{ translateY: loose * give(behind.value, GIVE.line) }],
-  }), [loose]);
+  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.line) }] }), [loose]);
   const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
   const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
 
@@ -462,12 +435,6 @@ export const TrailerPage = memo(function TrailerPage({
     cover.value = withTiming(covered ? 1 : 0, { duration: covered ? 100 : 280 });
   }, [cover, covered]);
   const coverStyle = useAnimatedStyle(() => ({ opacity: cover.value }));
-  const paused = useSharedValue(0);
-  useEffect(() => {
-    paused.value = withTiming(active && userPaused ? 1 : 0, { duration: 160 });
-  }, [active, paused, userPaused]);
-  const pausedStyle = useAnimatedStyle(() => ({ opacity: paused.value }));
-  const playStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1.25 - 0.25 * paused.value }] }));
   // Held at double speed, only the trailer is left on the page.
   const words = useSharedValue(1);
   useEffect(() => {
@@ -477,13 +444,7 @@ export const TrailerPage = memo(function TrailerPage({
     opacity: words.value * interpolate(away.value, WORDS_FADE.away, WORDS_FADE.left, "clamp"),
   }));
 
-  const [burst, setBurst] = useState<{ x: number; y: number; tilt: number } | null>(null);
-  const burstScale = useSharedValue(0);
-  const burstFade = useSharedValue(0);
-  const burstStyle = useAnimatedStyle(() => ({
-    opacity: burstFade.value,
-    transform: [{ scale: burstScale.value }],
-  }));
+  const [burst, setBurst] = useState<BurstAt | null>(null);
 
   // --- Touch --------------------------------------------------------------
   const lastTap = useRef(0);
@@ -507,9 +468,7 @@ export const TrailerPage = memo(function TrailerPage({
       // there, leave the answer to their button.
       if (PICTURE_IS_BARE || (!full && !(theatre && onPicture))) {
         const below = onPicture && !PICTURE_IS_BARE;
-        setBurst({ x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 + (full ? 90 : 0) });
-        burstFade.value = withSequence(withTiming(1, { duration: 60 }), withDelay(420, withTiming(0, { duration: 260 })));
-        burstScale.value = withSequence(withTiming(0.5, { duration: 0 }), withSpring(1, { stiffness: 380, damping: 13, mass: 0.6 }));
+        setBurst({ id: now, x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 + (full ? 90 : 0) });
       }
       selectionFeedback();
       if (video) actions.like(item, video, true);
@@ -560,6 +519,7 @@ export const TrailerPage = memo(function TrailerPage({
 
   const retryPlayer = useCallback(() => {
     rebuilds.current = 0;
+    waits.current = 0;
     setFailure(null);
     rewind();
     setAttempt((current) => current + 1);
@@ -700,14 +660,14 @@ export const TrailerPage = memo(function TrailerPage({
         {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted || leaving} touchable={handedOver} /> : null}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
           {backdropUrl ? (
-            <Animated.Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={[StyleSheet.absoluteFill, pictureStyle]} />
+            <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
           ) : null}
         </Animated.View>
-        <Animated.View pointerEvents="none" style={[styles.center, styles.dim, pausedStyle]}>
-          <Animated.View style={playStyle}>
+        {active && userPaused ? (
+          <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(160)} pointerEvents="none" style={[styles.center, styles.dim]}>
             <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
           </Animated.View>
-        </Animated.View>
+        ) : null}
         {slow && !handedOver ? (
           <View pointerEvents="none" style={styles.center}>
             <ActivityIndicator color="#fafafa" />
@@ -718,28 +678,19 @@ export const TrailerPage = memo(function TrailerPage({
       {/* Hidden rather than removed in full screen: the art is still in place when the picture shrinks back. */}
       <View pointerEvents="none" style={[StyleSheet.absoluteFill, full ? styles.hidden : null]}>
         {theatre ? (
-          <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
-            {backdropUrl ? (
-              <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
-            ) : null}
-            <LinearGradient colors={SHADE} locations={SHADE_STOPS} style={StyleSheet.absoluteFill} />
-          </Animated.View>
+          opens && backdropUrl ? <OpeningBackdrop url={backdropUrl} /> : null
         ) : (
-          <>
-            <Animated.View
-              style={[
-                { position: "absolute", left: 0, top: poster.top, width, height: poster.height, transformOrigin: "top" },
-                posterStyle,
-              ]}
-            >
-              {posterUrl ? (
-                <Image accessible={false} source={{ uri: posterUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
-              ) : null}
-              <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: 0, height: 96 }, edgeStyle]}>
-                <LinearGradient colors={["#000000", "#00000080", "#00000000"]} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
-              </Animated.View>
-            </Animated.View>
-          </>
+          <KeyArt opens={opens} poster={poster} width={width}>
+            {posterUrl ? (
+              <Image accessible={false} source={{ uri: posterUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+            ) : null}
+            {/* Its upper edge is a shadow, never a cut. */}
+            <LinearGradient
+              colors={["#000000", "#00000080", "#00000000"]}
+              locations={[0, 0.45, 1]}
+              style={{ position: "absolute", left: 0, right: 0, top: 0, height: 96 }}
+            />
+          </KeyArt>
         )}
       </View>
 
@@ -756,11 +707,14 @@ export const TrailerPage = memo(function TrailerPage({
 
           <Animated.View
             pointerEvents="box-none"
-            style={[{ position: "absolute", left: frame.left, top: frame.top + frame.height, width: frame.width }, settledStyle]}
+            style={[{ position: "absolute", left: frame.left, top: frame.top + frame.height, width: frame.width }, lineStyle]}
           >
-            <TrailerTimeline clock={clock} width={frame.width} onSeek={seekTo}>
-              <IconButton icon="expand" label="Full screen" onPress={enterFull} />
-            </TrailerTimeline>
+            {/* It never lies across the art of the opening. */}
+            <Animated.View pointerEvents="box-none" entering={opens ? FadeIn.delay(OPENED_MS).duration(LINE_MS) : undefined}>
+              <TrailerTimeline clock={clock} width={frame.width} onSeek={seekTo}>
+                <IconButton icon="expand" label="Full screen" onPress={enterFull} />
+              </TrailerTimeline>
+            </Animated.View>
           </Animated.View>
 
           <Animated.View
@@ -814,7 +768,6 @@ export const TrailerPage = memo(function TrailerPage({
                   row={theatre}
                   liked={liked}
                   tracked={tracked}
-                  saving={saving}
                   onLike={video ? () => actions.like(item, video, !liked) : undefined}
                   onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
                   onYoutube={video ? () => openYoutube(video) : undefined}
@@ -866,19 +819,80 @@ export const TrailerPage = memo(function TrailerPage({
         </View>
       ) : null}
 
-      {burst ? (
-        <View pointerEvents="none" style={{ position: "absolute", left: burst.x - BURST / 2, top: burst.y - BURST / 2, transform: [{ rotate: `${burst.tilt}deg` }] }}>
-          <Animated.View style={burstStyle}>
-            <Ionicons name="heart" size={BURST} color="#ef4444" style={styles.iconShadow} />
-          </Animated.View>
-        </View>
-      ) : null}
+      {burst ? <HeartBurst key={burst.id} at={burst} /> : null}
     </View>
   );
 });
 
 function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as Partial<T>;
+}
+
+type ArtBox = TrailerLayout["poster"];
+
+/** The title's key art under the picture. */
+function KeyArt({ opens, poster, width, children }: { opens: boolean; poster: ArtBox; width: number; children: ReactNode }) {
+  const box = { position: "absolute", left: 0, top: poster.top, width, height: poster.height } as const;
+  return opens ? (
+    <OpeningArt box={box} poster={poster}>
+      {children}
+    </OpeningArt>
+  ) : (
+    <View style={box}>{children}</View>
+  );
+}
+
+/** The feed opens with its first title's key art over the whole page. From there it makes way for the picture, on a soft spring. */
+function OpeningArt({ box, poster, children }: { box: ViewStyle; poster: ArtBox; children: ReactNode }) {
+  const settle = useSharedValue(0);
+  useEffect(() => {
+    settle.value = withSpring(1, SETTLE);
+  }, [settle]);
+  const style = useAnimatedStyle(() => {
+    const left = Math.max(0, 1 - settle.value);
+    // It bounces by stretching from its upper edge. Moving on past its place, it
+    // would open a gap under the picture.
+    const over = Math.max(0, settle.value - 1);
+    return {
+      transform: [{ translateY: -poster.top * left }, { scale: 1 + (poster.coverScale - 1) * left + STRETCH * over }],
+    };
+  }, [poster.coverScale, poster.top]);
+  return <Animated.View style={[box, { transformOrigin: "top" }, style]}>{children}</Animated.View>;
+}
+
+/** The same on a wide page, where the art fades. */
+function OpeningBackdrop({ url }: { url: string }) {
+  const left = useSharedValue(1);
+  useEffect(() => {
+    left.value = withTiming(0, { duration: OPENED_MS });
+  }, [left]);
+  const style = useAnimatedStyle(() => ({ opacity: left.value }));
+  return (
+    <Animated.View style={[StyleSheet.absoluteFill, style]}>
+      <Image accessible={false} source={{ uri: url }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={SHADE} locations={SHADE_STOPS} style={StyleSheet.absoluteFill} />
+    </Animated.View>
+  );
+}
+
+type BurstAt = { id: number; x: number; y: number; tilt: number };
+
+/** The heart that answers a double tap. */
+function HeartBurst({ at }: { at: BurstAt }) {
+  const scale = useSharedValue(0.5);
+  const fade = useSharedValue(0);
+  useEffect(() => {
+    fade.value = withSequence(withTiming(1, { duration: 60 }), withDelay(420, withTiming(0, { duration: 260 })));
+    scale.value = withSpring(1, { stiffness: 380, damping: 13, mass: 0.6 });
+  }, [fade, scale]);
+  const style = useAnimatedStyle(() => ({ opacity: fade.value, transform: [{ scale: scale.value }] }));
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", left: at.x - BURST / 2, top: at.y - BURST / 2, transform: [{ rotate: `${at.tilt}deg` }] }}>
+      <Animated.View style={style}>
+        <Ionicons name="heart" size={BURST} color="#ef4444" style={styles.iconShadow} />
+      </Animated.View>
+    </View>
+  );
 }
 
 /** Double speed, while a finger holds the trailer. */

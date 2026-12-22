@@ -155,15 +155,20 @@ export function useTrailerLibrary() {
   const tracked = useQuery(api.shows.getTrackedIds, {});
   const addToWatchlist = useMutation(api.shows.addToWatchlist);
   const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
-  const states = useMemo(() => trackedTitleStates(tracked ?? []), [tracked]);
+  const states = useMemo(() => {
+    const now = trackedTitleStates(tracked ?? []);
+    // On screen from the tap on. Looking up its details and saving takes a moment.
+    for (const key of saving) if (!now.has(key)) now.set(key, "watchlist");
+    return now;
+  }, [saving, tracked]);
 
   const save = useCallback(
     async (item: TrailerFeedItem) => {
       setSaving((current) => new Set(current).add(item.key));
+      confirmTrackingChange();
       try {
         // The same full details the title's own page stores when it is tracked.
         await addToWatchlist(await loadWatchlistPayload(item.show));
-        confirmTrackingChange();
         return true;
       } catch (error) {
         console.error("Failed to add trailer title to watchlist", error);
@@ -179,5 +184,5 @@ export function useTrailerLibrary() {
     [addToWatchlist]
   );
 
-  return { states, saving, save };
+  return { states, save };
 }

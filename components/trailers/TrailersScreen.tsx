@@ -31,7 +31,7 @@ type Section = "feed" | "liked";
 
 const SCOPES: { value: TrailerScope; label: string }[] = [
   { value: "upcoming", label: "Upcoming" },
-  { value: "out", label: "Out now" },
+  { value: "out", label: "Released" },
 ];
 const SCOPE_STORAGE_KEY = "showtracker.trailers.tab.v1";
 
@@ -251,10 +251,9 @@ export function TrailersScreen() {
                 muted={sound.muted}
                 likedKeys={likedKeys}
                 trackedStates={library.states}
-                saving={library.saving}
                 actions={actions}
                 tail={feed.exhausted ? "end" : feed.loadFailed ? "error" : "loading"}
-                onward={scope === "upcoming" ? { label: "See what's out now", onPress: () => chooseScope("out") } : undefined}
+                onward={scope === "upcoming" ? { label: "See what's already out", onPress: () => chooseScope("out") } : undefined}
                 onRetry={feed.retry}
                 onIndexChange={handleFeedIndex}
                 onDrop={feed.drop}
@@ -307,7 +306,6 @@ export function TrailersScreen() {
                 startIndex={likedPlayback.index}
                 likedKeys={likedKeys}
                 trackedStates={library.states}
-                saving={library.saving}
                 actions={actions}
                 tail="none"
                 desktop={desktop}
@@ -368,10 +366,9 @@ export function TrailersScreen() {
                           onPress={() => chooseScope(value)}
                           className="h-11 justify-center active:opacity-60"
                         >
-                          <Text numberOfLines={1} className={`font-display text-[20px] ${selected ? "text-white" : "text-white/55"}`}>
+                          <Text numberOfLines={1} className={`font-display text-[20px] ${selected ? "text-white" : "text-white/50"}`}>
                             {label}
                           </Text>
-                          <View className={`absolute bottom-1.5 left-0 h-[2px] w-5 rounded-full ${selected ? "bg-primary" : "bg-transparent"}`} />
                         </Pressable>
                       );
                     })}

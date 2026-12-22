@@ -15,7 +15,7 @@ import { approvalStatus } from "./lib/accessPolicy";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges";
 import { deleteScheduleCacheBucket } from "./lib/scheduleCacheIndex";
 import { refreshWatchlistPush } from "./lib/watchlistPushSchedule";
-import { paginationOptsValidator } from "convex/server";
+import { paginationOptsValidator, type GenericDocument, type WithoutSystemFields } from "convex/server";
 import { api, internal } from "./_generated/api";
 import {
   getAniListAnimeRelations,
@@ -5899,6 +5899,61 @@ export const addToWatchlist = mutation({
   },
 });
 
+/** The app offers Undo for a few seconds. This leaves room for a slow connection. */
+const UNDO_KEPT_MS = 10 * 60_000;
+/** Watched episodes kept in one document, which may hold 1 MiB. */
+const UNDO_EPISODES_PER_PART = 1500;
+
+type RemovedTitlePart = {
+  /** In the first part only. */
+  userShow?: WithoutSystemFields<Doc<"userShows">>;
+  episodes: WithoutSystemFields<Doc<"watchedEpisodes">>[];
+};
+
+function ownFields<T extends GenericDocument>(row: T) {
+  return Object.fromEntries(
+    Object.entries(row).filter(([key]) => key !== "_id" && key !== "_creationTime")
+  ) as WithoutSystemFields<T>;
+}
+
+async function removedTitleParts(ctx: MutationCtx, userId: Id<"users">, showId: Id<"shows">) {
+  return await ctx.db
+    .query("removedTitles")
+    .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
+    .collect();
+}
+
+async function keepForUndo(
+  ctx: MutationCtx,
+  userShow: Doc<"userShows">,
+  watchedEpisodes: readonly Doc<"watchedEpisodes">[]
+) {
+  const { userId, showId } = userShow;
+  for (const earlier of await removedTitleParts(ctx, userId, showId)) await ctx.db.delete(earlier._id);
+
+  const ids: Id<"removedTitles">[] = [];
+  let from = 0;
+  do {
+    const part: RemovedTitlePart = {
+      userShow: from === 0 ? ownFields(userShow) : undefined,
+      episodes: watchedEpisodes.slice(from, from + UNDO_EPISODES_PER_PART).map(ownFields),
+    };
+    ids.push(await ctx.db.insert("removedTitles", { userId, showId, data: JSON.stringify(part) }));
+    from += UNDO_EPISODES_PER_PART;
+  } while (from < watchedEpisodes.length);
+  await ctx.scheduler.runAfter(UNDO_KEPT_MS, internal.shows.forgetRemovedTitle, { ids });
+}
+
+export const forgetRemovedTitle = internalMutation({
+  args: { ids: v.array(v.id("removedTitles")) },
+  returns: v.null(),
+  handler: async (ctx, { ids }) => {
+    // Gone already if it was brought back, or removed a second time.
+    for (const id of ids) if (await ctx.db.get(id)) await ctx.db.delete(id);
+    return null;
+  },
+});
+
 export const removeFromWatchlist = mutation({
   args: {
     show: v.object(showInput),
@@ -5931,6 +5986,7 @@ export const removeFromWatchlist = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
       .collect();
 
+    await keepForUndo(ctx, userShow, watchedEpisodes);
     for (const entry of watchedEpisodes) {
       await ctx.db.delete(entry._id);
     }
@@ -5944,6 +6000,36 @@ export const removeFromWatchlist = mutation({
       removed: true,
       watchedEpisodesRemoved: watchedEpisodes.length,
     };
+  },
+});
+
+/** Puts a title back the way `removeFromWatchlist` found it. False when it is too late, or it was added again. */
+export const undoRemoveFromWatchlist = mutation({
+  args: {
+    show: v.object(showInput),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const userId = await getCurrentUserId(ctx);
+    const show = await findShowByLookup(ctx, args.show);
+    if (!show) return false;
+    const kept = await removedTitleParts(ctx, userId, show._id);
+    const parts = kept.map((row) => JSON.parse(row.data) as RemovedTitlePart);
+    const userShow = parts.find((part) => part.userShow)?.userShow;
+    const tracked = await ctx.db
+      .query("userShows")
+      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
+      .unique();
+    if (!userShow || tracked) return false;
+
+    const userShowId = await ctx.db.insert("userShows", userShow);
+    for (const { episodes } of parts) {
+      for (const episode of episodes) await ctx.db.insert("watchedEpisodes", episode);
+    }
+    for (const row of kept) await ctx.db.delete(row._id);
+    await upsertFeedProjectionForUserShow(ctx, userShowId);
+    await invalidateUserStatsCache(ctx, userId);
+    return true;
   },
 });
 

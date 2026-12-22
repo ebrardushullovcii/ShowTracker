@@ -37,8 +37,6 @@ type ShowItem = {
   episodeRuntime?: number;
 };
 
-type ConfirmActionState = { type: "delete-list" } | { type: "remove-show"; showId: string };
-
 function EditableListRow({
   show,
   onMoveUp,
@@ -112,7 +110,7 @@ export function ListDetailScreen() {
   const [actionError, setActionError] = useState("");
   const [isSearchModalVisible, setIsSearchModalVisible] = useState(false);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
-  const [confirmActionState, setConfirmActionState] = useState<ConfirmActionState | null>(null);
+  const [isDeleteAsked, setIsDeleteAsked] = useState(false);
   const [isConfirmingAction, setIsConfirmingAction] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
 
@@ -164,10 +162,15 @@ export function ListDetailScreen() {
         });
       }
 
-      // Update order if changed
       const newOrderIds = localShows.map((s) => s.id);
       const originalOrderIds = list.shows.filter(Boolean).map((s) => s!.id);
-      const orderChanged = JSON.stringify(newOrderIds) !== JSON.stringify(originalOrderIds);
+      const isKept = (showId: string) => newOrderIds.includes(showId);
+      for (const showId of originalOrderIds) {
+        if (!isKept(showId)) await removeShow({ listId, showId });
+      }
+
+      // Update order if changed
+      const orderChanged = JSON.stringify(newOrderIds) !== JSON.stringify(originalOrderIds.filter(isKept));
 
       if (orderChanged) {
         await reorderItems({
@@ -204,51 +207,32 @@ export function ListDetailScreen() {
   }, []);
 
   const handleRemove = (showId: string) => {
-    setActionError("");
-    setConfirmActionState({ type: "remove-show", showId });
+    setLocalShows((prev) => prev.filter((show) => show.id !== showId));
   };
 
   const handleDeleteList = () => {
     setActionError("");
-    setConfirmActionState({ type: "delete-list" });
+    setIsDeleteAsked(true);
   };
 
-  const handleConfirmAction = async () => {
-    if (!confirmActionState || !listId || isConfirmingAction) {
+  const handleConfirmDelete = async () => {
+    if (!listId || isConfirmingAction) {
       return;
     }
 
     setActionError("");
     setIsConfirmingAction(true);
     try {
-      if (confirmActionState.type === "remove-show") {
-        await removeShow({ listId, showId: confirmActionState.showId as any });
-        setLocalShows((prev) => prev.filter((s) => s.id !== confirmActionState.showId));
-      } else {
-        await deleteList({ listId });
-        goBackToPreviousPage();
-      }
-
-      setConfirmActionState(null);
+      await deleteList({ listId });
+      goBackToPreviousPage();
+      setIsDeleteAsked(false);
     } catch (err) {
-      if (confirmActionState.type === "remove-show") {
-        console.error("Failed to remove show:", err);
-        setActionError("Couldn’t remove the show. Please try again.");
-      } else {
-        console.error("Failed to delete list:", err);
-        setActionError("Couldn’t delete the list. Please try again.");
-      }
+      console.error("Failed to delete list:", err);
+      setActionError("Couldn’t delete the list. Please try again.");
     } finally {
       setIsConfirmingAction(false);
     }
   };
-
-  const confirmTitle = confirmActionState?.type === "delete-list" ? "Delete list?" : "Remove show?";
-  const confirmMessage =
-    confirmActionState?.type === "delete-list"
-      ? `Are you sure you want to delete "${list?.name}"? This action cannot be undone.`
-      : "Are you sure you want to remove this show from the list?";
-  const confirmButtonLabel = confirmActionState?.type === "delete-list" ? "Delete" : "Remove";
 
   const shows = list && list.shows ? (isEditing ? localShows : (list.shows.filter(Boolean) as ShowItem[])) : [];
 
@@ -466,12 +450,12 @@ export function ListDetailScreen() {
       )}
 
       <Modal
-        visible={!!confirmActionState}
+        visible={isDeleteAsked}
         transparent
         animationType="fade"
         onRequestClose={() => {
           if (!isConfirmingAction) {
-            setConfirmActionState(null);
+            setIsDeleteAsked(false);
           }
         }}
       >
@@ -481,7 +465,7 @@ export function ListDetailScreen() {
             disabled={isConfirmingAction}
             onPress={() => {
               if (!isConfirmingAction) {
-                setConfirmActionState(null);
+                setIsDeleteAsked(false);
               }
             }}
           />
@@ -492,8 +476,10 @@ export function ListDetailScreen() {
                 <Ionicons name="trash-outline" size={32} color="#ef4444" />
               </View>
 
-              <Text className="text-xl font-display text-text-primary">{confirmTitle}</Text>
-              <Text className="mt-2 text-center text-sm text-text-secondary">{confirmMessage}</Text>
+              <Text className="text-xl font-display text-text-primary">Delete list?</Text>
+              <Text className="mt-2 text-center text-sm text-text-secondary">
+                {`Are you sure you want to delete "${list.name}"? This action cannot be undone.`}
+              </Text>
               {actionError ? (
                 <Text accessibilityRole="alert" className="mt-2 text-sm text-red-400">
                   {actionError}
@@ -502,7 +488,7 @@ export function ListDetailScreen() {
 
               <View className="mt-6 w-full flex-row gap-3">
                 <Pressable
-                  onPress={() => setConfirmActionState(null)}
+                  onPress={() => setIsDeleteAsked(false)}
                   disabled={isConfirmingAction}
                   accessibilityRole="button"
                   accessibilityLabel="Cancel destructive action"
@@ -512,13 +498,11 @@ export function ListDetailScreen() {
                 </Pressable>
                 <Pressable
                   onPress={() => {
-                    void handleConfirmAction();
+                    void handleConfirmDelete();
                   }}
                   disabled={isConfirmingAction}
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    confirmActionState?.type === "delete-list" ? "Confirm delete list" : "Confirm remove show"
-                  }
+                  accessibilityLabel="Confirm delete list"
                   className={`flex-1 items-center justify-center rounded-full bg-primary py-3.5 ${
                     isConfirmingAction ? "opacity-60" : "opacity-100"
                   }`}
@@ -526,7 +510,7 @@ export function ListDetailScreen() {
                   {isConfirmingAction ? (
                     <BrandLoader compact onPrimary />
                   ) : (
-                    <Text className="text-[15px] font-title text-white">{confirmButtonLabel}</Text>
+                    <Text className="text-[15px] font-title text-white">Delete</Text>
                   )}
                 </Pressable>
               </View>

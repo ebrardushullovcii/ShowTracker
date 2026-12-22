@@ -6,6 +6,7 @@ import type { NormalizedEpisode, NormalizedShow } from "./types";
 import {
   lookupTvMazeShowByImdb,
   searchTvMazeShows,
+  type TvMazeShow,
 } from "./tvmaze";
 
 function normalizeTmdbBaseUrl(input?: string) {
@@ -334,6 +335,10 @@ function pickPositiveRuntime(value?: number | null) {
   return typeof value === "number" && value > 0 ? value : undefined;
 }
 
+function tvMazeRuntime(show: TvMazeShow) {
+  return pickPositiveRuntime(show.averageRuntime) ?? pickPositiveRuntime(show.runtime);
+}
+
 async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   const directRuntime =
     details.episode_run_time?.find((value) => pickPositiveRuntime(value)) ??
@@ -346,7 +351,7 @@ async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   if (imdbId) {
     try {
       const tvMazeShow = await lookupTvMazeShowByImdb(imdbId);
-      const runtime = pickPositiveRuntime(tvMazeShow.runtime);
+      const runtime = tvMazeRuntime(tvMazeShow);
       if (typeof runtime === "number") {
         return runtime;
       }
@@ -367,7 +372,7 @@ async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   try {
     const results = await searchTvMazeShows(title);
     for (const result of results) {
-      const runtime = pickPositiveRuntime(result.show.runtime);
+      const runtime = tvMazeRuntime(result.show);
       if (typeof runtime !== "number") {
         continue;
       }

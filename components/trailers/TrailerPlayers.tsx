@@ -3,11 +3,25 @@ import { StyleSheet, View, type ViewStyle } from "react-native";
 import { TrailerPlayer } from "@/components/trailers/TrailerPlayer";
 import type { TrailerLayout } from "@/lib/trailers/layout";
 import type { TrailerPlayerMessage } from "@/lib/trailers/player-document";
-import { playerPages, standIn, type PlayerHealth, type PlayerRequest, type TrailerStage } from "@/lib/trailers/stage";
+import {
+  PLAYERS,
+  fewerSeats,
+  playerPages,
+  standIn,
+  type PlayerHealth,
+  type PlayerRequest,
+  type Seats,
+  type TrailerStage,
+} from "@/lib/trailers/stage";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
 
 /** The other players wait this long for the trailer on screen to start, and no longer. */
 const HEAD_START_MS = 1500;
+/**
+ * YouTube's player keeps some of every video it has shown, about 3 MB each. After
+ * this many it starts afresh. That takes seconds of work, so not more often.
+ */
+const FRESH_AFTER = 18;
 
 /** The picture turned on its side to fill an upright screen. */
 export function turnedFrame(layout: TrailerLayout) {
@@ -23,6 +37,8 @@ export function TrailerPlayers({
   stage,
   items,
   index,
+  first,
+  players = PLAYERS,
   layout,
   full,
   muted,
@@ -31,6 +47,9 @@ export function TrailerPlayers({
   items: TrailerFeedItem[];
   /** The page on screen. */
   index: number;
+  /** The first page with a player (see `firstPlayerPage`). */
+  first: number;
+  players?: number;
   layout: TrailerLayout;
   full: boolean;
   muted: boolean;
@@ -46,15 +65,21 @@ export function TrailerPlayers({
 
   // Each player keeps its seat from page to page. When one breaks, one that works
   // takes over its page and the broken one is built again out of sight.
-  const [seats, setSeats] = useState([0, 1, 2]);
+  const [seats, setSeats] = useState<Seats>(() => Array.from({ length: players }, (_, player) => player));
+  const [seated, setSeated] = useState(players);
+  if (players < seated) {
+    setSeated(players);
+    setSeats(fewerSeats(seats, first, players));
+  }
   const health = useRef<PlayerHealth[]>([]);
   const report = useCallback((player: number, state: PlayerHealth) => {
     health.current[player] = state;
     if (state === "broken") setSeats((current) => standIn(current, player, health.current));
   }, []);
 
-  const pages = playerPages(index);
+  const pages = playerPages(first, seated);
   return seats.map((seat, player) => {
+    if (seat === null) return null;
     const page = pages[seat];
     const box = full && page === index ? turnedFrame(layout) : layout.frame;
     return (
@@ -64,6 +89,8 @@ export function TrailerPlayers({
         stage={stage}
         itemKey={items[page]?.key}
         waits={page !== index && settledOn !== index}
+        // As far away as there are players, with a trailer playing on screen: time enough to come up again.
+        spare={page === index + seated - 1 && settledOn === index}
         style={{ ...box, top: page * layout.height + box.top }}
         muted={muted}
         onHealth={report}
@@ -78,6 +105,7 @@ const Player = memo(function Player({
   stage,
   itemKey,
   waits,
+  spare,
   style,
   muted,
   onHealth,
@@ -88,6 +116,8 @@ const Player = memo(function Player({
   itemKey: string | undefined;
   /** Not its turn yet to load anything. */
   waits: boolean;
+  /** Nobody needs it for a while. */
+  spare: boolean;
   style: ViewStyle;
   muted: boolean;
   onHealth: (player: number, state: PlayerHealth) => void;
@@ -100,6 +130,16 @@ const Player = memo(function Player({
   const current = useRef(request);
   current.current = request;
   const [generation, setGeneration] = useState(0);
+  // Counted as it is handed out, so the fresh one starts with the trailer it is needed for.
+  const videoKey = request?.videoKey;
+  const shownKeys = useRef<{ last?: string; count: number }>({ count: 0 });
+  useEffect(() => {
+    if (!videoKey || shownKeys.current.last === videoKey) return;
+    shownKeys.current = { last: videoKey, count: shownKeys.current.count + 1 };
+    if (!spare || shownKeys.current.count <= FRESH_AFTER) return;
+    shownKeys.current.count = 1;
+    setGeneration((value) => value + 1);
+  }, [spare, videoKey]);
   const handleMessage = useCallback(
     (message: TrailerPlayerMessage) => {
       if (message.type === "boot") onHealth(player, "coming up");

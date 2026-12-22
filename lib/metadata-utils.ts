@@ -75,6 +75,22 @@ export function getEpisodeRuntime(
   return mediaType === "movie" ? DEFAULTS.MOVIE_RUNTIME_MINUTES : DEFAULTS.EPISODE_RUNTIME_MINUTES;
 }
 
+/** Fewer known lengths than this say little about a series. */
+const MIN_KNOWN_RUNTIMES = 3;
+
+/**
+ * What an episode of a series really takes: the average of the ones whose
+ * length is known, specials aside. Providers often give the length of the
+ * broadcast slot for the whole series, or nothing at all.
+ */
+export function averageEpisodeRuntime(seasons: readonly Pick<NormalizedSeason, "seasonNumber" | "episodes">[]): number | undefined {
+  const known = seasons.flatMap(({ seasonNumber, episodes }) =>
+    seasonNumber > 0 ? (episodes ?? []).flatMap(({ runtime }) => (runtime && runtime > 0 ? [runtime] : [])) : []
+  );
+  if (known.length < MIN_KNOWN_RUNTIMES) return undefined;
+  return Math.round(known.reduce((sum, runtime) => sum + runtime, 0) / known.length);
+}
+
 /**
  * Parses air date safely, returning null if invalid
  */

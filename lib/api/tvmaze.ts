@@ -20,6 +20,8 @@ export type TvMazeShow = {
   status?: string;
   premiered?: string | null;
   runtime?: number | null;
+  /** Set for streaming shows too, which have no slot of a fixed length. */
+  averageRuntime?: number | null;
   externals?: { imdb?: string | null; thetvdb?: number | null };
 };
 

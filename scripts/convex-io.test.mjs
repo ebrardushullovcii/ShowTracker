@@ -13,6 +13,7 @@ import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
+  removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -22,6 +23,7 @@ import { encodeCacheIdentities, writeScheduleCacheBucket, deleteScheduleCacheBuc
 import { backfillPage as backfillCacheIndexPage } from "../convex/scheduleCacheIndex.ts";
 import { upsertScheduleBucketInternal } from "../convex/schedule.ts";
 import { database } from "./convex-test-db.mjs";
+import { showFavorite, showRemoved, showRestored, showStatus } from "../lib/tracking/optimistic.ts";
 
 const token = "test-only-token";
 
@@ -396,6 +398,112 @@ test("Profile identity matches the legacy header without reading shows or episod
   await ctx.db.patch("u", { approvalStatus: "pending" });
   await assert.rejects(profileStats.getProfileIdentity._handler(ctx, {}), /approval/);
   await assert.rejects(profileStats.getProfileIdentity._handler({ ...ctx, auth: { getUserIdentity: async () => null } }, {}), /Sign in/);
+});
+
+test("a removed title comes back exactly as it was, once, and only while it is kept", async () => {
+  const { ctx } = profileFixture();
+  const later = [];
+  ctx.scheduler = { runAfter: async (delay, ref, args) => later.push({ delay, name: getFunctionName(ref), args }) };
+  const show = { title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 4000, releasedEpisodes: 4000, totalSeasons: 1, status: "returning" };
+  const { _id: showId } = ctx.tables.shows.find(row => row.tmdbId === 1);
+  const mine = row => row.userId === "u" && row.showId === showId;
+  // Longer than one document holds, with everything an import and a rewatch leave behind.
+  ctx.tables.watchedEpisodes = [
+    ...ctx.tables.watchedEpisodes.filter(row => !mine(row)),
+    ...Array.from({ length: 3200 }, (_, i) => ({ _id: `w${i}`, _creationTime: i, userId: "u", showId, season: 1, episode: i + 1, watchedAt: 1000 + i, runtime: 24,
+      ...(i % 3 ? {} : { watchCount: 2, watchHistory: [i, 1000 + i], sourceSeason: 2, importMatchMethod: "title" }) })),
+  ];
+  const own = ({ _id, _creationTime, ...row }) => row;
+  const state = () => ({
+    library: ctx.tables.userShows.filter(mine).map(own),
+    episodes: ctx.tables.watchedEpisodes.filter(mine).map(own).sort((a, b) => a.episode - b.episode),
+    others: ctx.tables.watchedEpisodes.filter(row => !mine(row)).length + ctx.tables.userShows.filter(row => !mine(row)).length,
+  });
+  const before = structuredClone(state());
+  assert.equal(before.library.length, 1);
+
+  assert.deepEqual(await removeFromWatchlist._handler(ctx, { show }), { removed: true, watchedEpisodesRemoved: 3200 });
+  assert.deepEqual({ ...state(), others: 0 }, { library: [], episodes: [], others: 0 });
+  assert.ok(ctx.tables.removedTitles.length > 1);
+  for (const row of ctx.tables.removedTitles) assert.ok(Buffer.byteLength(row.data) < 900_000);
+
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), true);
+  assert.deepEqual(state(), before);
+  assert.equal(ctx.tables.removedTitles.length, 0);
+  assert.equal(ctx.tables.feedProjections.filter(mine).length, 1);
+  // A second tap finds it there already.
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), false);
+  assert.deepEqual(state(), before);
+
+  // Removed again. The first clean-up is about copies that are gone, the second one ends the offer.
+  await removeFromWatchlist._handler(ctx, { show });
+  const cleanUps = later.filter(({ name }) => name === "shows:forgetRemovedTitle");
+  assert.equal(cleanUps.length, 2);
+  assert.ok(cleanUps.every(({ delay }) => delay >= 60_000));
+  await forgetRemovedTitle._handler(ctx, cleanUps[1].args);
+  assert.equal(ctx.tables.removedTitles.length, 0);
+  await forgetRemovedTitle._handler(ctx, cleanUps[0].args);
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), false);
+  assert.equal(state().library.length, 0);
+});
+
+test("a change is shown the way the server then has it", async () => {
+  const { ctx } = profileFixture();
+  ctx.scheduler = { runAfter: async () => {} };
+  const known = { title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, releasedEpisodes: 1201, totalSeasons: 1, status: "returning" };
+  const film = { title: "New film", mediaType: "movie", tmdbId: 77, firstAired: "2026-11-20", totalEpisodes: undefined };
+  const read = async () => ({
+    known: await getUserShowTracking._handler(ctx, { tmdbId: 1 }),
+    film: await getUserShowTracking._handler(ctx, { tmdbId: 77 }),
+    tracked: await getTrackedIds._handler(ctx, {}),
+  });
+  // Convex's store of what is on screen, as far as these functions use it.
+  const onScreen = (state) => {
+    const pages = [{ args: { tmdbId: 1 }, value: state.known }, { args: { tmdbId: 77 }, value: state.film }];
+    const lists = [{ args: {}, value: state.tracked }];
+    const queries = (query) => (getFunctionName(query) === "shows:getTrackedIds" ? lists : pages);
+    return {
+      getAllQueries: (query) => queries(query).map((entry) => ({ ...entry })),
+      setQuery: (query, args, value) => { queries(query).find((entry) => JSON.stringify(entry.args) === JSON.stringify(args)).value = value; },
+      state: () => ({ known: pages[0].value, film: pages[1].value, tracked: lists[0].value }),
+    };
+  };
+  // Ids and times only the server knows, and where in the list a new title goes.
+  const seen = ({ known, film, tracked }) => ({
+    pages: [known, film].map(({ inWatchlist, status, isFavorite, watchedEpisodes, watchingWithOthers, watchingWithNames }) =>
+      ({ inWatchlist, status, isFavorite, watchedEpisodes, watchingWithOthers, watchingWithNames })),
+    tracked: tracked.map(({ lastWatchedAt, ...row }) => row).sort((a, b) => a.title.localeCompare(b.title)),
+  });
+  const original = await read();
+  const steps = [
+    ["paused", { show: known, status: "paused" }],
+    ["with others", { show: known, status: "watching", watchingWithOthers: true, watchingWithNames: ["Ana"] }],
+    ["alone again", { show: known, status: "watching" }],
+    ["a new title", { show: film, status: "plan_to_watch" }],
+    ["dropped", { show: film, status: "dropped" }],
+  ];
+  for (const [name, args] of steps) {
+    const store = onScreen(await read());
+    showStatus(store, args);
+    await setWatchlistStatus._handler(ctx, args);
+    assert.deepEqual(seen(store.state()), seen(await read()), name);
+  }
+  let store = onScreen(await read());
+  showFavorite(store, known, true);
+  await setFavoriteStatus._handler(ctx, { show: known, isFavorite: true });
+  assert.deepEqual(seen(store.state()), seen(await read()));
+
+  const before = await read();
+  store = onScreen(before);
+  showRemoved(store, known);
+  await removeFromWatchlist._handler(ctx, { show: known });
+  assert.deepEqual(seen(store.state()), seen(await read()));
+  store = onScreen(await read());
+  showRestored(store, known, before.known);
+  await undoRemoveFromWatchlist._handler(ctx, { show: known });
+  assert.deepEqual(seen(store.state()).pages, seen(await read()).pages);
+  assert.deepEqual(seen(await read()), seen(before));
+  assert.equal(original.known.inWatchlist, true);
 });
 
 test("ten real tracking changes give identical totals and history with one stats rebuild", async (t) => {

@@ -1,7 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRef, useState } from "react";
 import { Keyboard, Pressable, Text, TextInput, View } from "react-native";
-import { BrandLoader } from "@/components/BrandLoader";
 import { DisclosureChevron } from "@/components/DisclosureChevron";
 import { SheetScrollView } from "@/components/Sheet";
 import type { UserTrackingStatus } from "@/lib/filters/tracking-filters";
@@ -21,10 +20,8 @@ const icons = {
 } as const;
 
 type Props = {
-  hidden: boolean;
   options: { value: UserTrackingStatus; label: string; description: string }[];
   current: UserTrackingStatus | null;
-  busy: boolean;
   inLibrary: boolean;
   shared: boolean;
   names?: string[];
@@ -36,15 +33,15 @@ type Props = {
 };
 
 function WatchTogether({
-  shared, names, busy, hasProgress, onSelect, onShareWatch,
-}: Pick<Props, "shared" | "names" | "busy" | "hasProgress" | "onSelect" | "onShareWatch">) {
+  shared, names, hasProgress, onSelect, onShareWatch,
+}: Pick<Props, "shared" | "names" | "hasProgress" | "onSelect" | "onShareWatch">) {
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState(names ?? []);
   const [name, setName] = useState("");
   const input = useRef<TextInput>(null);
   const full = draft.length >= MAX_WATCHING_WITH_NAMES;
   const withPending = normalizeWatchingWithNames([...draft, name]);
-  const canAdd = !busy && withPending.length > draft.length;
+  const canAdd = withPending.length > draft.length;
   const add = () => {
     if (!canAdd) return;
     setDraft(withPending);
@@ -85,7 +82,6 @@ function WatchTogether({
                   key={person}
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${person}`}
-                  disabled={busy}
                   onPress={() => setDraft((items) => items.filter((item) => item !== person))}
                   className="min-h-11 max-w-full flex-row items-center gap-2 rounded-full bg-white/10 pl-3 pr-2 active:opacity-60"
                 >
@@ -114,7 +110,6 @@ function WatchTogether({
                 underlineColorAndroid="transparent"
                 autoCorrect={false}
                 autoCapitalize="words"
-                editable={!busy}
                 className="min-h-12 min-w-0 flex-1 p-0 text-[16px] text-white"
               />
               <Pressable
@@ -131,7 +126,6 @@ function WatchTogether({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Save watching with others status"
-            disabled={busy}
             onPress={() => onShareWatch(withPending)}
             className="min-h-12 items-center justify-center rounded-2xl bg-[#cfbaff] px-3 py-2 active:opacity-75"
           >
@@ -139,7 +133,6 @@ function WatchTogether({
           </Pressable>
           {shared ? (
             <Pressable
-              disabled={busy}
               onPress={() => onSelect("watching")}
               accessibilityRole="button"
               className="min-h-11 items-center justify-center active:opacity-60"
@@ -156,10 +149,9 @@ function WatchTogether({
 }
 
 export function TrackingOptions(props: Props) {
-  const { options, current, busy, inLibrary, movie, shared, onSelect, onRemove } = props;
+  const { options, current, inLibrary, movie, shared, onSelect, onRemove } = props;
   return (
     <SheetScrollView
-      style={props.hidden ? { display: "none" } : undefined}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="interactive"
       className="shrink"
@@ -172,7 +164,6 @@ export function TrackingOptions(props: Props) {
           return (
             <Pressable
               key={value}
-              disabled={busy}
               accessibilityRole="radio"
               {...selectionKeys}
               aria-checked={active}
@@ -193,7 +184,6 @@ export function TrackingOptions(props: Props) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Remove from Library"
-          disabled={busy}
           onPress={onRemove}
           className="min-h-12 flex-row items-center justify-center gap-2 rounded-2xl active:bg-white/5"
         >
@@ -201,7 +191,6 @@ export function TrackingOptions(props: Props) {
           <Text className="text-[15px] font-title text-red-400">Remove from Library</Text>
         </Pressable>
       ) : null}
-      {busy ? <BrandLoader compact /> : null}
     </SheetScrollView>
   );
 }
