@@ -306,7 +306,7 @@ export function TrailersScreen() {
                   />
                 ) : null}
                 {view === "feed" ? (
-                  <ChromeButton icon="albums" text="Liked" label="Liked trailers" onPress={showLiked} />
+                  <ChromeButton icon="heart" text="Liked" label="Liked trailers" onPress={showLiked} />
                 ) : null}
               </View>
             </>

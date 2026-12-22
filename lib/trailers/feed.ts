@@ -121,7 +121,11 @@ export class TrailerFeed {
   }
 
   private async fill() {
-    this.failed = false;
+    if (this.failed) {
+      // Trying again: say so straight away instead of leaving the error up.
+      this.failed = false;
+      this.emit();
+    }
     while (!this.disposed && !this.exhausted && this.items.length < this.target) {
       if (!this.queue.length) {
         if (!this.sourceDone) {

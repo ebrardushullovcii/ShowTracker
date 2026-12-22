@@ -3,6 +3,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Image,
   Platform,
   Pressable,
@@ -352,11 +353,21 @@ export const TrailerPage = memo(function TrailerPage({
     else actions.youtube(item, failure === "video" ? (original ?? target) : target);
   };
 
-  const retryPlayer = () => {
+  const retryPlayer = useCallback(() => {
     setFailure(null);
     rewind();
     setAttempt((current) => current + 1);
-  };
+  }, [rewind]);
+  // It failed while waiting its turn. The connection may be back by now.
+  const failedAhead = useRef(false);
+  useEffect(() => {
+    if (!active) {
+      failedAhead.current = failure === "player";
+    } else if (failedAhead.current) {
+      failedAhead.current = false;
+      retryPlayer();
+    }
+  }, [active, failure, retryPlayer]);
 
   // --- Full screen --------------------------------------------------------
   // On a portrait screen the picture turns on its side. In a browser window
@@ -389,6 +400,14 @@ export const TrailerPage = memo(function TrailerPage({
     if (web && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     onFullChange(false);
   }, [onFullChange]);
+  useEffect(() => {
+    if (Platform.OS !== "android" || !full) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      leaveFull();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [full, leaveFull]);
   useEffect(() => {
     if (!web || !full) return;
     const wasNative = !!document.fullscreenElement;

@@ -98,9 +98,6 @@ export function useTrailerFeed() {
     void feed.current?.ensure(wanted.current);
   }, []);
 
-  /** A trailer the player could not load, found before the viewer reached it. */
-  const drop = useCallback((key: string) => feed.current?.remove(key), []);
-
   const retry = useCallback(() => {
     void feed.current?.ensure(wanted.current);
   }, []);
@@ -116,6 +113,18 @@ export function useTrailerFeed() {
       void deviceStorage.setItem(SEEN_TRAILERS_STORAGE_KEY, encodeSeenTrailers(seen));
     }, 1500);
   }, [seen]);
+
+  /**
+   * A trailer the player refuses, found before the viewer reached it. It waits
+   * like a seen one, so the next visit does not run into it first again.
+   */
+  const drop = useCallback(
+    (key: string) => {
+      feed.current?.remove(key);
+      markSeen(key);
+    },
+    [markSeen]
+  );
 
   const { items, exhausted, failed } = snapshot;
   const status: TrailerFeedStatus = items.length
