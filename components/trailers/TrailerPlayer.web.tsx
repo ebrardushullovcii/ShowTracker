@@ -22,6 +22,8 @@ const frameStyle: CSSProperties = {
   pointerEvents: "none",
 };
 
+const touchableStyle: CSSProperties = { ...frameStyle, pointerEvents: "auto" };
+
 // Web: the same player page the phones use, in a frame instead of a web view.
 export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerProps) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -48,7 +50,7 @@ export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerPro
       allow="autoplay; encrypted-media"
       tabIndex={-1}
       aria-hidden
-      style={frameStyle}
+      style={props.touchable ? touchableStyle : frameStyle}
     />
   );
 });
