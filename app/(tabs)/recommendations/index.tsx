@@ -1,10 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Link } from "expo-router";
-import { deviceStorage } from "@/lib/auth/token-storage";
-import { readRecent, rememberBatch, type RecTab } from "@/lib/recommendation-rotation";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useTasteProfile } from "@/hooks/use-taste-profile";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { trackedKey, useForYou } from "@/hooks/use-for-you";
+import { LOOKED_AT } from "@/hooks/use-passed-titles";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -13,7 +12,8 @@ import {
   useWindowDimensions,
   type LayoutChangeEvent,
 } from "react-native";
-import { FlashList } from "@shopify/flash-list";
+import Animated, { FadeInUp, FadeOut } from "react-native-reanimated";
+import { FlashList, type FlashListRef, type ViewToken } from "@shopify/flash-list";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
 import {
@@ -22,15 +22,10 @@ import {
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
 } from "@/constants/layout";
-import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps } from "@/components/ScreenWrapper";
+import { ScreenWrapper, PageHeading, pageGridWidth, pageListProps, usePageTopOffset } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import type { NormalizedShow } from "@/lib/api/types";
-import { forYouFetchers } from "@/lib/recommendations/fetchers";
-import {
-  createForYouSession,
-  type ForYouItem,
-  type ForYouReason,
-} from "@/lib/recommendations/session";
+import type { ForYouItem, ForYouReason, ForYouTab } from "@/lib/recommendations/session";
 import { createShowRouteId } from "@/lib/show-route";
 
 type TrackedDisplayState = {
@@ -45,29 +40,6 @@ const tabOptions = [
   { value: "anime" as const, label: "Anime" },
   { value: "movie" as const, label: "Movies" },
 ];
-
-const ANIME_RATE_LIMIT_COOLDOWN_MS = 90_000;
-const isRecommendationsDebugEnabled =
-  __DEV__ && process.env.EXPO_PUBLIC_DEBUG_RECOMMENDATIONS === "1";
-
-function logRecommendationsDebug(event: string, payload: Record<string, unknown>) {
-  if (!isRecommendationsDebugEnabled) return;
-  console.log(`[ForYou] ${event}`, payload);
-}
-
-function getTrackedItemKey(item: {
-  mediaType: "tv" | "anime" | "movie";
-  tmdbId?: number | null;
-  anilistId?: number | null;
-}) {
-  if ((item.mediaType === "tv" || item.mediaType === "movie") && typeof item.tmdbId === "number") {
-    return `${item.mediaType}:${item.tmdbId}`;
-  }
-  if (item.mediaType === "anime" && typeof item.anilistId === "number") {
-    return `anime:${item.anilistId}`;
-  }
-  return null;
-}
 
 function getTrackedLabel(state: TrackedDisplayState) {
   if (state.status === "completed") {
@@ -93,6 +65,8 @@ function describeReason(reason: ForYouReason | null) {
   const because =
     reason.relation === "favorite"
       ? `Because ${reason.title} is a favorite`
+      : reason.relation === "liked"
+        ? `Because you liked the trailer for ${reason.title}`
       : reason.relation === "planned"
         ? `Because ${reason.title} is on your list`
         : `Because you watched ${reason.title}`;
@@ -104,7 +78,7 @@ function getItemKey(item: ForYouItem) {
 }
 
 export function RecommendationsScreen() {
-  const [activeTab, setActiveTab] = useState<RecTab>("all");
+  const [activeTab, setActiveTab] = useState<ForYouTab>("all");
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
   const [gridWidth, setGridWidth] = useState(0);
@@ -116,238 +90,45 @@ export function RecommendationsScreen() {
     setGridWidth(pageGridWidth(event.nativeEvent.layout.width));
   }, []);
 
-  const [recommendations, setRecommendations] = useState<ForYouItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const list = useRef<FlashListRef<ForYouItem>>(null);
+  const topOffset = usePageTopOffset();
+  const atTop = useCallback(() => (list.current?.getFirstVisibleIndex() ?? 0) < columns * 2, [columns]);
+  const {
+    items: recommendations,
+    trackedIds,
+    hasTaste,
+    isLoading,
+    refreshing,
+    isLoadingMore,
+    isAnimeRateLimited,
+    error,
+    note,
+    canRefresh,
+    refresh,
+    loadMore,
+    offered,
+    showOffered,
+    look,
+    open,
+  } = useForYou(activeTab, atTop);
   const showRecommendationsLoading = useDelayedLoading(isLoading);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshNote, setRefreshNote] = useState("");
-  const history = useRef(new Map<RecTab, { turn: number; batches: string[][] }>());
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(true);
-  const [isAnimeRateLimited, setIsAnimeRateLimited] = useState(false);
-  const isAnimeRateLimitedRef = useRef(isAnimeRateLimited);
-  const loadRef = useRef<((mode: "more" | "refresh") => Promise<void>) | null>(null);
-
-  useEffect(() => {
-    isAnimeRateLimitedRef.current = isAnimeRateLimited;
-  }, [isAnimeRateLimited]);
-
-  useEffect(() => {
-    setRefreshNote("");
-  }, [activeTab]);
-
-  useEffect(() => {
-    if (!isAnimeRateLimited) {
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      setIsAnimeRateLimited(false);
-      setHasMore(true);
-    }, ANIME_RATE_LIMIT_COOLDOWN_MS);
-
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [isAnimeRateLimited]);
-
-  const { profile, trackedIds, isLoading: isLibraryLoading } = useTasteProfile();
+  const takeOffered = () => {
+    showOffered();
+    list.current?.scrollToOffset({ offset: topOffset, animated: false });
+  };
+  const onViewable = useCallback(
+    ({ viewableItems }: { viewableItems: ViewToken<ForYouItem>[] }) => look(viewableItems.map(({ item }) => item.key)),
+    [look]
+  );
 
   const trackedStateByKey = useMemo(() => {
     const entries = new Map<string, TrackedDisplayState>();
     for (const item of trackedIds ?? []) {
-      const key = getTrackedItemKey(item);
-      if (key) {
-        entries.set(key, {
-          status: item.status,
-          watchedEpisodesCount: item.watchedEpisodesCount,
-          totalEpisodes: item.totalEpisodes,
-        });
-      }
+      const key = trackedKey(item);
+      if (key) entries.set(key, item);
     }
     return entries;
   }, [trackedIds]);
-  const trackedStateByKeyRef = useRef(trackedStateByKey);
-
-  useEffect(() => {
-    if (!isLibraryLoading) {
-      trackedStateByKeyRef.current = trackedStateByKey;
-    }
-  }, [isLibraryLoading, trackedStateByKey]);
-
-  const profileRef = useRef(profile);
-  const hasTaste = profile ? profile.seeds.length > 0 : undefined;
-
-  useEffect(() => {
-    profileRef.current = profile;
-  }, [profile]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let pending = false;
-    let session: ReturnType<typeof createForYouSession> | null = null;
-    setRefreshing(false);
-    setIsLoadingMore(false);
-
-    const isTracked = (show: NormalizedShow) => {
-      const key = getTrackedItemKey(show);
-      return key !== null && trackedStateByKeyRef.current.has(key);
-    };
-
-    const load = async (mode: "first" | "more" | "refresh") => {
-      if (pending) return;
-      const currentProfile = profileRef.current;
-
-      if (hasTaste === undefined || !currentProfile) {
-        setIsLoading(true);
-        return;
-      }
-
-      if (!hasTaste) {
-        setRecommendations([]);
-        setError(null);
-        setIsLoading(false);
-        setHasMore(false);
-        return;
-      }
-
-      if (mode === "more" && !session) return;
-
-      pending = true;
-      // Persist only a position per device and tab, never library or suggestion IDs.
-      const storageKey = `showtracker.forYou.rotation.${activeTab}`;
-      if (!history.current.has(activeTab)) {
-        const position = Number(await deviceStorage.getItem(storageKey));
-        if (signal.aborted) return;
-        history.current.set(activeTab, {
-          turn: Number.isSafeInteger(position) && position > 0 ? position : 0,
-          batches: isWeb ? readRecent(activeTab) : [],
-        });
-      }
-      const previous = history.current.get(activeTab)!;
-      const turn = previous.turn + (mode === "refresh" ? 1 : 0);
-      if (mode === "refresh") {
-        setRefreshing(true);
-        setRefreshNote("Refreshing recommendations…");
-      } else if (mode === "more") {
-        setIsLoadingMore(true);
-      } else {
-        setIsLoading(true);
-        setRecommendations([]);
-      }
-      setError(null);
-
-      try {
-        const activeSession =
-          mode === "more" && session
-            ? session
-            : createForYouSession({
-                profile: currentProfile,
-                tab: activeTab,
-                turn,
-                now: Date.now(),
-                fetchers: forYouFetchers,
-                isTracked,
-                // A refresh should lead with something new. A plain return
-                // to the page shows the same picks again.
-                recentlyShown: mode === "refresh" ? previous.batches : [],
-                animeAllowed: () => !isAnimeRateLimitedRef.current,
-              });
-        const round = await activeSession.nextRound(signal);
-        if (signal.aborted) return;
-
-        logRecommendationsDebug("round", {
-          activeTab,
-          mode,
-          turn,
-          items: round.items.length,
-          failedSources: round.failedSources,
-          done: round.done,
-        });
-
-        if (round.animeRateLimited) {
-          setIsAnimeRateLimited(true);
-        }
-        if (mode === "refresh" && !round.items.length) {
-          setRefreshNote(
-            round.failedSources
-              ? "Couldn’t refresh. Please try again later."
-              : "No other picks available right now."
-          );
-          return;
-        }
-
-        session = activeSession;
-        if (mode === "refresh") {
-          void deviceStorage.setItem(storageKey, String(turn));
-          setRefreshNote(
-            round.failedSources
-              ? "Some sources were unavailable. Showing the picks we found."
-              : "Refreshed from your watch history."
-          );
-        }
-        if (mode !== "more" && round.items.length) {
-          history.current.set(activeTab, {
-            turn,
-            batches: rememberBatch(activeTab, previous.batches, round.items.slice(0, 48).map(getItemKey)),
-          });
-        }
-
-        setHasMore(!round.done);
-        if (mode === "more") {
-          setRecommendations((current) => {
-            const seen = new Set(current.map(getItemKey));
-            return [...current, ...round.items.filter((item) => !seen.has(item.key))];
-          });
-        } else {
-          setRecommendations(round.items);
-          if (!round.items.length && round.failedSources) {
-            setError("Failed to load recommendations. Please try again.");
-          }
-        }
-      } catch (err) {
-        if (!signal.aborted) {
-          setRefreshNote("");
-          setError("Failed to load recommendations. Please try again.");
-          console.error(err);
-        }
-      } finally {
-        pending = false;
-        if (!signal.aborted) {
-          setRefreshing(false);
-          setIsLoading(false);
-          setIsLoadingMore(false);
-        }
-      }
-    };
-
-    loadRef.current = load;
-    void load("first");
-
-    return () => {
-      controller.abort();
-      loadRef.current = null;
-    };
-    // The library changes with every episode marked. Picks are rebuilt when
-    // the viewer asks or the tab changes, not underneath them as they browse.
-  }, [activeTab, hasTaste, isWeb]);
-
-  const canRefresh =
-    hasTaste === true &&
-    !isLoading &&
-    !refreshing &&
-    !isLoadingMore &&
-    !(activeTab === "anime" && isAnimeRateLimited);
-  const refresh = () => {
-    if (canRefresh) void loadRef.current?.("refresh");
-  };
-
-  const loadMore = useCallback(() => {
-    if (isLoading || isLoadingMore || refreshing || !hasMore || !hasTaste) return;
-    void loadRef.current?.("more");
-  }, [hasMore, hasTaste, isLoading, isLoadingMore, refreshing]);
 
   const headerTitle = useMemo(() => {
     switch (activeTab) {
@@ -369,12 +150,7 @@ export function RecommendationsScreen() {
 
   const getTrackedStateLabel = useCallback(
     (item: NormalizedShow) => {
-      const trackedKey = getTrackedItemKey(item);
-      if (!trackedKey) {
-        return null;
-      }
-
-      const trackedState = trackedStateByKey.get(trackedKey);
+      const trackedState = trackedStateByKey.get(trackedKey(item) ?? "");
       if (!trackedState) {
         return null;
       }
@@ -422,7 +198,10 @@ export function RecommendationsScreen() {
     >
       <View className="flex-1" onLayout={onGridLayout}>
         <FlashList
+          ref={list}
           {...pageListProps}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={LOOKED_AT}
           data={recommendations}
           maintainVisibleContentPosition={{ disabled: true }}
           refreshing={refreshing}
@@ -444,9 +223,9 @@ export function RecommendationsScreen() {
                 compact={isCompactLayout}
               />
 
-              {refreshNote ? (
+              {note ? (
                 <Text accessibilityLiveRegion="polite" className="mb-3 text-center text-xs text-text-secondary">
-                  {refreshNote}
+                  {note}
                 </Text>
               ) : null}
               {showRecommendationsLoading && (
@@ -503,6 +282,7 @@ export function RecommendationsScreen() {
                 <MediaPosterCard
                   show={item.show}
                   routeId={createShowRouteId(item.show)}
+                  onOpen={() => open(item.key)}
                   stateLabel={getTrackedStateLabel(item.show)}
                   caption={reason?.caption}
                   captionAccessibilityLabel={reason?.label}
@@ -525,6 +305,24 @@ export function RecommendationsScreen() {
           ListEmptyComponent={null}
           contentContainerStyle={PAGE_SCROLL_CONTENT_STYLE}
         />
+        {offered ? (
+          <Animated.View
+            pointerEvents="box-none"
+            entering={FadeInUp.duration(180)}
+            exiting={FadeOut.duration(140)}
+            style={{ position: "absolute", top: isWeb ? 72 : 12 - topOffset, left: 0, right: 0, alignItems: "center" }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show new picks"
+              onPress={takeOffered}
+              className="min-h-11 flex-row items-center gap-2 rounded-full border border-white/10 bg-bg-elevated px-4 active:opacity-80"
+            >
+              <Ionicons name="arrow-up" size={16} color="#fafafa" />
+              <Text className="text-[14px] font-label text-white">New picks</Text>
+            </Pressable>
+          </Animated.View>
+        ) : null}
       </View>
     </ScreenWrapper>
   );

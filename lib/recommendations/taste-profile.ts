@@ -21,7 +21,10 @@ export type FavoriteRef = {
   title?: string | null;
 };
 
-export type SeedRelation = "favorite" | "watched" | "planned";
+/** A title whose trailer the viewer liked. */
+export type LikedRef = FavoriteRef & { likedAt: number };
+
+export type SeedRelation = "favorite" | "watched" | "planned" | "liked";
 
 export type TasteSeed = {
   key: string;
@@ -31,9 +34,12 @@ export type TasteSeed = {
   title?: string;
   weight: number;
   relation: SeedRelation;
-  // A favourite or individually dated activity. Everything else is back
-  // catalogue whose place in the viewer's current taste is a guess.
+  // A favourite, or something the viewer told us about on its own or in a short
+  // sitting. Everything else is back catalogue whose place in their current
+  // taste is a guess.
   confident: boolean;
+  // When the viewer last added, watched or liked it.
+  at?: number;
 };
 
 export type TasteProfile = {
@@ -46,12 +52,22 @@ export type TasteProfile = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-// An import or a catch-up session stamps many titles within minutes. Those
-// timestamps say when the library was filled in, not when anything was watched.
-const BULK_WINDOW_MS = 20 * 60 * 1000;
-const BULK_MIN_TITLES = 6;
+// Titles marked one after another belong to one sitting. Working through a
+// page of suggestions is a sitting of ten or twenty, and says what the viewer
+// likes today. Filling in a library is one of hundreds, and its dates say when
+// it was typed in, not when anything was watched. So a date counts for less
+// the more titles share its sitting.
+const SITTING_GAP_MS = 10 * 60 * 1000;
+const SITTING_FULL_VALUE = 6;
+const CONFIDENT_SHARE = 0.3;
 const RECENCY_HALF_LIFE_DAYS = 120;
 const UNDATED_RECENCY = 0.45;
+// Next to a film watched, which is 1. A like costs one tap, so it is a hint
+// that fades within weeks unless they add or watch the title.
+const PLANNED_WEIGHT = 0.55;
+const LIKED_WEIGHT = 0.3;
+const LIKED_AND_TRACKED_WEIGHT = 0.15;
+const LIKED_HALF_LIFE_DAYS = 30;
 const FAVORITE_BOOST = 2.5;
 const FAVORITE_MIN_WEIGHT = 2;
 const ERA_MIN_SAMPLES = 10;
@@ -67,22 +83,29 @@ function rowKey(row: { mediaType: TasteMedia; tmdbId?: number | null; anilistId?
   return typeof row.tmdbId === "number" ? seedKey(row.mediaType, row.tmdbId) : null;
 }
 
-// Timestamps that belong to a burst of library edits.
-function bulkTimestamps(rows: readonly TrackedRow[]) {
+// How much each timestamp says about the viewer's taste right now, 0..1.
+function sittingShares(rows: readonly TrackedRow[]) {
   const times = rows
     .map((row) => row.lastWatchedAt)
     .filter((time): time is number => typeof time === "number" && time > 0)
     .sort((a, b) => a - b);
-  const bulk = new Set<number>();
-  let start = 0;
-  for (let end = 0; end < times.length; end++) {
-    while (times[end] - times[start] > BULK_WINDOW_MS) start++;
-    if (end - start + 1 >= BULK_MIN_TITLES) {
-      for (let i = start; i <= end; i++) bulk.add(times[i]);
-    }
+  const shares = new Map<number, number>();
+  for (let start = 0; start < times.length; ) {
+    let end = start + 1;
+    while (end < times.length && times[end] - times[end - 1] <= SITTING_GAP_MS) end++;
+    const share = Math.min(1, SITTING_FULL_VALUE / (end - start));
+    for (let i = start; i < end; i++) shares.set(times[i], share);
+    start = end;
   }
-  return bulk;
+  return shares;
 }
+
+function recencyOf(at: number, now: number, share = 1) {
+  const age = Math.max(0, now - at) / DAY_MS;
+  return Math.max(UNDATED_RECENCY, 0.35 + 1.65 * share * 0.5 ** (age / RECENCY_HALF_LIFE_DAYS));
+}
+
+const likeRecency = (at: number, now: number) => 2 * 0.5 ** (Math.max(0, now - at) / DAY_MS / LIKED_HALF_LIFE_DAYS);
 
 function completion(row: TrackedRow) {
   const watched = Math.max(0, row.watchedEpisodesCount);
@@ -140,9 +163,15 @@ export function withRecentActivity(rows: readonly TrackedRow[], recent: readonly
 export function buildTasteProfile(
   rows: readonly TrackedRow[],
   favorites: readonly FavoriteRef[],
-  now: number
+  now: number,
+  likes: readonly LikedRef[] = []
 ): TasteProfile {
-  const bulk = bulkTimestamps(rows);
+  const shares = sittingShares(rows);
+  const liked = new Map<string, LikedRef>();
+  for (const like of likes) {
+    const key = rowKey(like);
+    if (key) liked.set(key, like);
+  }
   const favoriteKeys = new Set<string>();
   for (const favorite of favorites) {
     const key = rowKey(favorite);
@@ -157,11 +186,10 @@ export function buildTasteProfile(
     const key = rowKey(row);
     if (!key) continue;
     const favorite = favoriteKeys.has(key);
-    const dated =
-      typeof row.lastWatchedAt === "number" && row.lastWatchedAt > 0 && !bulk.has(row.lastWatchedAt);
-    const recency = dated
-      ? 0.35 + 1.65 * 0.5 ** (Math.max(0, now - row.lastWatchedAt!) / DAY_MS / RECENCY_HALF_LIFE_DAYS)
-      : UNDATED_RECENCY;
+    const at = typeof row.lastWatchedAt === "number" && row.lastWatchedAt > 0 ? row.lastWatchedAt : undefined;
+    const share = at === undefined ? 0 : shares.get(at) ?? 0;
+    const recency = at === undefined ? UNDATED_RECENCY : recencyOf(at, now, share);
+    const like = liked.get(key);
     const base = {
       key,
       mediaType: row.mediaType,
@@ -180,11 +208,12 @@ export function buildTasteProfile(
       continue;
     } else if (row.status === "plan_to_watch" && row.watchedEpisodesCount <= 0) {
       relation = "planned";
-      weight = 0.55 * recency;
+      weight = PLANNED_WEIGHT * recency;
     } else {
       const status = row.status === "watching" ? 1.15 : row.status === "paused" ? 0.6 : 1;
       weight = status * engagement(row) * recency;
     }
+    if (like) weight += LIKED_AND_TRACKED_WEIGHT * likeRecency(like.likedAt, now);
     if (favorite) {
       relation = "favorite";
       weight = Math.max(weight * FAVORITE_BOOST, FAVORITE_MIN_WEIGHT);
@@ -193,7 +222,13 @@ export function buildTasteProfile(
 
     const existing = seeds.get(key);
     if (!existing || weight > existing.weight) {
-      seeds.set(key, { ...base, weight, relation, confident: favorite || dated });
+      seeds.set(key, {
+        ...base,
+        weight,
+        relation,
+        confident: favorite || like !== undefined || share >= CONFIDENT_SHARE,
+        at: Math.max(at ?? 0, like?.likedAt ?? 0) || undefined,
+      });
     }
     if (typeof row.year === "number" && row.year > 1900) years[row.mediaType].push(row.year);
   }
@@ -212,6 +247,22 @@ export function buildTasteProfile(
       weight: FAVORITE_MIN_WEIGHT,
       relation: "favorite",
       confident: true,
+    });
+  }
+
+  // A liked trailer says what they want to see next, tracked or not.
+  for (const [key, like] of liked) {
+    if (seeds.has(key) || avoid.has(key)) continue;
+    seeds.set(key, {
+      key,
+      mediaType: like.mediaType,
+      tmdbId: like.tmdbId ?? undefined,
+      anilistId: like.anilistId ?? undefined,
+      title: like.title ?? undefined,
+      weight: LIKED_WEIGHT * likeRecency(like.likedAt, now),
+      relation: "liked",
+      confident: true,
+      at: like.likedAt,
     });
   }
 

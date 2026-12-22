@@ -5,7 +5,6 @@ import { useConvexAuth, useQuery } from "convex/react";
 import { Platform, View } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { useSignOut } from "@/components/SignOutProvider";
-import { clearRecent } from "@/lib/recommendation-rotation";
 import { clearTrailerMemory } from "@/lib/trailers/device-memory";
 import { parsePersonId } from "@/lib/people";
 import { AccountApprovalScreen } from "./AccountApprovalScreen";
@@ -25,7 +24,6 @@ export function AuthGate({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (isSigningOut || (!isLoading && !isAuthenticated)) {
-      if (Platform.OS === "web") clearRecent();
       void clearTrailerMemory();
     }
     if (isLoading || isSigningOut) {

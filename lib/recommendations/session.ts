@@ -52,7 +52,13 @@ export type ForYouItem = {
   // How many of the viewer's titles point at this one.
   sources: number;
   reason: ForYouReason | null;
+  // It follows from something the viewer only just added, watched or liked.
+  news?: boolean;
+  genres?: readonly string[];
 };
+
+// Something the viewer just told us, and what sort of title it is.
+export type Told = { key: string; title: string; relation: SeedRelation; mediaType: TasteSeed["mediaType"]; genres: readonly string[] };
 
 export type ForYouRound = {
   items: ForYouItem[];
@@ -61,16 +67,27 @@ export type ForYouRound = {
   done: boolean;
 };
 
+export type PickOptions = {
+  // Leaves everything else for another time.
+  wanted?: (show: NormalizedShow) => boolean;
+  // Only what follows from something just added, watched or liked.
+  newsOnly?: boolean;
+};
+
 export type ForYouSessionOptions = {
   profile: TasteProfile;
   tab: ForYouTab;
-  // Bumped by the viewer's refresh; changes which part of their taste leads.
+  // Goes up with every new page; changes which part of their taste leads.
   turn: number;
   now: number;
   fetchers: ForYouFetchers;
   isTracked: (show: NormalizedShow) => boolean;
-  // Keys of recently displayed batches, oldest first.
-  recentlyShown?: readonly (readonly string[])[];
+  // Titles the viewer has scrolled past, and how much of its score each keeps (0..1).
+  passed?: ReadonlyMap<string, number>;
+  // On a refresh: what was just on the page. It waits until nothing else is left.
+  held?: ReadonlySet<string>;
+  // What the viewer added, watched or liked after this moment is asked about first.
+  since?: number;
   // False while the anime provider is cooling down after a rate limit.
   animeAllowed?: () => boolean;
   seedMeta?: Map<string, SeedMeta>;
@@ -97,6 +114,15 @@ const ACCLAIMED_CHECKS: Record<ForYouTab, number> = { all: 6, tv: 16, movie: 16,
 const ACCLAIMED_PAGES_PER_FETCH = 2;
 const ACCLAIMED_MAX_PAGE = 12;
 const TRENDING_KEY = "trending";
+// Of the seeds asked per fetch, how many may be things the viewer just told us.
+const NEWS_SHARE = 0.25;
+// And of the picks on a page, how many may rest on them. The rest of the page
+// stays with the whole library, so one busy evening does not take it over.
+const NEWS_PICKS = 0.3;
+// The first screen of a new page is where sameness shows. There a title they
+// passed over has to be this much better than a new one.
+const FIRST_SCREEN = 6;
+const PASSED_ON_FIRST_SCREEN = 0.5;
 
 // Seed details seen in this app session, and whether each TV title met along
 // the way is anime. Tracked anime often turns up in other titles' lists, which
@@ -109,12 +135,15 @@ type PoolEntry = {
   show: NormalizedShow;
   signals: CandidateSignals;
   bucket: Bucket;
-  support: Map<string, number>;
-  avoid: number;
+  // Whose lists it is on, and its best place there. Weighed when the title is
+  // scored, so what the viewer adds along the way counts from then on.
+  listed: Map<string, number>;
+  // Its best place among this week's popular titles.
+  trending: number | null;
   shown: boolean;
 };
 
-type SeedState = { seed: TasteSeed; weight: number; confident: boolean; pages: number; hasMore: boolean };
+type SeedState = { seed: TasteSeed; weight: number; confident: boolean; pages: number; hasMore: boolean; news: boolean };
 
 function hashString(text: string) {
   let hash = 2166136261;
@@ -235,10 +264,11 @@ export function createForYouSession(options: ForYouSessionOptions) {
   const budget = SEED_BUDGET[tab];
   const seeds = new Map<string, SeedState>();
   for (const seed of profile.seeds) {
-    seeds.set(seed.key, { seed, weight: seed.weight, confident: seed.confident, pages: 0, hasMore: true });
+    const news = options.since !== undefined && (seed.at ?? 0) > options.since;
+    seeds.set(seed.key, { seed, weight: seed.weight, confident: seed.confident, pages: 0, hasMore: true, news });
   }
   const avoidQueue = tab === "anime" ? [] : profile.avoid.filter((seed) => seed.mediaType !== "anime" && (tab === "all" || seed.mediaType === tab));
-  const avoided = new Map(profile.avoid.map((seed) => [seed.key, seed]));
+  let avoided = new Map(profile.avoid.map((seed) => [seed.key, seed]));
   const acclaimedPage: Record<Bucket, number> = { tv: 0, anime: 0, movie: 0 };
   const checked = new Set<string>();
   // Weight of TV seeds that turned out to be anime. Anime tracked with the
@@ -260,17 +290,14 @@ export function createForYouSession(options: ForYouSessionOptions) {
   const bucketWeight: Record<Bucket, number> = { tv: 0, anime: 0, movie: 0 };
   const shownCount: Record<Bucket, number> = { tv: 0, anime: 0, movie: 0 };
   const fetchedWeights: number[] = [];
-  const seenFactor = new Map<string, number>();
-  const batches = options.recentlyShown ?? [];
-  batches.forEach((batch, index) => {
-    const age = batches.length - 1 - index;
-    // Among titles shown before, the ones seen longest ago return first.
-    for (const key of batch) seenFactor.set(key, age === 0 ? 0.25 : age === 1 ? 0.4 : 0.6);
-  });
+  const keeps = (key: string) => options.passed?.get(key) ?? 1;
+  const held = options.held ?? new Set<string>();
   let fetchRound = 0;
   let floor = 0;
   let barrenRounds = 0;
   let trendingDone = false;
+  let trendingWeight = 0;
+  let learned = false;
 
   const acceptsBucket = (bucket: Bucket) => tab === "all" || tab === bucket;
 
@@ -299,7 +326,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
       else if (state.hasMore && state.pages < MAX_SEED_PAGES) deeper.push(state);
     }
     // Every seed gets a first page before any gets a second.
-    return fresh.length > 0 ? fresh : deeper.sort((a, b) => a.pages - b.pages || b.weight - a.weight);
+    if (fresh.length > 0) return learned ? fresh.sort((a, b) => b.seed.weight - a.seed.weight || a.seed.key.localeCompare(b.seed.key)) : fresh;
+    return deeper.sort((a, b) => a.pages - b.pages || b.weight - a.weight);
   };
 
   const planRound = (random: () => number) => {
@@ -309,13 +337,22 @@ export function createForYouSession(options: ForYouSessionOptions) {
       if (count <= 0) continue;
       if (mediaType === "anime" && options.animeAllowed && !options.animeAllowed()) continue;
       const candidates = available(mediaType);
-      const fresh = candidates.length > 0 && candidates[0].pages === 0;
-      picks.push(...(fresh ? pickSeeds(candidates, count, random) : candidates.slice(0, count)));
+      if (!candidates.length || candidates[0].pages > 0) {
+        picks.push(...candidates.slice(0, count));
+        continue;
+      }
+      // What the viewer just told us goes first, the latest of it before the rest.
+      const news = candidates
+        .filter((state) => state.news)
+        .sort((a, b) => (b.seed.at ?? 0) - (a.seed.at ?? 0))
+        .slice(0, Math.ceil(count * NEWS_SHARE));
+      const others = news.length ? candidates.filter((state) => !news.includes(state)) : candidates;
+      picks.push(...news, ...pickSeeds(others, count - news.length, random));
     }
     return picks;
   };
 
-  const addCandidate = (candidate: SourceCandidate, sourceKey: string, contribution: number, negative: boolean) => {
+  const addCandidate = (candidate: SourceCandidate, sourceKey: string, rank: number) => {
     const { show, signals } = candidate;
     if (show.mediaType === "tv" && show.tmdbId) animeTitles.set(`tv:${show.tmdbId}`, signals.japaneseAnimation);
     noteSeedTitle(show);
@@ -331,11 +368,32 @@ export function createForYouSession(options: ForYouSessionOptions) {
     }
     let entry = pool.get(key);
     if (!entry) {
-      entry = { key, show, signals, bucket, support: new Map(), avoid: 0, shown: false };
+      entry = { key, show, signals, bucket, listed: new Map(), trending: null, shown: false };
       pool.set(key, entry);
     }
-    if (negative) entry.avoid += contribution;
-    else entry.support.set(sourceKey, Math.max(entry.support.get(sourceKey) ?? 0, contribution));
+    if (sourceKey === TRENDING_KEY) entry.trending = Math.min(entry.trending ?? rank, rank);
+    else entry.listed.set(sourceKey, Math.min(entry.listed.get(sourceKey) ?? rank, rank));
+  };
+
+  const fileAnswer = (state: SeedState, result: SeedFetch, countsForGenres = true) => {
+    if (result.seed) {
+      seedMeta.set(state.seed.key, result.seed);
+      if (state.seed.mediaType === "tv") animeTitles.set(state.seed.key, result.seed.japaneseAnimation);
+    }
+    const meta = seedMeta.get(state.seed.key);
+    state.hasMore = result.hasMore;
+    state.weight = effectiveWeight(state.seed, meta);
+    if (state.pages === 1 && countsForGenres) {
+      fetchedWeights.push(Math.sqrt(state.weight));
+      for (const genre of meta?.genres ?? []) affinity.set(genre, (affinity.get(genre) ?? 0) + state.weight);
+      affinityTotal += state.weight;
+      const bucket: Bucket =
+        state.seed.mediaType === "movie" ? "movie" : state.seed.mediaType === "anime" || meta?.japaneseAnimation ? "anime" : "tv";
+      bucketWeight[bucket] += state.weight;
+      if (state.seed.mediaType === "tv" && bucket === "anime") tvAnimeWeight += state.weight;
+    }
+    const offset = (state.pages - 1) * 20;
+    result.candidates.forEach((candidate, rank) => addCandidate(candidate, state.seed.key, offset + rank));
   };
 
   const fetchSeeds = async (signal?: AbortSignal) => {
@@ -392,42 +450,15 @@ export function createForYouSession(options: ForYouSessionOptions) {
     ]);
     if (signal?.aborted) return { failedSources: 0, animeRateLimited: false, fetched: 0 };
 
-    for (const fetched of positive) {
-      if (!fetched) continue;
-      const { state, result } = fetched;
-      if (result.seed) {
-        seedMeta.set(state.seed.key, result.seed);
-        if (state.seed.mediaType === "tv") animeTitles.set(state.seed.key, result.seed.japaneseAnimation);
-      }
-      const meta = seedMeta.get(state.seed.key);
-      state.hasMore = result.hasMore;
-      state.weight = effectiveWeight(state.seed, meta);
-      if (state.pages === 1) {
-        fetchedWeights.push(Math.sqrt(state.weight));
-        for (const genre of meta?.genres ?? []) affinity.set(genre, (affinity.get(genre) ?? 0) + state.weight);
-        affinityTotal += state.weight;
-        const bucket: Bucket =
-          state.seed.mediaType === "movie" ? "movie" : state.seed.mediaType === "anime" || meta?.japaneseAnimation ? "anime" : "tv";
-        bucketWeight[bucket] += state.weight;
-        if (state.seed.mediaType === "tv" && bucket === "anime") tvAnimeWeight += state.weight;
-      }
-      const offset = (state.pages - 1) * 20;
-      result.candidates.forEach((candidate, rank) =>
-        addCandidate(candidate, state.seed.key, Math.sqrt(state.weight) * rankDecay(offset + rank), false)
-      );
-    }
+    for (const fetched of positive) if (fetched) fileAnswer(fetched.state, fetched.result);
     for (const fetched of negative) {
       if (!fetched) continue;
-      fetched.result.candidates.forEach((candidate, rank) =>
-        addCandidate(candidate, fetched.seed.key, Math.sqrt(fetched.seed.weight) * rankDecay(rank), true)
-      );
+      fetched.result.candidates.forEach((candidate, rank) => addCandidate(candidate, fetched.seed.key, rank));
     }
     // Popular this week counts like one modest recommendation: it only
     // surfaces when the title also fits the viewer's taste or their seeds agree.
-    const trendingWeight = 0.5 * median(fetchedWeights);
-    for (const list of trending) {
-      list.forEach((candidate, rank) => addCandidate(candidate, TRENDING_KEY, trendingWeight * rankDecay(rank / 2), false));
-    }
+    if (wantsTrending) trendingWeight = 0.5 * median(fetchedWeights);
+    for (const list of trending) list.forEach((candidate, rank) => addCandidate(candidate, TRENDING_KEY, rank / 2));
     failedSources += await checkAcclaimed(signal);
     return { failedSources, animeRateLimited, fetched: picks.length };
   };
@@ -448,11 +479,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
         }
         audience.candidates.forEach((watched, rank) => {
           const key = noteSeedTitle(watched.show);
-          if (!key) return;
-          const state = seeds.get(key);
-          if (state) addCandidate(candidate, key, Math.sqrt(state.weight) * rankDecay(rank), false);
-          const dropped = avoided.get(key);
-          if (dropped) addCandidate(candidate, key, Math.sqrt(dropped.weight) * rankDecay(rank), true);
+          // Noted whether or not the viewer has it: they may add it later on.
+          if (key) addCandidate(candidate, key, rank);
         });
       })
     );
@@ -492,6 +520,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
           if (show.mediaType === "tv" && show.tmdbId) animeTitles.set(`tv:${show.tmdbId}`, signals.japaneseAnimation);
           const key = candidateKey(show);
           if (picked.length >= ACCLAIMED_CHECKS[tab] || checked.has(key)) continue;
+          // The viewer passed this one over lately. Look further down the list instead.
+          if (keeps(key) < 0.5) continue;
           if (bucketOf(show, signals.japaneseAnimation) !== bucket || !show.tmdbId || isTracked(show)) continue;
           checked.add(key);
           picked.push(candidate);
@@ -503,11 +533,32 @@ export function createForYouSession(options: ForYouSessionOptions) {
     return signal?.aborted ? 0 : failedSources;
   };
 
-  const scoreEntry = (entry: PoolEntry, scale: number) => {
+  // What the library says for and against a title, with today's weights.
+  const evidenceFor = (entry: PoolEntry) => {
     let support = 0;
-    for (const contribution of entry.support.values()) support += contribution;
+    let against = 0;
+    let sources = 0;
+    let lead = "";
+    let best = 0;
+    for (const [key, rank] of entry.listed) {
+      const state = seeds.get(key);
+      if (state) {
+        const contribution = Math.sqrt(state.weight) * rankDecay(rank);
+        support += contribution;
+        sources++;
+        if (contribution > best) [best, lead] = [contribution, key];
+      }
+      const dropped = avoided.get(key);
+      if (dropped) against += Math.sqrt(dropped.weight) * rankDecay(rank);
+    }
+    const popular = entry.trending !== null;
+    if (popular) support += trendingWeight * rankDecay(entry.trending!);
+    return { support, against, sources, lead, popular };
+  };
+
+  const scoreEntry = (entry: PoolEntry, scale: number, { support, against, sources, popular }: ReturnType<typeof evidenceFor>) => {
     if (support <= 0) return 0;
-    const agreement = 1 + 0.15 * Math.min(4, entry.support.size - 1);
+    const agreement = 1 + 0.15 * Math.min(4, sources + (popular ? 1 : 0) - 1);
     const year = Number(entry.show.firstAired?.slice(0, 4));
     const released = entry.show.firstAired ? Date.parse(entry.show.firstAired) : NaN;
     const range = entry.show.mediaType === "anime" ? profile.era.anime ?? profile.era.tv : profile.era[entry.show.mediaType];
@@ -526,33 +577,33 @@ export function createForYouSession(options: ForYouSessionOptions) {
       reputation(entry.signals, entry.show.mediaType === "movie", fresh) *
       (0.6 + 0.4 * genreFit(affinity, affinityTotal, entry.signals.genres)) *
       era *
-      (1 - 0.5 * (entry.avoid / (entry.avoid + scale))) *
-      (seenFactor.get(entry.key) ?? 1)
+      (1 - 0.5 * (against / (against + scale))) *
+      keeps(entry.key)
     );
   };
 
-  const reasonFor = (entry: PoolEntry): { reason: ForYouReason | null; lead: string } => {
-    let lead = "";
-    let best = 0;
-    for (const [key, contribution] of entry.support) {
-      if (key !== TRENDING_KEY && contribution > best) {
-        best = contribution;
-        lead = key;
-      }
-    }
-    if (!lead) return { reason: entry.support.has(TRENDING_KEY) ? { kind: "trending" } : null, lead: TRENDING_KEY };
+  const reasonFor = ({ lead, popular }: ReturnType<typeof evidenceFor>): ForYouReason | null => {
+    if (!lead) return popular ? { kind: "trending" } : null;
     const state = seeds.get(lead);
     const title = state?.seed.title || seedMeta.get(lead)?.title || seedTitles.get(lead);
-    return { reason: state && title ? { kind: "seed", title, relation: state.seed.relation } : null, lead };
+    return state && title ? { kind: "seed", title, relation: state.seed.relation } : null;
   };
 
-  const emit = (limit: number) => {
+  // Picks on the page being put together, and how many of them follow from news.
+  let onPage = 0;
+  let newsOnPage = 0;
+
+  const isNews = (lead: string) => seeds.get(lead)?.news === true;
+
+  const emit = (limit: number, { wanted = () => true, newsOnly = false }: PickOptions = {}) => {
     const scale = evidenceScale();
-    const ranked: { entry: PoolEntry; score: number; lead: string; reason: ForYouReason | null }[] = [];
+    const ranked: { entry: PoolEntry; score: number; lead: string; sources: number; reason: ForYouReason | null }[] = [];
     for (const entry of pool.values()) {
-      if (entry.shown || !acceptsBucket(entry.bucket) || isTracked(entry.show)) continue;
-      const score = scoreEntry(entry, scale);
-      if (score > 0) ranked.push({ entry, score, ...reasonFor(entry) });
+      if (entry.shown || !acceptsBucket(entry.bucket) || isTracked(entry.show) || !wanted(entry.show)) continue;
+      const evidence = evidenceFor(entry);
+      if (newsOnly && !isNews(evidence.lead)) continue;
+      const score = scoreEntry(entry, scale, evidence);
+      if (score > 0) ranked.push({ entry, score, lead: evidence.lead || TRENDING_KEY, sources: evidence.sources, reason: reasonFor(evidence) });
     }
     ranked.sort((a, b) => b.score - a.score || a.entry.key.localeCompare(b.entry.key));
     if (ranked.length === 0) return [];
@@ -567,16 +618,25 @@ export function createForYouSession(options: ForYouSessionOptions) {
     const leads: string[] = [];
     const leadCount = new Map<string, number>();
     const taken = new Set<string>();
+    const placed = () => shownCount.tv + shownCount.anime + shownCount.movie;
     const adjusted = (item: (typeof ranked)[number]) =>
-      item.score * 0.8 ** leads.slice(-6).filter((lead) => lead === item.lead).length;
-    // After a refresh, titles from recent pages wait until nothing new is left.
-    let repeats = false;
+      item.score *
+      0.8 ** leads.slice(-6).filter((lead) => lead === item.lead).length *
+      (placed() < FIRST_SCREEN && keeps(item.entry.key) < 1 ? PASSED_ON_FIRST_SCREEN : 1);
+    // Two things a page keeps to, given up in this order when nothing is left
+    // that fits: it does not follow from news alone (a new library is all news),
+    // and after a refresh what was just on it waits.
+    let givenUp = 0;
+    const fitsPage = (item: (typeof ranked)[number]) => {
+      if (givenUp < 1 && newsOnPage >= 1 + NEWS_PICKS * onPage && isNews(item.lead)) return false;
+      return givenUp > 1 || !held.has(item.entry.key);
+    };
     while (items.length < limit) {
       let best: (typeof ranked)[number] | null = null;
       const bestByBucket = new Map<Bucket, (typeof ranked)[number]>();
       for (const item of ranked) {
         if (taken.has(item.entry.key) || (leadCount.get(item.lead) ?? 0) >= MAX_LEADS_PER_SEED) continue;
-        if (!repeats && seenFactor.has(item.entry.key)) continue;
+        if (!fitsPage(item)) continue;
         const value = adjusted(item);
         if (value < floor) continue;
         if (!best || value > adjusted(best)) best = item;
@@ -584,8 +644,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
         if (!leader || value > adjusted(leader)) bestByBucket.set(item.entry.bucket, item);
       }
       if (!best) {
-        if (repeats || seenFactor.size === 0) break;
-        repeats = true;
+        if (givenUp > 1) break;
+        givenUp++;
         continue;
       }
       // The strongest pick leads. Once a kind is a whole place short of the
@@ -593,7 +653,7 @@ export function createForYouSession(options: ForYouSessionOptions) {
       // unless that would put a much weaker pick ahead of a strong one.
       let pick = best;
       if (buckets.length > 1) {
-        const shown = shownCount.tv + shownCount.anime + shownCount.movie;
+        const shown = placed();
         let widest = 1;
         for (const [bucket, leader] of bestByBucket) {
           const deficit = target(bucket) * (shown + 1) - shownCount[bucket];
@@ -603,6 +663,8 @@ export function createForYouSession(options: ForYouSessionOptions) {
           }
         }
       }
+      onPage++;
+      if (isNews(pick.lead)) newsOnPage++;
       taken.add(pick.entry.key);
       pick.entry.shown = true;
       shownCount[pick.entry.bucket]++;
@@ -613,8 +675,10 @@ export function createForYouSession(options: ForYouSessionOptions) {
         show: pick.entry.show,
         bucket: pick.entry.bucket,
         score: pick.score,
-        sources: pick.entry.support.size - (pick.entry.support.has(TRENDING_KEY) ? 1 : 0),
+        sources: pick.sources,
         reason: pick.reason,
+        news: isNews(pick.lead),
+        genres: pick.entry.signals.genres,
       });
     }
     return items;
@@ -626,6 +690,88 @@ export function createForYouSession(options: ForYouSessionOptions) {
     1.5 * median(fetchedWeights.length ? fetchedWeights : profile.seeds.slice(0, 26).map((seed) => Math.sqrt(seed.weight)));
 
   return {
+    /**
+     * Takes in the library as it is now. What the viewer added, watched or
+     * liked since then is asked about first in the next round, and counts
+     * straight away for titles that were already found. Returns what is new.
+     */
+    learn(next: TasteProfile) {
+      learned = true;
+      const told: string[] = [];
+      for (const seed of next.seeds) {
+        const state = seeds.get(seed.key);
+        if (!state) {
+          seeds.set(seed.key, { seed, weight: seed.weight, confident: seed.confident, pages: 0, hasMore: true, news: true });
+          told.push(seed.key);
+          continue;
+        }
+        // One more episode of a show is no news. Finishing it, or adding what was only liked, is.
+        if (seed.relation !== state.seed.relation) {
+          state.news = true;
+          told.push(seed.key);
+        }
+        state.seed = seed;
+        state.confident = seed.confident;
+        state.weight = effectiveWeight(seed, seedMeta.get(seed.key));
+      }
+      const current = new Set(next.seeds.map((seed) => seed.key));
+      for (const key of [...seeds.keys()]) if (!current.has(key)) seeds.delete(key);
+      avoided = new Map(next.avoid.map((seed) => [seed.key, seed]));
+      return told;
+    },
+    /**
+     * Asks what goes with the things the viewer has just told us, or with
+     * `only` these of them, the latest first: one request each. For a feed that should react to a like without
+     * waiting for a whole round. A few likes say nothing about which genres
+     * someone watches, so those are left to the library.
+     */
+    async askNews(limit: number, only?: readonly string[], signal?: AbortSignal): Promise<Told[]> {
+      const news = [...seeds.values()]
+        .filter((state) => state.news && state.seed.mediaType !== "anime" && (!only || only.includes(state.seed.key)))
+        .sort((a, b) => (b.seed.at ?? 0) - (a.seed.at ?? 0))
+        .slice(0, limit);
+      await Promise.all(
+        news.map(async (state) => {
+          if (state.pages > 0) return;
+          state.pages = 1;
+          try {
+            const result = await fetchers.seedRecommendations(state.seed, 1, signal);
+            if (!signal?.aborted) fileAnswer(state, result, false);
+          } catch {
+            // Asked again with the next like or save.
+            state.pages = 0;
+          }
+        })
+      );
+      return news.flatMap(({ seed }) => {
+        const meta = seedMeta.get(seed.key);
+        const title = seed.title || meta?.title;
+        return meta && title ? [{ key: seed.key, title, relation: seed.relation, mediaType: seed.mediaType, genres: meta.genres }] : [];
+      });
+    },
+    /** The best titles found so far that were not offered yet. Costs no request. */
+    take(limit: number, options?: PickOptions) {
+      onPage = 0;
+      newsOnPage = 0;
+      return emit(limit, options);
+    },
+    /** How titles that were scored before stand now. Costs no request. */
+    rescore(keys: readonly string[]) {
+      const scale = evidenceScale();
+      const items = new Map<string, Pick<ForYouItem, "score" | "sources" | "reason" | "news">>();
+      for (const key of keys) {
+        const entry = pool.get(key);
+        if (!entry) continue;
+        const evidence = evidenceFor(entry);
+        items.set(key, {
+          score: scoreEntry(entry, scale, evidence),
+          sources: evidence.sources,
+          reason: reasonFor(evidence),
+          news: isNews(evidence.lead),
+        });
+      }
+      return items;
+    },
     /**
      * Ranks titles the caller found itself, best fit first, by the same
      * measure as the picks. Works before the first round and gets sharper after
@@ -644,34 +790,39 @@ export function createForYouSession(options: ForYouSessionOptions) {
         const bucket = bucketOf(show, signals.japaneseAnimation);
         const shared = bucket === "anime" ? titleKey(show) : null;
         const entry = pool.get(key) ?? (shared ? pool.get(titles.get(shared) ?? "") : undefined);
-        if (!entry) return [{ key, show, bucket, score: 0, sources: 0, reason: null }];
+        if (!entry) return [{ key, show, bucket, score: 0, sources: 0, reason: null, genres: signals.genres }];
         entry.shown = true;
+        const evidence = evidenceFor(entry);
         return [
           {
             key,
             show,
             bucket,
-            score: scoreEntry(entry, scale),
-            sources: entry.support.size - (entry.support.has(TRENDING_KEY) ? 1 : 0),
-            reason: reasonFor(entry).reason,
+            score: scoreEntry(entry, scale, evidence),
+            sources: evidence.sources,
+            reason: reasonFor(evidence),
+            news: isNews(evidence.lead),
+            genres: signals.genres,
           },
         ];
       });
       items.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
       return { items, failed: [...failed] };
     },
-    async nextRound(signal?: AbortSignal): Promise<ForYouRound> {
+    async nextRound(signal?: AbortSignal, options?: PickOptions): Promise<ForYouRound> {
       const items: ForYouItem[] = [];
       let failedSources = 0;
       let animeRateLimited = false;
       let exhausted = false;
+      onPage = 0;
+      newsOnPage = 0;
       for (let attempt = 0; attempt < MAX_FETCHES_PER_ROUND; attempt++) {
         const fetched = await fetchSeeds(signal);
         if (signal?.aborted) break;
         failedSources += fetched.failedSources;
         animeRateLimited ||= fetched.animeRateLimited;
         exhausted = fetched.fetched === 0;
-        items.push(...emit(ROUND_SIZE - items.length));
+        items.push(...emit(ROUND_SIZE - items.length, options));
         if (items.length >= MIN_ROUND_ITEMS || exhausted) break;
       }
       if (!signal?.aborted) barrenRounds = items.length === 0 ? barrenRounds + 1 : 0;
