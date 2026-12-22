@@ -64,6 +64,9 @@
           }
         ]
       },
+      "infoPlist": {
+        "UIViewControllerBasedStatusBarAppearance": true
+      },
       "config": {
         "usesNonExemptEncryption": false
       }

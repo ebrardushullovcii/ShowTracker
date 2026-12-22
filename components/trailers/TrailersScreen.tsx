@@ -12,6 +12,7 @@ import { LikedTrailers } from "@/components/trailers/LikedTrailers";
 import type { TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPager, type TrailerPagerHandle } from "@/components/trailers/TrailerPager";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
+import { useHiddenStatusBar } from "@/hooks/use-hidden-status-bar";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import {
   useTrailerLibrary,
@@ -85,6 +86,7 @@ export function TrailersScreen() {
   const [likedPlayback, setLikedPlayback] = useState<{ items: TrailerFeedItem[]; index: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [full, setFull] = useState(false);
+  useHiddenStatusBar(full);
 
   // The tab they used last opens first.
   const [scope, setScope] = useState<TrailerScope | null>(null);
@@ -324,7 +326,7 @@ export function TrailersScreen() {
             )
           ) : null}
 
-          {full ? <StatusBar hidden animated /> : null}
+          {full && Platform.OS !== "ios" ? <StatusBar hidden animated /> : null}
           {full ? null : (
             <>
               {picture ? (

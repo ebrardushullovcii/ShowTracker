@@ -134,7 +134,8 @@ export function RootLayout() {
         shouldHandleCode={false}
       >
         <ThemeProvider>
-          <StatusBar style="light" />
+          {/* On iPhone the text follows the app's dark appearance. See useHiddenStatusBar. */}
+          {Platform.OS === "ios" ? null : <StatusBar style="light" />}
           <SignOutProvider>
             <TabReselectProvider>
               <RootLayoutContent />
