@@ -305,7 +305,7 @@ test("a new page opens with titles the viewer has not seen, however strong the o
   // Ten shows with two picks each. The first pick of three of them was passed over lately.
   const library = Array.from({ length: 10 }, (_, i) => seed(`tv:${i + 1}`));
   const list = Array.from({ length: 20 }, (_, i) => title("tv", 100 + i));
-  const passed = new Map([0, 1, 2].map((i) => [`tmdb:tv:${100 + i * 2}`, 0.95] as const));
+  const passed = new Map<string, number>([0, 1, 2].map((i) => [`tmdb:tv:${100 + i * 2}`, 0.95]));
   const lists = Object.fromEntries(library.map((item, i) => [item.key, list.slice(i * 2, i * 2 + 2)]));
   const { items } = await start(profileOf(library), { lists }, { tab: "tv", passed }).nextRound();
   assert.equal(items.slice(0, 6).some((item) => passed.has(item.key)), false);

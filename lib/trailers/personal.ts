@@ -173,6 +173,8 @@ export function createPersonalTrailerSource({
   let setSize = FIRST_SET;
   let ranking: Promise<void> | null = null;
   let round: Promise<void> | null = null;
+  /** What they liked before is being looked into, next to the first set. */
+  let recalled: Promise<void> | null = null;
 
   const belongs = (released: string | undefined) => trailerScope(released, Date.now()) === scope;
   const inScope = (show: NormalizedShow) => belongs(show.firstAired);
@@ -241,7 +243,7 @@ export function createPersonalTrailerSource({
     const batch = queue.splice(0, setSize);
     setSize = NEXT_SET;
     if (!batch.length) return;
-    const { items, failed } = await taste.scoreTitles(batch);
+    const [{ items, failed }] = await Promise.all([taste.scoreTitles(batch), recalled]);
     const weak: string[] = [];
     for (const item of items) {
       const entry = scored(item);
@@ -375,7 +377,7 @@ export function createPersonalTrailerSource({
       if (page === 1) {
         // One a previous visit found can make the first page, if it is there in time.
         void returning?.recall();
-        await recallNews(ranker).catch(() => {});
+        recalled = recallNews(ranker).catch(() => {});
         await rankMore(ranker);
       } else {
         if (swipes() >= SEARCH_FROM_SWIPE) void returning?.search();
