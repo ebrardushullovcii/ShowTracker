@@ -65,21 +65,47 @@ test("fresh titles come in the order they fit, whatever order the lists had", as
   assert.deepEqual(items[0].reason, { title: "Iron Man", relation: "watched" });
 });
 
-test("the first page asks for none of the engine's picks; later pages mix them in", async () => {
-  const titles = Array.from({ length: 12 }, (_, index) => fresh(index + 1));
-  const scores = Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.03]));
-  const ranker = rankerOf(scores, [[scored(fresh(100), 1), scored(fresh(101), 1)]]);
+test("no page waits for the engine's picks; they join once they are there", async () => {
+  const titles = Array.from({ length: 24 }, (_, index) => fresh(index + 1));
+  const scores = Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]));
+  const ranker = rankerOf(scores, [[scored(fresh(100), 1), scored(fresh(101), 1), scored(fresh(102), 1)]]);
   const round = ranker.nextRound;
   let release = () => {};
   ranker.nextRound = () => new Promise((resolve) => (release = () => resolve(round())));
 
   const source = createPersonalTrailerSource({ fresh: onePage(titles), ranker, tracked: none });
-  const first = await source.loadPage(1);
-  assert.deepEqual(first.items.map((item) => item.show.tmdbId), [1, 2, 3, 4, 5, 6]);
-  const second = source.loadPage(2);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
+  assert.deepEqual(await ids(1), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(await ids(2), [7, 8, 9, 10, 11, 12, 13, 14, 15]);
   release();
-  assert.deepEqual((await second).items.map((item) => item.show.tmdbId), [7, 8, 100, 9, 10, 101, 11, 12]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(await ids(3), [16, 17, 100, 18, 19, 101, 20, 21, 102]);
+});
+
+test("arriving ranks one set and nothing else; the heavier work follows the viewer", async () => {
+  const asked: number[] = [];
+  let rounds = 0;
+  let swipes = 0;
+  const many = Array.from({ length: 100 }, (_, index) => fresh(index + 1));
+  const ranker = rankerOf(Object.fromEntries(many.map((entry, index) => [entry.show.tmdbId!, index % 4 ? 0 : 0.5])), [[], []], asked);
+  const round = ranker.nextRound;
+  ranker.nextRound = () => {
+    rounds += 1;
+    return round();
+  };
+  const source = createPersonalTrailerSource({ fresh: onePage(many), ranker, tracked: none, swipes: () => swipes });
+  await source.loadPage(1);
+  assert.deepEqual([asked, rounds], [[36], 0]);
+
+  // A first swipe ranks the next, smaller set before the good ones run out.
+  swipes = 1;
+  assert.equal((await source.loadPage(2)).items.length, 3);
+  assert.deepEqual([asked, rounds], [[36, 18], 0]);
+
+  // Only someone who keeps going is worth a round of the engine's picks.
+  swipes = 3;
+  await source.loadPage(3);
+  assert.equal(rounds, 1);
 });
 
 test("titles with no tie to the library only come once everything better is used up", async () => {
@@ -88,7 +114,10 @@ test("titles with no tie to the library only come once everything better is used
     ranker: rankerOf({ 2: 0.6, 3: 0.02 }, [[scored(fresh(100), 1)]]),
     tracked: none,
   });
-  assert.deepEqual(await drain(source), [[2], [100], [3], [1]]);
+  const order = (await drain(source)).flat();
+  assert.equal(order[0], 2);
+  assert.ok(order.indexOf(3) < order.indexOf(1));
+  assert.deepEqual([...order].sort((a, b) => a - b), [1, 2, 3, 100]);
 });
 
 test("nothing already started or dropped is asked about; the watchlist stays and needs no reason", async () => {
@@ -172,8 +201,20 @@ test("key art without lettering is preferred, and only a logo the app can draw i
   );
   assert.match(art.poster!, /\/better\.jpg$/);
   assert.match(art.logo!.url, /\/logo\.png$/);
-  assert.match(pickTrailerArt({ posters: [] }, "/fallback.jpg").poster!, /\/fallback\.jpg$/);
-  assert.deepEqual(pickTrailerArt(null), { poster: undefined, logo: undefined });
+});
+
+test("without textless key art a textless still stands in, and a lettered poster never gets the logo on top", () => {
+  const logos = [{ file_path: "/logo.png", iso_639_1: "en", aspect_ratio: 3 }];
+  const posters = [{ file_path: "/titled.jpg", iso_639_1: "en" }];
+  const still = (width: number) => pickTrailerArt({ posters, logos, backdrops: [{ file_path: "/still.jpg", iso_639_1: null, width }] }, "/titled.jpg");
+  assert.match(still(1920).poster!, /\/original\/still\.jpg$/);
+  assert.match(still(3840).poster!, /\/w1280\/still\.jpg$/);
+  assert.ok(still(1920).logo);
+
+  const lettered = pickTrailerArt({ posters, logos, backdrops: [{ file_path: "/titled-still.jpg", iso_639_1: "en" }] }, "/titled.jpg");
+  assert.match(lettered.poster!, /\/titled\.jpg$/);
+  assert.equal(lettered.logo, undefined);
+  assert.deepEqual(pickTrailerArt(null), { poster: undefined });
 });
 
 test("requests go out in one burst, then a few at a time, and a failure frees its lane", async () => {

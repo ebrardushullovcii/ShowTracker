@@ -21,6 +21,8 @@ export type TrailerPlayerConfig = {
   /** Desired state at load. Later changes arrive as commands. */
   playing: boolean;
   muted: boolean;
+  /** Keep captions with the sound on: the trailer may not be in the viewer's language. */
+  captionsWithSound?: boolean;
 };
 
 /** `seek:12.5` moves to that second. */
@@ -92,7 +94,7 @@ function playerScript(config: TrailerPlayerConfig) {
   var tag = ${JSON.stringify(MESSAGE_TAG)};
   var player = null, ready = false, failed = false;
   var wantPlaying = !!config.playing, wantMuted = !!config.muted;
-  var state = -1, ticker = null;
+  var state = -1, ticker = null, captionsOff = false;
 
   function send(message) {
     message.tag = tag;
@@ -101,10 +103,23 @@ function playerScript(config: TrailerPlayerConfig) {
     else if (window.parent && window.parent !== window) window.parent.postMessage(text, "*");
   }
 
+  // YouTube shows captions over many trailers unasked, and on a phone they cover
+  // a good part of the picture. They stand in for the sound, so they go when it
+  // is on. The order only holds once the video plays: given sooner, the captions
+  // load after it. "started" repeats it for that moment.
+  function captions(started) {
+    if (config.captionsWithSound) return;
+    try {
+      if (!wantMuted && (started || !captionsOff)) { player.unloadModule("captions"); captionsOff = true; }
+      else if (wantMuted && captionsOff) { player.loadModule("captions"); captionsOff = false; }
+    } catch (error) {}
+  }
+
   function apply() {
     if (!ready || failed) return;
     try {
       if (wantMuted) player.mute(); else player.unMute();
+      captions();
       if (wantPlaying) { if (state !== 1) player.playVideo(); }
       else if (state === 1 || state === 3) player.pauseVideo();
     } catch (error) {}
@@ -154,6 +169,7 @@ function playerScript(config: TrailerPlayerConfig) {
           // A trailer that ends starts over, as the feed never leaves a page by itself.
           if (state === 0) { try { player.seekTo(0, true); if (wantPlaying) player.playVideo(); } catch (error) {} }
           if (state === 1) {
+            captions(true);
             if (!wantPlaying) { try { player.pauseVideo(); } catch (error) {} }
             if (!ticker) ticker = setInterval(report, 500);
           } else if (ticker) { clearInterval(ticker); ticker = null; }

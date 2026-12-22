@@ -126,44 +126,58 @@ export class TrailerFeed {
       this.failed = false;
       this.emit();
     }
-    while (!this.disposed && !this.exhausted && this.items.length < this.target) {
-      if (!this.queue.length) {
+    // Lookups overlap, but trailers join in the order their titles were ranked.
+    const lookups: Promise<TrailerFeedItem | null>[] = [];
+    let loading: Promise<void> | null = null;
+    let broken = false;
+    const short = () => this.items.length + lookups.length < this.target;
+    while (!this.disposed && this.items.length < this.target) {
+      while (this.queue.length && lookups.length < this.concurrency && short()) {
+        lookups.push(this.lookUp(this.queue.shift()!));
+      }
+      if (!this.queue.length && short() && !loading && !broken) {
         if (!this.sourceDone) {
-          try {
-            const page = await this.source.loadPage(this.nextPage);
-            this.nextPage += 1;
-            this.sourceDone = !page.hasMore;
-            this.accept(page.items);
-          } catch {
-            this.failed = true;
-            this.emit();
-            return;
-          }
-          continue;
-        }
-        if (this.heldBack.length) {
+          // Trailers already being looked up do not wait for the next titles.
+          loading = this.loadTitles()
+            .catch(() => {
+              broken = true;
+            })
+            .finally(() => {
+              loading = null;
+            });
+        } else if (this.heldBack.length) {
           this.queue = this.heldBack;
           this.heldBack = [];
           continue;
         }
-        this.exhausted = true;
-        break;
       }
-
-      const batch = this.queue.splice(0, this.concurrency);
-      const resolved = await Promise.all(
-        batch.map(async ({ show, reason }) => {
-          const item = await this.resolve(show).catch(() => null);
-          return item && reason ? { ...item, reason } : item;
-        })
-      );
-      if (this.disposed) return;
-      const playable = resolved.filter((item): item is TrailerFeedItem => !!item && item.videos.length > 0);
-      if (playable.length) {
-        this.items = [...this.items, ...playable];
-        this.emit();
+      if (lookups.length) {
+        const item = await lookups.shift()!;
+        if (this.disposed) return;
+        if (item?.videos.length) {
+          this.items = [...this.items, item];
+          this.emit();
+        }
+      } else if (loading) {
+        await loading;
+      } else if (!this.queue.length) {
+        if (broken) this.failed = true;
+        else this.exhausted = true;
+        break;
       }
     }
     this.emit();
+  }
+
+  private async lookUp({ show, reason }: TrailerCandidate) {
+    const item = await this.resolve(show).catch(() => null);
+    return item && reason ? { ...item, reason } : item;
+  }
+
+  private async loadTitles() {
+    const page = await this.source.loadPage(this.nextPage);
+    this.nextPage += 1;
+    this.sourceDone = !page.hasMore;
+    this.accept(page.items);
   }
 }

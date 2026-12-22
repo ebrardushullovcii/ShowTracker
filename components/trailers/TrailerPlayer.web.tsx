@@ -19,7 +19,7 @@ const frameStyle: CSSProperties = {
 };
 
 // Web: the same player page the phones use, in a frame instead of a web view.
-export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, seek, onMessage }: TrailerPlayerProps) {
+export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, captionsWithSound, seek, onMessage }: TrailerPlayerProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const wanted = useRef({ playing, muted });
   wanted.current = { playing, muted };
@@ -27,7 +27,7 @@ export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, mu
   listener.current = onMessage;
   // The page starts in the state wanted when it is built. Later changes are orders.
   const [html] = useState(() =>
-    buildTrailerPlayerDocument({ videoKey, origin: window.location.origin, ...wanted.current })
+    buildTrailerPlayerDocument({ videoKey, captionsWithSound, origin: window.location.origin, ...wanted.current })
   );
 
   const order = useCallback((command: TrailerPlayerCommand) => {

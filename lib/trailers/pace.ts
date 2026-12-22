@@ -2,6 +2,8 @@
  * Lets the first `burst` calls go at once, then runs at most `lanes` at a time.
  * Ranking a feed takes many small requests to a provider that turns a flood
  * away: the first screen gets its answers quickly, the rest arrive in step.
+ * The newest call in line goes first, so the few titles needed next are not
+ * stuck behind a long round of picks that nobody is waiting for.
  */
 export function pace<Args extends unknown[], Result>(
   run: (...args: Args) => Promise<Result>,
@@ -20,8 +22,8 @@ export function pace<Args extends unknown[], Result>(
     try {
       return await run(...args);
     } finally {
-      // Hand the lane straight to the next in line.
-      const next = waiting.shift();
+      // Hand the lane straight on.
+      const next = waiting.pop();
       if (next) next();
       else running -= 1;
     }

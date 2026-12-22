@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -59,8 +60,10 @@ type TrailerPagerProps = {
 };
 
 const WHEEL_STEP_MS = 450;
-/** No scroll event for this long: the page has come to rest. */
-const SETTLED_MS = 180;
+/** A finger that moved the page this far, in points, meant to turn it. */
+const SWIPE_MIN = 40;
+/** Closer than this share of a page to where it belongs: the swipe is over. */
+const AT_REST = 0.02;
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -69,7 +72,7 @@ function isTyping(target: EventTarget | null) {
 
 export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(function TrailerPager(
   {
-    items: latest,
+    items,
     size,
     chrome,
     visible,
@@ -91,22 +94,23 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   ref
 ) {
   const list = useRef<FlatList<TrailerFeedItem>>(null);
-  // Trailers join and leave the feed while it is being swiped. A list that
-  // changes length mid-swipe can snap back to the page the finger just left,
-  // so changes wait until the page has settled.
-  const [items, setItems] = useState(latest);
-  const newest = useRef(latest);
-  newest.current = latest;
-  const settling = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (!settling.current) setItems(latest);
-  }, [latest]);
-  useEffect(() => () => {
-    if (settling.current) clearTimeout(settling.current);
-  }, []);
   const [index, setIndex] = useState(startIndex);
   const current = useRef(startIndex);
   const { width, height } = size;
+  // New trailers go in above the "finding more" page. A browser resting on that
+  // page moves down with it, past all of them: stay, and be on the first one.
+  const count = useRef(items.length);
+  useLayoutEffect(() => {
+    const before = count.current;
+    count.current = items.length;
+    const at = current.current;
+    if (Platform.OS !== "web" || items.length <= before || at < before) return;
+    list.current?.scrollToOffset({ offset: before * height, animated: false });
+    current.current = before;
+    setIndex(before);
+    // `height` only matters at the moment trailers arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length]);
   const layout = useMemo(
     () => getTrailerLayout({ width, height, top: chrome.top, bottom: chrome.bottom }),
     [chrome.bottom, chrome.top, height, width]
@@ -125,8 +129,16 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const swiped = useRef(false);
   const latestItems = useRef(items);
   latestItems.current = items;
+  const resting = useRef(true);
+  const refused = useRef<TrailerFeedItem[]>([]);
   const handleUnplayable = useCallback(
     (item: TrailerFeedItem) => {
+      if (!resting.current) {
+        // The viewer may be arriving on this very page. Taking it out from under
+        // the swipe would drop them back a page: decide once they have landed.
+        refused.current.push(item);
+        return;
+      }
       // Only a page the viewer has not reached may go: the one on screen (and
       // any above it) stays put and shows its "watch on YouTube" state instead.
       // The exception is the very first page before the first swipe. Nobody
@@ -161,17 +173,14 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   }, [index, items]);
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (settling.current) clearTimeout(settling.current);
-    settling.current = setTimeout(() => {
-      settling.current = null;
-      setItems(newest.current);
-    }, SETTLED_MS);
     const next = Math.max(0, Math.round(event.nativeEvent.contentOffset.y / height));
     if (next !== current.current) {
       current.current = next;
       swiped.current = true;
       setIndex(next);
     }
+    resting.current = Math.abs(event.nativeEvent.contentOffset.y - next * height) < height * AT_REST;
+    if (resting.current) refused.current.splice(0).forEach(handleUnplayable);
   };
 
   // A mouse wheel notch is far less than a page, so scroll snapping alone
@@ -200,6 +209,60 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => node.removeEventListener("wheel", onWheel);
   }, [desktop, full, step, visible]);
+
+  // A browser turns the page only when a swipe would come to rest past the
+  // halfway mark, so a short, unhurried one springs back. A phone app does not
+  // do that. While a finger is moving the page, the page it started on stops
+  // being a resting place, which leaves the next one in that direction.
+  useEffect(() => {
+    if (Platform.OS !== "web" || !visible || full) return;
+    const node = list.current?.getScrollableNode?.() as HTMLElement | undefined;
+    if (!node) return;
+    let from: number | null = null;
+    let released: HTMLElement | null = null;
+    let restore: ReturnType<typeof setTimeout> | undefined;
+    const hold = () => {
+      if (released) released.style.scrollSnapAlign = "";
+      released = null;
+    };
+    const cellAt = (top: number) =>
+      Array.from(node.firstElementChild?.children ?? []).find(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement &&
+          getComputedStyle(element).scrollSnapAlign !== "none" &&
+          Math.abs(element.offsetTop - top) < 2
+      ) ?? null;
+    const onStart = () => {
+      clearTimeout(restore);
+      hold();
+      from = Math.round(node.scrollTop / node.clientHeight) * node.clientHeight;
+    };
+    const onMove = () => {
+      if (from === null) return;
+      const meant = Math.abs(node.scrollTop - from) > SWIPE_MIN;
+      if (meant && !released) {
+        released = cellAt(from);
+        if (released) released.style.scrollSnapAlign = "none";
+      } else if (!meant) hold();
+    };
+    const onEnd = () => {
+      from = null;
+      clearTimeout(restore);
+      restore = setTimeout(hold, WHEEL_STEP_MS);
+    };
+    node.addEventListener("touchstart", onStart, { passive: true });
+    node.addEventListener("scroll", onMove, { passive: true });
+    node.addEventListener("touchend", onEnd, { passive: true });
+    node.addEventListener("touchcancel", onEnd, { passive: true });
+    return () => {
+      clearTimeout(restore);
+      hold();
+      node.removeEventListener("touchstart", onStart);
+      node.removeEventListener("scroll", onMove);
+      node.removeEventListener("touchend", onEnd);
+      node.removeEventListener("touchcancel", onEnd);
+    };
+  }, [full, visible]);
 
   const [pauseSignal, setPauseSignal] = useState(0);
   useEffect(() => {

@@ -19,16 +19,27 @@ export type PersonalSourceOptions = {
   ranker?: TasteRanker;
   /** What the library already holds, keyed like feed items. */
   tracked: ReadonlyMap<string, TrackedTitleState>;
+  /**
+   * How far the viewer has come, counted in swipes. Arriving loads only what
+   * the first few trailers need; the rest starts as they show they are staying.
+   */
+  swipes?: () => number;
 };
 
-// Each scored title costs one request, so a page asks about a bounded number.
-const SCORED_PER_PAGE = 36;
+// Each scored title costs one request. The first set is wide, because the feed
+// opens on the best of it. Later ones are small, so they are quick to arrive.
+const FIRST_SET = 36;
+const NEXT_SET = 18;
 const FIRST_PAGE = 6;
 const PAGE = 9;
 /** One of the engine's own picks after this many fresh titles. */
 const FRESH_PER_PICK = 2;
 /** Below this a title has a thread to the library but not a case for itself. */
 const GOOD_FIT = 0.09;
+/** Good fits in hand below this: rank more, before they are needed. */
+const LOW_STOCK = 6;
+/** Most visits are over by the third trailer. The engine's round is for the ones that are not. */
+const ROUND_FROM_SWIPE = 3;
 const UNRANKED_PER_PAGE = 12;
 
 /** The last title of a list's page counts this much less than its first. */
@@ -51,13 +62,13 @@ function withReason(item: ForYouItem, tracked: ReadonlyMap<string, TrackedTitleS
  * The feed made for one viewer: fresh titles in the order they fit this
  * person's taste, with the For You engine's own picks mixed in.
  *
- * It loads as the viewer swipes. The first page ranks one set of fresh titles
- * and nothing else, so the first trailer comes up quickly; the engine's picks
- * join from the second page on, a round at a time as they are used up.
- * Fresh titles nobody with this taste watches are kept back until everything
- * better has been shown.
+ * Arriving costs one ranked set of fresh titles. From the first swipe on, more
+ * are ranked in the background before the good ones run out, and a viewer who
+ * keeps going gets a round of the engine's picks. Those join when they are
+ * there: no page waits for them while there is anything else to show. Fresh titles nobody with this taste
+ * watches are kept back until everything better has been shown.
  */
-export function createPersonalTrailerSource({ fresh, ranker, tracked }: PersonalSourceOptions): TrailerCandidateSource {
+export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = () => Infinity }: PersonalSourceOptions): TrailerCandidateSource {
   const known = new Set<string>();
   let listPage = 1;
   let listsDone = false;
@@ -68,6 +79,9 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
   const buzz = new Map<string, number>();
   const recentKinds: Bucket[] = [];
   let picksDone = !ranker;
+  let setSize = FIRST_SET;
+  let ranking: Promise<void> | null = null;
+  let round: Promise<void> | null = null;
 
   const claim = (show: NormalizedShow) => {
     const key = trailerTitleKey(show);
@@ -79,14 +93,19 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
     return state === undefined || state === "watchlist";
   };
 
-  const collectPicks = async (taste: TasteRanker) => {
-    if (picksDone || picks.length >= PAGE / (FRESH_PER_PICK + 1)) return;
-    const result = await taste.nextRound().catch(() => null);
-    // The picks are an addition. Without them the feed is still a good one.
-    if (!result || result.done) picksDone = true;
-    for (const item of result?.items ?? []) {
-      if (claim(item.show)) picks.push({ candidate: withReason(item, tracked), score: item.score, bucket: item.bucket });
-    }
+  const startRound = (taste: TasteRanker) => {
+    if (round || picksDone || picks.length >= PAGE / (FRESH_PER_PICK + 1)) return;
+    round = taste
+      .nextRound()
+      .catch(() => null)
+      .then((result) => {
+        round = null;
+        // The picks are an addition. Without them the feed is still a good one.
+        if (!result || result.done) picksDone = true;
+        for (const item of result?.items ?? []) {
+          if (claim(item.show)) picks.push({ candidate: withReason(item, tracked), score: item.score, bucket: item.bucket });
+        }
+      });
   };
 
   const loadFresh = async () => {
@@ -106,7 +125,8 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
   };
 
   const scoreFresh = async (taste: TasteRanker) => {
-    const batch = queue.splice(0, SCORED_PER_PAGE);
+    const batch = queue.splice(0, setSize);
+    setSize = NEXT_SET;
     if (!batch.length) return;
     const { items, failed } = await taste.scoreTitles(batch);
     for (const item of items) {
@@ -121,6 +141,26 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
     ranked.sort((a, b) => b.score - a.score);
   };
 
+  const canRank = () => !listsDone || queue.length > 0;
+
+  /** Ranks the next set of fresh titles. One set at a time, shared by whoever asks. */
+  const rankMore = (taste: TasteRanker) => {
+    ranking ??= (async () => {
+      if (queue.length < setSize && !listsDone) {
+        try {
+          await loadFresh();
+        } catch (error) {
+          // The titles already listed can still be ranked. The list is tried again next time.
+          if (!queue.length) throw error;
+        }
+      }
+      await scoreFresh(taste);
+    })().finally(() => {
+      ranking = null;
+    });
+    return ranking;
+  };
+
   // The best fit that is not one more of what was just shown.
   const takeFresh = () => {
     let best = -1;
@@ -133,47 +173,60 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
     return best < 0 ? undefined : ranked.splice(best, 1)[0];
   };
 
+  const goodFits = () => ranked.filter((entry) => entry.score >= GOOD_FIT).length;
+
+  const takeGood = (size: number) => {
+    const items: TrailerCandidate[] = [];
+    while (items.length < size) {
+      const pickIsDue = items.length % (FRESH_PER_PICK + 1) === FRESH_PER_PICK;
+      const next = (pickIsDue ? picks.shift() : undefined) ?? takeFresh() ?? picks.shift();
+      if (!next) break;
+      items.push(next.candidate);
+      recentKinds.push(next.bucket);
+      if (recentKinds.length > SAME_KIND_WINDOW) recentKinds.shift();
+    }
+    return items;
+  };
+
   const hasMore = () =>
-    !listsDone || queue.length > 0 || ranked.length > 0 || leftovers.length > 0 || picks.length > 0 || !picksDone;
+    canRank() || ranking !== null || ranked.length > 0 || leftovers.length > 0 || picks.length > 0 || !picksDone;
 
   return {
     async loadPage(page) {
-      const wantsFresh = queue.length < SCORED_PER_PAGE && !listsDone;
-      if (wantsFresh) {
-        try {
-          await loadFresh();
-        } catch (error) {
-          // With something else in hand the lists can be tried again later.
-          if (!ranked.length && !picks.length && !queue.length) throw error;
-        }
-      }
-
       if (!ranker) {
+        if (queue.length < UNRANKED_PER_PAGE && !listsDone) {
+          await loadFresh().catch((error) => {
+            if (!queue.length) throw error;
+          });
+        }
         const items = queue.splice(0, UNRANKED_PER_PAGE).map(({ show }) => ({ show }));
         return { items, hasMore: hasMore() };
       }
 
-      await Promise.all([scoreFresh(ranker), page > 1 ? collectPicks(ranker) : undefined]);
-
       const size = page > 1 ? PAGE : FIRST_PAGE;
-      const items: TrailerCandidate[] = [];
-      while (items.length < size) {
-        const pickIsDue = items.length % (FRESH_PER_PICK + 1) === FRESH_PER_PICK;
-        const next = (pickIsDue ? picks.shift() : undefined) ?? takeFresh() ?? picks.shift();
-        if (!next) break;
-        items.push(next.candidate);
-        recentKinds.push(next.bucket);
-        if (recentKinds.length > SAME_KIND_WINDOW) recentKinds.shift();
+      if (page > 1) {
+        if (swipes() >= ROUND_FROM_SWIPE) startRound(ranker);
+        // Its failure is only news once the titles are needed, and then it is asked for again.
+        if (swipes() > 0 && goodFits() < LOW_STOCK + size && canRank()) rankMore(ranker).catch(() => {});
       }
-      // Weak fits, and then the titles with no tie to the library at all, only
-      // once there is nothing better left to load.
-      if (!items.length && listsDone && !queue.length && picksDone) {
-        items.push(...ranked.splice(0, PAGE).map(({ candidate }) => candidate));
-        if (!items.length) items.push(...leftovers.splice(0, PAGE));
+
+      let items = takeGood(size);
+      if (!items.length && (ranking || canRank())) {
+        await rankMore(ranker);
+        items = takeGood(size);
+        // On the first page the best there is beats an empty screen. Later on
+        // the next set may hold something better.
+        if (!items.length && page > 1 && canRank()) return { items, hasMore: true };
       }
-      // Nothing cleared the bar on the very first page: show the best of it.
-      if (!items.length && page === 1) items.push(...ranked.splice(0, FIRST_PAGE).map(({ candidate }) => candidate));
-      if (!items.length && page === 1) items.push(...leftovers.splice(0, FIRST_PAGE));
+      // Weak fits, then titles with no tie to the library at all.
+      if (!items.length) items = ranked.splice(0, size).map(({ candidate }) => candidate);
+      if (!items.length) items = leftovers.splice(0, size);
+      // Nothing left but the engine's own picks.
+      if (!items.length && !picksDone) {
+        startRound(ranker);
+        await round;
+        items = takeGood(size);
+      }
       return { items, hasMore: hasMore() };
     },
   };

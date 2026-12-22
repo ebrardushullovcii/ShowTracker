@@ -129,7 +129,7 @@ export const TrailerPage = memo(function TrailerPage({
   const item = useMemo<TrailerFeedItem>(
     () =>
       details
-        ? { ...given, show: { ...details.show, ...definedOnly(given.show) }, art: details.art, tagline: details.tagline, runtimeMinutes: details.runtimeMinutes }
+        ? { ...given, show: { ...details.show, ...definedOnly(given.show) }, art: details.art, foreign: details.foreign, tagline: details.tagline, runtimeMinutes: details.runtimeMinutes }
         : given,
     [details, given]
   );
@@ -430,7 +430,7 @@ export const TrailerPage = memo(function TrailerPage({
     : { left: 0, top: 0, width: browserFull ? viewport.width : width, height: browserFull ? viewport.height : height };
   const frameBox = full ? fullBox : frame;
 
-  const posterUrl = sized(item.art?.poster ?? show.posterUrl ?? show.backdropUrl, "w780");
+  const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
   const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
   const gutter = layout.floating ? 0 : 16;
   const railWidth = wide ? 210 : 60;
@@ -469,6 +469,7 @@ export const TrailerPage = memo(function TrailerPage({
             videoKey={video.key}
             playing={wantPlaying}
             muted={muted}
+            captionsWithSound={item.foreign}
             seek={seek}
             onMessage={handleMessage}
           />

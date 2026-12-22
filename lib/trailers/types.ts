@@ -10,7 +10,7 @@ export type TrailerVideo = {
   publishedAt?: string;
 };
 
-/** Artwork made for showing big: key art without lettering, and the title's own logo. */
+/** Artwork made for showing big: tall key art, without lettering where there is any, and the title's own logo. */
 export type TrailerArt = {
   poster?: string;
   logo?: { url: string; aspect: number };
@@ -32,6 +32,8 @@ export type TrailerFeedItem = {
   videos: TrailerVideo[];
   tagline?: string;
   art?: TrailerArt;
+  /** Not originally in English, so its trailer may not be either. */
+  foreign?: boolean;
   reason?: TrailerReason;
   runtimeMinutes?: number;
 };

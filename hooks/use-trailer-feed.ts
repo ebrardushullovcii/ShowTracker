@@ -18,8 +18,8 @@ import {
 } from "@/lib/trailers/seen";
 
 /** Trailers resolved before the first page is shown. */
-const FIRST_BATCH = 4;
-/** Trailers kept ready beyond the one on screen. */
+const FIRST_BATCH = 6;
+/** Trailers kept ready beyond the one on screen, from the first swipe on. */
 const LOOKAHEAD = 6;
 const EMPTY: TrailerFeedSnapshot = { items: [], exhausted: false, failed: false };
 
@@ -35,6 +35,7 @@ export function useTrailerFeed() {
   const [snapshot, setSnapshot] = useState(EMPTY);
   const feed = useRef<TrailerFeed | null>(null);
   const wanted = useRef(FIRST_BATCH);
+  const reached = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,7 +67,7 @@ export function useTrailerFeed() {
           tab: "all",
           turn: 0,
           now: Date.now(),
-          fetchers: { ...forYouFetchers, seedRecommendations: pace(forYouFetchers.seedRecommendations, { burst: 40, lanes: 5 }) },
+          fetchers: { ...forYouFetchers, seedRecommendations: pace(forYouFetchers.seedRecommendations, { burst: 40, lanes: 8 }) },
           isTracked: (show: NormalizedShow) => tracked.has(trailerTitleKey(show) ?? ""),
           // Its anime picks carry no TMDB id to find a trailer with. Anime
           // tracked or listed on TMDB still counts and still comes through.
@@ -74,7 +75,12 @@ export function useTrailerFeed() {
         })
       : undefined;
     const next = new TrailerFeed({
-      source: createPersonalTrailerSource({ fresh: loadFreshTitles, ranker, tracked }),
+      source: createPersonalTrailerSource({
+        fresh: loadFreshTitles,
+        ranker,
+        tracked,
+        swipes: () => reached.current,
+      }),
       resolve: resolveTrailer,
       exclude: watchedTitleKeys(library),
       recentlySeen: new Set(seen.keys()),
@@ -82,6 +88,7 @@ export function useTrailerFeed() {
     });
     feed.current = next;
     wanted.current = FIRST_BATCH;
+    reached.current = 0;
     setSnapshot(next.snapshot());
     void next.ensure(FIRST_BATCH);
     return () => {
@@ -94,6 +101,10 @@ export function useTrailerFeed() {
 
   /** Call with the page on screen so the feed stays ahead of the viewer. */
   const reach = useCallback((index: number) => {
+    // The first trailer has its followers ready. More are only worth loading
+    // for someone who swipes.
+    if (index < 1) return;
+    reached.current = Math.max(reached.current, index);
     wanted.current = Math.max(wanted.current, index + 1 + LOOKAHEAD);
     void feed.current?.ensure(wanted.current);
   }, []);

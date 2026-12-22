@@ -118,7 +118,7 @@ type TmdbTrailerDetails = {
   vote_average?: number;
   vote_count?: number;
   videos?: TmdbVideosPayload;
-  images?: { posters?: TrailerImageSource[]; logos?: TrailerImageSource[] };
+  images?: { posters?: TrailerImageSource[]; backdrops?: TrailerImageSource[]; logos?: TrailerImageSource[] };
 };
 
 /** A score from a handful of early votes says nothing yet. */
@@ -215,6 +215,7 @@ export async function resolveTrailer(show: NormalizedShow): Promise<TrailerFeedI
       rating: (details.vote_count ?? 0) >= MIN_VOTES_SHOWN ? details.vote_average : undefined,
     },
     videos,
+    foreign: !!details.original_language && details.original_language !== "en",
     art: pickTrailerArt(details.images, details.poster_path),
     tagline: details.tagline?.trim() || undefined,
     runtimeMinutes: typeof runtime === "number" && runtime > 0 ? runtime : undefined,

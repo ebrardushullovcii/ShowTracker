@@ -86,7 +86,7 @@ test("the feed resolves only as far as it is asked to", async () => {
   assert.equal(feed.snapshot().exhausted, false);
 
   await feed.ensure(5);
-  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4", "movie:5", "movie:6"]);
+  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4", "movie:5"]);
   assert.deepEqual(source.asked, [1, 2]);
 });
 
@@ -188,4 +188,28 @@ test("a trailer keeps the reason its title was picked for", async () => {
   });
   await feed.ensure(2);
   assert.deepEqual(feed.snapshot().items.map((item) => item.reason), [reason, undefined]);
+});
+
+test("a slow lookup does not change the order, and a slow page does not hold back ready trailers", async () => {
+  let release = () => {};
+  const source: TrailerCandidateSource = {
+    async loadPage(page) {
+      if (page === 1) return { items: [movie(1), movie(2), movie(3)].map((show) => ({ show })), hasMore: true };
+      await new Promise<void>((resolve) => (release = resolve));
+      return { items: [{ show: movie(4) }], hasMore: false };
+    },
+  };
+  const feed = new TrailerFeed({
+    source,
+    resolve: async (show) => {
+      await new Promise((resolve) => setTimeout(resolve, show.tmdbId === 1 ? 10 : 1));
+      return playable(show);
+    },
+  });
+  const all = feed.ensure(4);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3"]);
+  release();
+  await all;
+  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4"]);
 });
