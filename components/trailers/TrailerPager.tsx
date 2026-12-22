@@ -87,8 +87,11 @@ const AT_REST = 0.02;
 const LEAP = 0.25;
 /** A leap that is not taken back within this long was real. */
 const CONFIRM_MS = 60;
-/** In a browser the next page's player is a page of its own to load. That waits until this page has settled. */
-const AHEAD_AFTER_MS = 700;
+/**
+ * In a browser every page brings its own player. The one they came from keeps its
+ * player until it is out of sight, and the next one's is loaded once this page has settled.
+ */
+const SETTLED_MS = 700;
 /** This close, it is no longer moving fast enough for anything else to move against it. */
 const ARRIVING = 0.06;
 /** How what is on a page hangs on to it: softly, with a small bounce as it arrives. */
@@ -241,12 +244,13 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // enough for each page to have its own, and so do pages with artwork behind the picture.
   const staged = Platform.OS !== "web" && !layout.wide && !layout.side;
   const [stage] = useState(createTrailerStage);
-  const [ahead, setAhead] = useState(-1);
+  const [settledOn, setSettledOn] = useState({ feed, index: startIndex });
   useEffect(() => {
-    const timer = setTimeout(() => setAhead(index + 1), AHEAD_AFTER_MS);
+    const timer = setTimeout(() => setSettledOn({ feed, index }), SETTLED_MS);
     return () => clearTimeout(timer);
-  }, [index]);
-  const loaded = staged ? playerPages(index) : ahead === index + 1 ? [index, ahead] : [index];
+  }, [feed, index]);
+  const from = settledOn.feed === feed ? settledOn.index : index;
+  const loaded = staged ? playerPages(index) : from === index ? [index, index + 1] : [from, index];
 
   const goTo = useCallback(
     (next: number, animated = true) => {

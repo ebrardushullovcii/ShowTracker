@@ -200,7 +200,14 @@ export const TrailerPage = memo(function TrailerPage({
   const video = videos[Math.min(videoIndex, videos.length - 1)];
 
   const wantPlaying = active && !userPaused && !failure;
+  // Swiped away, a trailer whose paused picture would show more than the picture
+  // plays on until its page is out of sight.
   const [leaving, setLeaving] = useState(false);
+  const [wasActive, setWasActive] = useState(active);
+  if (active !== wasActive) {
+    setWasActive(active);
+    setLeaving(!PICTURE_IS_BARE && !active && !landed);
+  }
   // The page's own still covers the frame until the player says it is playing. A
   // playing video is never covered. A paused one is only where YouTube would
   // otherwise lay its title and buttons over it.
@@ -261,17 +268,12 @@ export const TrailerPage = memo(function TrailerPage({
       if (!(PICTURE_IS_BARE && preload)) rewind();
       return;
     }
-    // A page that is swiped away looks the same until it is out of sight. Where
-    // a paused picture would show more than the picture, it plays on until then.
-    setLeaving(!PICTURE_IS_BARE);
+    // A page that is swiped away looks the same until it is out of sight.
     const timer = setTimeout(() => {
       setLeaving(false);
       rewind();
     }, GONE_MS);
-    return () => {
-      clearTimeout(timer);
-      setLeaving(false);
-    };
+    return () => clearTimeout(timer);
   }, [active, full, landed, letGo, onFullChange, preload, rewind]);
 
   const handledSignal = useRef(pauseSignal);
@@ -435,7 +437,7 @@ export const TrailerPage = memo(function TrailerPage({
     };
   }, [poster.coverScale, poster.top]);
   // Its upper edge is a shadow, never a cut. Covering the page it has none.
-  const edgeStyle = useAnimatedStyle(() => ({ opacity: Math.min(1, settle.value * 6) }));
+  const edgeStyle = useAnimatedStyle(() => ({ opacity: Math.min(1, settle.value) }));
   const pictureStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + PICTURE_ZOOM * Math.max(0, 1 - settle.value) }] }));
   const backdropStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - settle.value) }));
   const settledStyle = useAnimatedStyle(() => ({
