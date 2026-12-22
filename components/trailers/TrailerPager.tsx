@@ -53,9 +53,14 @@ type TrailerPagerProps = {
   onDrop?: (key: string) => void;
   /** Mouse and keyboard paging, for a desktop browser. */
   desktop?: boolean;
+  /** One trailer fills the screen. The pager holds still and the screen clears its chrome. */
+  full: boolean;
+  onFullChange: (full: boolean) => void;
 };
 
 const WHEEL_STEP_MS = 450;
+/** No scroll event for this long: the page has come to rest. */
+const SETTLED_MS = 180;
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -64,7 +69,7 @@ function isTyping(target: EventTarget | null) {
 
 export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(function TrailerPager(
   {
-    items,
+    items: latest,
     size,
     chrome,
     visible,
@@ -80,10 +85,25 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     onIndexChange,
     onDrop,
     desktop,
+    full,
+    onFullChange,
   },
   ref
 ) {
   const list = useRef<FlatList<TrailerFeedItem>>(null);
+  // Trailers join and leave the feed while it is being swiped. A list that
+  // changes length mid-swipe can snap back to the page the finger just left,
+  // so changes wait until the page has settled.
+  const [items, setItems] = useState(latest);
+  const newest = useRef(latest);
+  newest.current = latest;
+  const settling = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!settling.current) setItems(latest);
+  }, [latest]);
+  useEffect(() => () => {
+    if (settling.current) clearTimeout(settling.current);
+  }, []);
   const [index, setIndex] = useState(startIndex);
   const current = useRef(startIndex);
   const { width, height } = size;
@@ -102,14 +122,17 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   );
   const step = useCallback((delta: number) => goTo(current.current + delta), [goTo]);
 
+  const swiped = useRef(false);
   const latestItems = useRef(items);
   latestItems.current = items;
   const handleUnplayable = useCallback(
     (item: TrailerFeedItem) => {
       // Only a page the viewer has not reached may go: the one on screen (and
       // any above it) stays put and shows its "watch on YouTube" state instead.
+      // The exception is the very first page before the first swipe. Nobody
+      // chose it, and the feed should not open on a trailer that cannot play.
       const at = latestItems.current.findIndex((entry) => entry.key === item.key);
-      if (at > current.current) onDrop?.(item.key);
+      if (at > current.current || (at === 0 && !swiped.current)) onDrop?.(item.key);
     },
     [onDrop]
   );
@@ -130,7 +153,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // Artwork for the next pages is fetched ahead, so it is there before the swipe ends.
   useEffect(() => {
     for (const item of items.slice(index + 1, index + 4)) {
-      for (const url of [item.show.backdropUrl, item.show.posterUrl]) {
+      for (const url of [item.art?.poster ?? item.show.posterUrl, item.art?.logo?.url, item.show.backdropUrl]) {
         const https = toHttpsImageUrl(url);
         if (https) void Image.prefetch(https).catch(() => {});
       }
@@ -138,9 +161,15 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   }, [index, items]);
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (settling.current) clearTimeout(settling.current);
+    settling.current = setTimeout(() => {
+      settling.current = null;
+      setItems(newest.current);
+    }, SETTLED_MS);
     const next = Math.max(0, Math.round(event.nativeEvent.contentOffset.y / height));
     if (next !== current.current) {
       current.current = next;
+      swiped.current = true;
       setIndex(next);
     }
   };
@@ -148,7 +177,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // A mouse wheel notch is far less than a page, so scroll snapping alone
   // springs back. One wheel gesture moves exactly one page instead.
   useEffect(() => {
-    if (Platform.OS !== "web" || !desktop || !visible) return;
+    if (Platform.OS !== "web" || !desktop || !visible || full) return;
     const node = list.current?.getScrollableNode?.() as HTMLElement | undefined;
     if (!node) return;
     let lastStep = 0;
@@ -170,7 +199,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => node.removeEventListener("wheel", onWheel);
-  }, [desktop, step, visible]);
+  }, [desktop, full, step, visible]);
 
   const [pauseSignal, setPauseSignal] = useState(0);
   useEffect(() => {
@@ -197,6 +226,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       liked={likedKeys.has(item.key)}
       tracked={trackedStates.get(item.key)}
       saving={saving.has(item.key)}
+      full={full && page === index}
+      onFullChange={onFullChange}
       pauseSignal={pauseSignal}
       onUnplayable={onDrop ? handleUnplayable : undefined}
       actions={actions}
@@ -205,7 +236,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
 
   const tailPage =
     tail === "none" ? null : (
-      <View style={{ width, height, paddingTop: chrome.top, paddingBottom: chrome.bottom }} className="items-center justify-center bg-[#050506] px-8">
+      <View style={{ width, height, paddingTop: chrome.top, paddingBottom: chrome.bottom }} className="items-center justify-center bg-[#09090b] px-8">
         {tail === "loading" ? (
           <>
             <BrandLoader />
@@ -217,7 +248,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
               {tail === "end" ? "That's every trailer for now" : "Couldn't load more trailers"}
             </Text>
             <Text className="mt-2 text-center text-[14px] leading-[20px] text-text-secondary">
-              {tail === "end" ? "New ones arrive as titles are announced." : "Check your connection and try again."}
+              {tail === "end" ? "New ones arrive as titles are announced, and as your library grows." : "Check your connection and try again."}
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -238,11 +269,12 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         data={items}
         renderItem={renderItem}
         keyExtractor={(item) => item.key}
-        extraData={[index, playing, visible, muted, likedKeys, trackedStates, saving, layout, pauseSignal]}
+        extraData={[index, playing, visible, muted, likedKeys, trackedStates, saving, layout, pauseSignal, full]}
         getItemLayout={(_, page) => ({ length: height, offset: height * page, index: page })}
         ListFooterComponent={tailPage}
         initialScrollIndex={startIndex > 0 ? startIndex : undefined}
         pagingEnabled
+        scrollEnabled={!full}
         disableIntervalMomentum
         decelerationRate="fast"
         onScroll={handleScroll}
@@ -257,9 +289,9 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         initialNumToRender={2}
         maxToRenderPerBatch={2}
         removeClippedSubviews={false}
-        style={{ flex: 1, backgroundColor: "#050506" }}
+        style={{ flex: 1, backgroundColor: "#09090b" }}
       />
-      {desktop && pages > 1 ? (
+      {desktop && pages > 1 && !full ? (
         <View pointerEvents="box-none" style={{ position: "absolute", right: 20, top: 0, bottom: 0, justifyContent: "center", gap: 10 }}>
           {([-1, 1] as const).map((delta) => {
             const disabled = delta < 0 ? index <= 0 : index >= pages - 1;

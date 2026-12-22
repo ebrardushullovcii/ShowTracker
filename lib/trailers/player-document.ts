@@ -6,8 +6,8 @@ import { isYoutubeKey } from "./pick";
  * YouTube gives apps no video stream, only its embedded player, so "playing a
  * trailer in the app" means hosting that player. The same page is used on
  * every platform: inside a WebView on iOS and Android, inside an iframe on the
- * web. It reports what the player is doing and takes four orders: play, pause,
- * mute and unmute.
+ * web. It reports what the player is doing and takes orders: play, pause, mute,
+ * unmute and seek.
  *
  * YouTube rejects embeds that arrive without a web origin ("Error 153"), so the
  * host must load this page from a real https origin and pass the same value
@@ -23,7 +23,8 @@ export type TrailerPlayerConfig = {
   muted: boolean;
 };
 
-export type TrailerPlayerCommand = "play" | "pause" | "mute" | "unmute";
+/** `seek:12.5` moves to that second. */
+export type TrailerPlayerCommand = "play" | "pause" | "mute" | "unmute" | `seek:${number}`;
 
 export type TrailerPlayerMessage =
   | { type: "boot" }
@@ -121,6 +122,10 @@ function playerScript(config: TrailerPlayerConfig) {
     else if (command === "pause") wantPlaying = false;
     else if (command === "mute") wantMuted = true;
     else if (command === "unmute") wantMuted = false;
+    else if (/^seek:[0-9.]+$/.test(command)) {
+      try { if (ready && !failed) { player.seekTo(parseFloat(command.slice(5)), true); report(); } } catch (error) {}
+      return;
+    }
     else return;
     apply();
   };

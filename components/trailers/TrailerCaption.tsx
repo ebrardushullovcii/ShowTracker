@@ -1,0 +1,85 @@
+import { Ionicons } from "@expo/vector-icons";
+import { useState } from "react";
+import { Image, Pressable, Text, View } from "react-native";
+import { releaseLabel } from "@/lib/trailers/layout";
+import type { TrailerFeedItem, TrailerReason } from "@/lib/trailers/types";
+
+function reasonText({ title, relation }: TrailerReason) {
+  if (relation === "favorite") return `Because ${title} is a favorite`;
+  if (relation === "planned") return `Because ${title} is on your list`;
+  return `Because you watched ${title}`;
+}
+
+function runtimeLabel(minutes: number | undefined) {
+  if (!minutes) return null;
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** Why this title, its own logo, what it is, and what it is about. Opens the title's page. */
+export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFeedItem; wide: boolean; width: number; onOpen: () => void }) {
+  const { show, art, reason } = item;
+  const [logoFailed, setLogoFailed] = useState(false);
+  const logo = logoFailed ? undefined : art?.logo;
+  const maxWidth = Math.min(width, wide ? 340 : 250);
+  const maxHeight = wide ? 92 : 84;
+  const logoWidth = logo ? Math.min(maxWidth, maxHeight * logo.aspect) : 0;
+
+  const meta = [
+    show.mediaType === "movie" ? "Movie" : "Series",
+    releaseLabel(show.firstAired, Date.now(), show.mediaType),
+    typeof show.rating === "number" && show.rating > 0 ? `★ ${show.rating.toFixed(1)}` : null,
+    show.mediaType === "movie" ? runtimeLabel(item.runtimeMinutes) : null,
+    show.genres?.[0] ?? null,
+  ].filter(Boolean);
+  const blurb = show.overview?.trim() || item.tagline;
+
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`${show.title}. ${reason ? `${reasonText(reason)}. ` : ""}Open details`}
+      onPress={onOpen}
+      style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}
+    >
+      {reason ? (
+        <View className="mb-2.5 flex-row items-start gap-1.5">
+          <Ionicons name="sparkles" size={13} color="#fbbf24" style={{ marginTop: 3 }} />
+          <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
+            {reasonText(reason)}
+          </Text>
+        </View>
+      ) : null}
+      {logo ? (
+        <Image
+          accessible={false}
+          source={{ uri: logo.url }}
+          resizeMode="contain"
+          fadeDuration={0}
+          onError={() => setLogoFailed(true)}
+          style={{ width: logoWidth, height: logoWidth / logo.aspect }}
+        />
+      ) : (
+        <Text
+          accessibilityRole="header"
+          className={`font-display text-white ${wide ? "text-[32px] leading-[38px]" : "text-[26px] leading-[31px]"}`}
+          style={shadow}
+          numberOfLines={2}
+        >
+          {show.title}
+        </Text>
+      )}
+      <View className="mt-3 flex-row items-center gap-1">
+        <Text className="shrink text-[13px] font-label text-white" style={shadow} numberOfLines={1}>
+          {meta.join("  ·  ")}
+        </Text>
+        <Ionicons name="chevron-forward" size={14} color="#ffffff" />
+      </View>
+      {blurb ? (
+        <Text className="mt-1.5 text-[14px] leading-[20px] text-white/75" style={shadow} numberOfLines={2}>
+          {blurb}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+const shadow = { textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 8, textShadowOffset: { width: 0, height: 1 } };

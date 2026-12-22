@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
+import { clockLabel, getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
 import {
   PLAYER_ERROR_TIMEOUT,
   PLAYER_ERROR_UNREACHABLE,
@@ -72,6 +72,7 @@ test("player messages are read from text or objects and anything else is ignored
 
 test("orders reach the page the same way on the web and in a web view", () => {
   assert.deepEqual(JSON.parse(trailerPlayerCommandMessage("pause")), { tag: "showtracker-trailer", command: "pause" });
+  assert.equal(trailerPlayerCommandScript("seek:12.5"), 'window.__trailer&&window.__trailer("seek:12.5");true;');
   assert.equal(trailerPlayerCommandScript("unmute"), 'window.__trailer&&window.__trailer("unmute");true;');
 });
 
@@ -81,34 +82,61 @@ test("a blocked or removed video is worth another video, a player that never loa
   assert.equal(isVideoSpecificError(PLAYER_ERROR_TIMEOUT), false);
 });
 
-test("on a phone the frame spans the screen and keeps 16:9", () => {
-  const layout = getTrailerLayout({ width: 390, height: 760, top: 110, bottom: 94 });
-  assert.equal(layout.column, 390);
-  assert.equal(layout.frameHeight, 219);
+test("on a phone the frame spans the screen and the key art fills everything under it", () => {
+  const layout = getTrailerLayout({ width: 390, height: 844, top: 99, bottom: 84 });
+  assert.deepEqual(layout.frame, { left: 0, top: 99, width: 390, height: 219 });
   assert.equal(layout.floating, false);
   assert.equal(layout.wide, false);
-  assert.ok(layout.top + layout.frameHeight + TRAILER_INFO_ROOM + layout.bottom <= layout.height);
+  assert.ok(layout.frame.top + layout.frame.height + TRAILER_INFO_ROOM + layout.bottom <= layout.height);
+  assert.equal(layout.poster.top, 318);
+  assert.ok(layout.poster.top + layout.poster.height >= layout.height);
+  // Covering the page before the trailer starts, it reaches every edge.
+  assert.ok(layout.poster.height * layout.poster.coverScale >= layout.height);
+  assert.ok(layout.poster.coverScale >= 1);
+});
+
+test("turned on its side the picture fills a phone's width and stays clear of the tab bar", () => {
+  const { turned, bottom, height, width } = getTrailerLayout({ width: 390, height: 844, top: 99, bottom: 84 });
+  assert.equal(turned.height, 390);
+  assert.equal(turned.width, 693);
+  // The box is given before the turn, which goes around its centre.
+  const middle = turned.top + turned.height / 2;
+  assert.ok(middle - turned.width / 2 >= 0);
+  assert.ok(middle + turned.width / 2 <= height - bottom);
+  assert.equal(turned.left + turned.width / 2, width / 2);
 });
 
 test("on a wide window the frame grows with the height and leaves room for the text", () => {
-  const layout = getTrailerLayout({ width: 1356, height: 900, top: 56, bottom: 24 });
+  const layout = getTrailerLayout({ width: 1356, height: 900, top: 52, bottom: 24 });
   assert.equal(layout.floating, true);
   assert.equal(layout.wide, true);
-  assert.ok(layout.column > 900 && layout.column <= 1040);
-  assert.ok(layout.top + layout.frameHeight + TRAILER_INFO_ROOM_WIDE + layout.bottom <= layout.height);
-  // A short window still gets a usable frame.
-  assert.equal(getTrailerLayout({ width: 1356, height: 380, top: 56, bottom: 24 }).column, 280);
+  assert.ok(layout.column > 900 && layout.column <= 1120);
+  assert.ok(layout.top + layout.frame.height + TRAILER_INFO_ROOM_WIDE + layout.bottom <= layout.height);
+  assert.equal(layout.side, null);
 });
 
-test("release labels say when a title is still to come", () => {
+test("a phone held sideways puts the words beside the picture", () => {
+  const { frame, side, wide, height } = getTrailerLayout({ width: 844, height: 316, top: 52, bottom: 4 });
+  assert.equal(wide, false);
+  assert.ok(frame.top + frame.height < height);
+  assert.ok(side && side.left > frame.left + frame.width && side.left + side.width <= 844);
+});
+
+test("release labels say when a title is still to come, more exactly the closer it is", () => {
   const now = Date.UTC(2026, 11, 22);
   assert.equal(releaseLabel("2024-03-01", now), "2024");
-  assert.equal(releaseLabel("2026-12-22", now), "2026");
+  assert.equal(releaseLabel("2026-12-22", now), "Out now");
+  assert.equal(releaseLabel("2026-12-01", now, "tv"), "New series");
   assert.equal(releaseLabel("2026-12-25", now), "Coming Dec 25");
+  assert.equal(releaseLabel("2027-06-18", now), "Coming Jun 2027");
   assert.equal(releaseLabel("2028-05-01", now), "Coming 2028");
   assert.equal(releaseLabel("", now), null);
   assert.equal(releaseLabel("soon", now), null);
   assert.equal(releaseLabel("2026-13-40", now), null);
+});
+
+test("trailer times read like a clock", () => {
+  assert.deepEqual([0, 9.7, 75, 151].map(clockLabel), ["0:00", "0:09", "1:15", "2:31"]);
 });
 
 test("the seen list survives a round trip and forgets old entries", () => {

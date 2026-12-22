@@ -7,6 +7,7 @@ import { forYouFetchers } from "@/lib/recommendations/fetchers";
 import { createForYouSession } from "@/lib/recommendations/session";
 import { trackedTitleStates, watchedTitleKeys } from "@/lib/trailers/candidates";
 import { TrailerFeed, type TrailerFeedSnapshot } from "@/lib/trailers/feed";
+import { pace } from "@/lib/trailers/pace";
 import { createPersonalTrailerSource } from "@/lib/trailers/personal";
 import { trailerTitleKey } from "@/lib/trailers/types";
 import {
@@ -65,7 +66,7 @@ export function useTrailerFeed() {
           tab: "all",
           turn: 0,
           now: Date.now(),
-          fetchers: forYouFetchers,
+          fetchers: { ...forYouFetchers, seedRecommendations: pace(forYouFetchers.seedRecommendations, { burst: 40, lanes: 5 }) },
           isTracked: (show: NormalizedShow) => tracked.has(trailerTitleKey(show) ?? ""),
           // Its anime picks carry no TMDB id to find a trailer with. Anime
           // tracked or listed on TMDB still counts and still comes through.

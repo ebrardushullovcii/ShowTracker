@@ -4,6 +4,7 @@ import type { NormalizedShow } from "@/lib/api/types";
 import type { Bucket, ForYouItem, SourceCandidate } from "@/lib/recommendations/session";
 import { pickTrailerArt } from "@/lib/trailers/art";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { pace } from "@/lib/trailers/pace";
 import { createPersonalTrailerSource, type FreshTitles, type TasteRanker } from "@/lib/trailers/personal";
 
 function fresh(id: number, mediaType: "movie" | "tv" = "movie"): SourceCandidate {
@@ -64,7 +65,7 @@ test("fresh titles come in the order they fit, whatever order the lists had", as
   assert.deepEqual(items[0].reason, { title: "Iron Man", relation: "watched" });
 });
 
-test("the first page does not wait for the engine's picks; later pages mix them in", async () => {
+test("the first page asks for none of the engine's picks; later pages mix them in", async () => {
   const titles = Array.from({ length: 12 }, (_, index) => fresh(index + 1));
   const scores = Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.03]));
   const ranker = rankerOf(scores, [[scored(fresh(100), 1), scored(fresh(101), 1)]]);
@@ -173,4 +174,23 @@ test("key art without lettering is preferred, and only a logo the app can draw i
   assert.match(art.logo!.url, /\/logo\.png$/);
   assert.match(pickTrailerArt({ posters: [] }, "/fallback.jpg").poster!, /\/fallback\.jpg$/);
   assert.deepEqual(pickTrailerArt(null), { poster: undefined, logo: undefined });
+});
+
+test("requests go out in one burst, then a few at a time, and a failure frees its lane", async () => {
+  let running = 0;
+  let peak = 0;
+  const ask = pace(
+    async (id: number) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running -= 1;
+      if (id % 3 === 0) throw new Error("refused");
+      return id;
+    },
+    { burst: 3, lanes: 2 }
+  );
+  const settled = await Promise.allSettled(Array.from({ length: 12 }, (_, index) => ask(index + 1)));
+  assert.equal(settled.filter((result) => result.status === "fulfilled").length, 8);
+  assert.equal(peak, 5);
 });

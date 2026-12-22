@@ -52,8 +52,8 @@ function withReason(item: ForYouItem, tracked: ReadonlyMap<string, TrackedTitleS
  * person's taste, with the For You engine's own picks mixed in.
  *
  * It loads as the viewer swipes. The first page ranks one set of fresh titles
- * and does not wait for the engine's picks, so the first trailer comes up
- * quickly; the picks are fetched meanwhile and join from the second page on.
+ * and nothing else, so the first trailer comes up quickly; the engine's picks
+ * join from the second page on, a round at a time as they are used up.
  * Fresh titles nobody with this taste watches are kept back until everything
  * better has been shown.
  */
@@ -67,7 +67,6 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
   let picks: Scored[] = [];
   const buzz = new Map<string, number>();
   const recentKinds: Bucket[] = [];
-  let round: Promise<ForYouRound | null> | null = null;
   let picksDone = !ranker;
 
   const claim = (show: NormalizedShow) => {
@@ -80,14 +79,9 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
     return state === undefined || state === "watchlist";
   };
 
-  const startRound = () => {
-    if (!picksDone && !round && ranker) round = ranker.nextRound().catch(() => null);
-  };
-
-  const collectPicks = async () => {
-    if (!round) return;
-    const result = await round;
-    round = null;
+  const collectPicks = async (taste: TasteRanker) => {
+    if (picksDone || picks.length >= PAGE / (FRESH_PER_PICK + 1)) return;
+    const result = await taste.nextRound().catch(() => null);
     // The picks are an addition. Without them the feed is still a good one.
     if (!result || result.done) picksDone = true;
     for (const item of result?.items ?? []) {
@@ -159,13 +153,7 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked }: Personal
         return { items, hasMore: hasMore() };
       }
 
-      const scoring = scoreFresh(ranker);
-      startRound();
-      await scoring;
-      if (page > 1 && picks.length < PAGE) {
-        await collectPicks();
-        startRound();
-      }
+      await Promise.all([scoreFresh(ranker), page > 1 ? collectPicks(ranker) : undefined]);
 
       const size = page > 1 ? PAGE : FIRST_PAGE;
       const items: TrailerCandidate[] = [];

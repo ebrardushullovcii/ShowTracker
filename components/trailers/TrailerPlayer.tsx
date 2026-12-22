@@ -15,13 +15,15 @@ export type TrailerPlayerProps = {
   videoKey: string;
   playing: boolean;
   muted: boolean;
+  /** Moves the trailer to a point. A new object is a new request. */
+  seek?: { seconds: number } | null;
   onMessage: (message: TrailerPlayerMessage) => void;
 };
 
 // iOS and Android: YouTube's player in a web view that is part of the page.
 // The web view never receives touches (the feed owns every swipe and tap) and
 // never navigates: it shows the player page and nothing else.
-export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, onMessage }: TrailerPlayerProps) {
+export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, seek, onMessage }: TrailerPlayerProps) {
   const webView = useRef<WebView>(null);
   const wanted = useRef({ playing, muted });
   wanted.current = { playing, muted };
@@ -44,6 +46,9 @@ export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, mu
   useEffect(() => {
     order(playing ? "play" : "pause");
   }, [order, playing]);
+  useEffect(() => {
+    if (seek) order(`seek:${seek.seconds}`);
+  }, [order, seek]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
     const message = parseTrailerPlayerMessage(event.nativeEvent.data);

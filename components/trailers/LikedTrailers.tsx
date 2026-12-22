@@ -1,11 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { FlatList, Image, Pressable, Text, View } from "react-native";
+import Animated from "react-native-reanimated";
 import { BrandLoader } from "@/components/BrandLoader";
+import { usePressMotion } from "@/hooks/use-press-motion";
 import type { LikedTrailer } from "@/hooks/use-trailer-actions";
 import { toHttpsImageUrl } from "@/lib/image-url";
 
-const GAP = 12;
-const GUTTER = 16;
+const GAP = 8;
 const MAX_WIDTH = 1180;
 
 type LikedTrailersProps = {
@@ -18,11 +19,12 @@ type LikedTrailersProps = {
   onBrowse: () => void;
 };
 
-// Where liked trailers are found again: a wall of stills, newest like first.
+// Where liked trailers are found again: a wall of posters, newest like first.
 // Tapping one plays it, and swiping from there moves through the rest.
 export function LikedTrailers({ likes, unavailable, size, chrome, onPlay, onBrowse }: LikedTrailersProps) {
-  const inner = Math.min(size.width, MAX_WIDTH) - GUTTER * 2;
-  const columns = Math.max(2, Math.min(5, Math.floor((inner + GAP) / (240 + GAP))));
+  const gutter = size.width < 640 ? 12 : 16;
+  const inner = Math.min(size.width, MAX_WIDTH) - gutter * 2;
+  const columns = Math.max(3, Math.min(7, Math.floor((inner + GAP) / (156 + GAP))));
   const cardWidth = Math.floor((inner - GAP * (columns - 1)) / columns);
 
   if (!likes?.length) {
@@ -77,49 +79,40 @@ export function LikedTrailers({ likes, unavailable, size, chrome, onPlay, onBrow
       keyExtractor={(like) => like.key}
       style={{ width: size.width, height: size.height, backgroundColor: "#09090b" }}
       contentContainerStyle={{
-        width: inner + GUTTER * 2,
+        width: inner + gutter * 2,
         alignSelf: "center",
-        paddingHorizontal: GUTTER,
-        paddingTop: chrome.top + 8,
+        paddingHorizontal: gutter,
+        paddingTop: chrome.top + 4,
         paddingBottom: chrome.bottom + 16,
-        gap: GAP + 4,
+        gap: GAP,
       }}
       columnWrapperStyle={{ gap: GAP }}
       contentInsetAdjustmentBehavior="never"
-      renderItem={({ item, index }) => {
-        const still = toHttpsImageUrl(item.backdropUrl ?? item.posterUrl);
-        return (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Play the ${item.title} trailer`}
-            onPress={() => onPlay(index)}
-            style={({ pressed }) => [{ width: cardWidth }, pressed ? { opacity: 0.85 } : null]}
-          >
-            <View
-              style={{ width: cardWidth, height: Math.round((cardWidth * 9) / 16) }}
-              className="items-center justify-center overflow-hidden rounded-xl bg-bg-surface"
-            >
-              {still ? (
-                <Image
-                  accessible={false}
-                  source={{ uri: still }}
-                  resizeMode="cover"
-                  style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
-                />
-              ) : null}
-              <View className="h-9 w-9 items-center justify-center rounded-full bg-black/55">
-                <Ionicons name="play" size={16} color="#fafafa" style={{ marginLeft: 2 }} />
-              </View>
-            </View>
-            <Text className="mt-2 text-[14px] font-title text-white" numberOfLines={1}>
-              {item.title}
-            </Text>
-            <Text className="mt-0.5 text-[12px] font-label text-text-secondary" numberOfLines={1}>
-              {[item.mediaType === "movie" ? "Movie" : "Series", item.firstAired?.slice(0, 4)].filter(Boolean).join(" · ")}
-            </Text>
-          </Pressable>
-        );
-      }}
+      renderItem={({ item, index }) => <LikedPoster like={item} width={cardWidth} onPress={() => onPlay(index)} />}
     />
+  );
+}
+
+function LikedPoster({ like, width, onPress }: { like: LikedTrailer; width: number; onPress: () => void }) {
+  const press = usePressMotion();
+  const poster = toHttpsImageUrl(like.posterUrl ?? like.backdropUrl);
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`Play the ${like.title} trailer`} onPress={onPress} {...press.handlers}>
+      <Animated.View style={[{ width, height: Math.round(width * 1.5) }, press.style]} className="overflow-hidden rounded-xl bg-bg-surface">
+        {poster ? (
+          <Image accessible={false} source={{ uri: poster }} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+        ) : (
+          <View className="flex-1 items-center justify-center p-2">
+            <Text className="text-center text-[13px] font-title text-white" numberOfLines={4}>{like.title}</Text>
+          </View>
+        )}
+        <Ionicons
+          name="play"
+          size={18}
+          color="#ffffff"
+          style={{ position: "absolute", left: 8, bottom: 8, textShadowColor: "rgba(0,0,0,0.8)", textShadowRadius: 8, textShadowOffset: { width: 0, height: 1 } }}
+        />
+      </Animated.View>
+    </Pressable>
   );
 }
