@@ -5781,6 +5781,10 @@ export const getTrackedIds = query({
       status: UserShowStatus;
       watchedEpisodesCount: number;
       totalEpisodes: number | null;
+      // For You weighs its picks by these. They come from rows read anyway.
+      title: string;
+      year: number | null;
+      lastWatchedAt: number | null;
       updatedAt: number;
     };
 
@@ -5822,6 +5826,9 @@ export const getTrackedIds = query({
         status: projection.status,
         watchedEpisodesCount: Math.max(0, Math.floor(projection.watchedEpisodesCount)),
         totalEpisodes: projection.totalEpisodes ?? null,
+        title: projection.title,
+        year: releaseYear(projection.firstAired),
+        lastWatchedAt: typeof projection.lastWatchedAt === "number" ? projection.lastWatchedAt : null,
         updatedAt:
           typeof projection.lastWatchedAt === "number"
             ? projection.lastWatchedAt
@@ -9270,7 +9277,15 @@ type RecommendationSeed = {
   title: string;
   activityAt: number;
   watchedCount: number;
+  status: UserShowStatus;
+  totalEpisodes: number | null;
+  year: number | null;
 };
+
+function releaseYear(firstAired: string | undefined) {
+  const year = Number(firstAired?.slice(0, 4));
+  return Number.isInteger(year) && year > 1800 ? year : null;
+}
 
 function buildRecommendationSeedFromProjection(
   projection: Doc<"feedProjections">
@@ -9280,6 +9295,11 @@ function buildRecommendationSeedFromProjection(
     watchedCount > 0 || projection.status === "watching" || projection.status === "completed";
   if (!eligible) return null;
   const activityAt = projection.lastWatchedAt;
+  const tracking = {
+    status: projection.status,
+    totalEpisodes: projection.totalEpisodes ?? null,
+    year: releaseYear(projection.firstAired),
+  };
 
   if (projection.mediaType === "anime") {
     if (
@@ -9300,6 +9320,7 @@ function buildRecommendationSeedFromProjection(
       title: projection.title,
       activityAt,
       watchedCount,
+      ...tracking,
     };
   }
 
@@ -9314,6 +9335,7 @@ function buildRecommendationSeedFromProjection(
       title: projection.title,
       activityAt,
       watchedCount,
+      ...tracking,
     };
   }
 
@@ -9352,6 +9374,13 @@ function toPublicRecommendationSeed(seed: RecommendationSeed) {
     malId: seed.malId,
     mediaType: seed.mediaType,
     title: seed.title,
+    // Lets For You weigh recent activity that falls outside getTrackedIds'
+    // row limit in a very large library.
+    status: seed.status,
+    watchedEpisodesCount: seed.watchedCount,
+    totalEpisodes: seed.totalEpisodes,
+    year: seed.year,
+    lastWatchedAt: seed.activityAt,
   };
 }
 

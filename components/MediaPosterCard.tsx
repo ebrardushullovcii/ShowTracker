@@ -20,6 +20,9 @@ interface MediaPosterCardProps {
   progress?: number;
   unwatchedCount?: number;
   stateLabel?: string | null;
+  // One short line under the title, such as why this title is suggested.
+  caption?: string | null;
+  captionAccessibilityLabel?: string | null;
 }
 
 const mediaTypeLabel: Record<NormalizedShow["mediaType"], string> = {
@@ -41,6 +44,8 @@ export function MediaPosterCard({
   progress,
   unwatchedCount,
   stateLabel,
+  caption,
+  captionAccessibilityLabel,
 }: MediaPosterCardProps) {
   const year = show.firstAired?.slice(0, 4) || "TBA";
 
@@ -63,6 +68,7 @@ export function MediaPosterCard({
           typeof rank === "number" ? `Rank ${rank}` : null,
           stateLabel,
           unwatchedCount ? `${unwatchedCount} unwatched` : null,
+          captionAccessibilityLabel ?? caption,
         ]
           .filter(Boolean)
           .join(", ")}
@@ -120,6 +126,11 @@ export function MediaPosterCard({
             {mediaTypeLabel[show.mediaType]} · {year}
           </Text>
           {stateLabel ? <Text className="text-[13px] font-medium text-zinc-300">{stateLabel}</Text> : null}
+          {caption ? (
+            <Text className="text-[12px] leading-[17px] text-text-secondary" numberOfLines={1} ellipsizeMode="tail">
+              {caption}
+            </Text>
+          ) : null}
           {showOverview && show.overview ? (
             <Text className="text-xs leading-relaxed text-text-secondary" numberOfLines={2}>
               {show.overview}

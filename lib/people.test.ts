@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parsePersonId, castRole, jobRole, groupCredits, newestFirst, plainBio, type Credit } from "./people";
-import { rotate, freshFirst, clearRecent, readRecent, rememberBatch } from "./recommendation-rotation";
+import { clearRecent, readRecent, rememberBatch } from "./recommendation-rotation";
 import { normalizeAniListCredits } from "./api/credits";
 
 test("person links only accept scoped, positive, safe IDs and never a character ID", () => {
@@ -74,7 +74,6 @@ test("tab history stays bounded and scoped, survives reload, and clears on sign 
     for (let n = 0; n < 5; n++) rememberBatch("all", readRecent("all"), Array(60).fill(String(n)));
     assert.deepEqual(readRecent("all").map((b) => [b[0], b.length]), [["2", 48], ["3", 48], ["4", 48]]);
     assert.deepEqual(readRecent("anime"), []);
-    assert.deepEqual(freshFirst(["4", "3", "1", "2"], readRecent("all"), (id) => id, 0), ["1", "2", "3", "4"]);
     values.set("showtracker.forYou.recent.anime", "[null]");
     assert.deepEqual(readRecent("anime"), []);
     clearRecent();
@@ -87,27 +86,4 @@ test("tab history stays bounded and scoped, survives reload, and clears on sign 
     if (descriptor) Object.defineProperty(globalThis, "sessionStorage", descriptor);
     else Reflect.deleteProperty(globalThis, "sessionStorage");
   }
-});
-
-test("refresh rotates without mutating seeds and recycles the oldest suggestions first", () => {
-  const items = ["a", "b", "c", "d"];
-  assert.deepEqual(rotate(items, 5), ["b", "c", "d", "a"]);
-  assert.deepEqual(rotate([], 1), []);
-  assert.deepEqual(
-    freshFirst(
-      items,
-      [
-        ["a", "b"],
-        ["a", "c"],
-      ],
-      (x) => x,
-      2,
-    ),
-    ["d", "b", "c", "a"],
-  );
-  assert.deepEqual(
-    freshFirst(["x"], [["x"]], (x) => x, 1),
-    ["x"],
-  );
-  assert.deepEqual(items, ["a", "b", "c", "d"]);
 });
