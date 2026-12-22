@@ -17,13 +17,19 @@ const YOUTUBE_KEY = /^[A-Za-z0-9_-]{11}$/;
 // trailers and teasers. They play, but they are not what someone swiping for
 // "what is this film like" wants to land on.
 const OFF_TARGET =
-  /\b(react(s|ion|ions|ing)?|recreation|dub(bed)?|audio[\s-]?descri\w*|tv spot|spot|promo|tickets?|countdown|sing[\s-]?along|sign language|bsl|asl|shorts?|vertical)\b/i;
+  /\b(react(s|ion|ions|ing)?|recreation|dub(bed)?|audio[\s-]?descri\w*|tv spot|spot|promo|tickets?|countdown|sing[\s-]?along|sign language|bsl|asl|shorts?|vertical|recap|weeks ahead|now playing)\b/i;
 // Not the studio's work at all. "Fan" alone would catch titles ("The Fan").
 const FAN_MADE = /\b(fan[\s-]?(made|edit(ed)?|cut|trailer|film)|concept|parody|mash[\s-]?up|re-?cut|unofficial)\b/i;
 // For someone deciding whether to start a series, a later season's trailer
 // gives away what the first one sets up.
 const LATER_SEASON = /\b(season|series|part|volume|vol\.?)\s*([2-9]|[1-9]\d|two|three|four|five|six|seven|eight|nine|ten)\b|\b(final|last|new) season\b|\bs([2-9]|0[2-9]|[1-9]\d)\b/i;
 const HEADLINE = /\b(official|final|main|full|theatrical|launch)\b.*\btrailer\b|\btrailer\b.*\b(official|final)\b/i;
+
+/** The season a trailer's own name speaks of. */
+export function trailerNameSeason(name: string): number | null {
+  const match = /\b(?:season|series)\s*(\d{1,2})\b/i.exec(name) ?? /第\s*(\d{1,2})\s*期/.exec(name);
+  return match ? Number(match[1]) : null;
+}
 
 export function isYoutubeKey(value: unknown): value is string {
   return typeof value === "string" && YOUTUBE_KEY.test(value);
@@ -39,13 +45,13 @@ function publishedTime(value?: string | null) {
  * teasers, official before fan uploads, the preferred language before others,
  * a headline cut ("Official Trailer", "Final Trailer") before a special look,
  * and the newest of equals. For a `newcomer` to a series, trailers of its later
- * seasons go last. Fan-made videos and everything that is not a trailer or
+ * seasons go last. `strict` leaves out promos and recaps instead of ranking them last. Fan-made videos and everything that is not a trailer or
  * teaser on YouTube are left out.
  */
 export function rankTrailerVideos(
   videos: readonly TrailerVideoSource[] | null | undefined,
   preferredLanguages: readonly string[] = ["en"],
-  { newcomer = false }: { newcomer?: boolean } = {}
+  { newcomer = false, strict = false }: { newcomer?: boolean; strict?: boolean } = {}
 ): TrailerVideo[] {
   const seen = new Set<string>();
   const ranked: { video: TrailerVideo; score: number; time: number; order: number }[] = [];
@@ -62,6 +68,7 @@ export function rankTrailerVideos(
     const language = source.iso_639_1 ?? undefined;
     const languageRank = language ? preferredLanguages.indexOf(language) : -1;
     const offTarget = OFF_TARGET.test(name);
+    if (offTarget && strict) return;
 
     // Each term outweighs everything below it.
     const score =

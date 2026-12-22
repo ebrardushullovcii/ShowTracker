@@ -85,6 +85,7 @@ export function TrailersScreen() {
   const inFront = focused && appActive && pathname === "/trailers";
   const chrome = useMemo(
     () => ({
+      inset: insets.top,
       top: insets.top + BAR,
       // iOS draws its tab bar over the page. Elsewhere the bar sits below it.
       bottom: Platform.OS === "ios" ? Math.max(insets.bottom, 84) : desktop ? 24 : 4,
@@ -103,7 +104,7 @@ export function TrailersScreen() {
     else void Linking.openURL(url).catch(() => setNotice("Couldn't open YouTube."));
   }, []);
   const { save } = library;
-  const { blocked: soundBlocked } = sound;
+  const { blocked: soundBlocked, toggle: toggleSound } = sound;
   const actions = useMemo<TrailerPageActions>(
     () => ({
       like: (item, video, liked) => {
@@ -125,13 +126,16 @@ export function TrailersScreen() {
       search: (item) => openOutside(youtubeSearchUrl(item.show.title)),
       isGone: async (video) => (await checkYoutubeEmbed(video.key)) === "gone",
       soundBlocked,
+      toggleSound,
       alternates: async (item, tried) => {
+        // Its other trailers are for seasons this viewer has already seen.
+        if (item.returning) return [];
         const resolved = await resolveTrailer(item.show);
         return (resolved?.videos ?? []).filter((video) => !tried.includes(video.key));
       },
       details: (item) => resolveTrailer(item.show),
     }),
-    [like, openOutside, router, save, soundBlocked]
+    [like, openOutside, router, save, soundBlocked, toggleSound]
   );
 
   const { reach, markSeen, items: feedItems } = feed;
@@ -276,7 +280,7 @@ export function TrailersScreen() {
                   pointerEvents="none"
                   colors={["#000000d9", "#00000080", "#00000000"]}
                   locations={[0, 0.55, 1]}
-                  style={{ position: "absolute", top: 0, left: 0, right: 0, height: chrome.top + (desktop ? 0 : 36) }}
+                  style={{ position: "absolute", top: 0, left: 0, right: 0, height: chrome.top }}
                 />
               ) : null}
               <View

@@ -213,3 +213,18 @@ test("a slow lookup does not change the order, and a slow page does not hold bac
   await all;
   assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4"]);
 });
+
+test("a watched show comes back only for its new season, with the trailer it was found with", async () => {
+  const ready = { ...playable(series(7)), returning: { season: 2 } };
+  const feed = new TrailerFeed({
+    source: { loadPage: async () => ({ items: [{ show: series(6) }, { show: series(7), ready }, { show: movie(1) }], hasMore: false }) },
+    resolve: async (show) => {
+      assert.notEqual(show.tmdbId, 7);
+      return playable(show);
+    },
+    exclude: new Set(["tv:6", "tv:7"]),
+  });
+  await feed.ensure(5);
+  assert.deepEqual(keys(feed), ["tv:7", "movie:1"]);
+  assert.deepEqual(feed.snapshot().items[0].returning, { season: 2 });
+});

@@ -37,6 +37,9 @@ export type TrailerFeedSnapshot = {
   failed: boolean;
 };
 
+/** Trailers that must be there whatever turns out to be unplayable. */
+const MIN_READY = 3;
+
 /**
  * Builds the feed a page at a time. Only titles with a resolved trailer are
  * ever appended, in candidate order, so the viewer can never swipe onto a
@@ -87,8 +90,11 @@ export class TrailerFeed {
     const kept = this.items.filter((item) => item.key !== key);
     if (kept.length === this.items.length) return;
     this.items = kept;
+    // One fewer is ready now. That is only worth more lookups when few are left;
+    // otherwise the next swipe asks for what it needs.
+    this.target = Math.max(kept.length, MIN_READY);
     this.emit();
-    if (!this.exhausted) void this.ensure(this.target);
+    if (!this.exhausted && kept.length < MIN_READY) void this.ensure(MIN_READY);
   }
 
   /** Keeps resolving until the feed holds `count` trailers or runs out. */
@@ -115,7 +121,8 @@ export class TrailerFeed {
       const key = trailerTitleKey(candidate.show);
       if (!key || this.known.has(key)) continue;
       this.known.add(key);
-      if (this.exclude.has(key)) continue;
+      // Titles already started stay out, unless a new season is the news.
+      if (this.exclude.has(key) && !candidate.ready?.returning) continue;
       (this.recentlySeen.has(key) ? this.heldBack : this.queue).push(candidate);
     }
   }
@@ -169,7 +176,8 @@ export class TrailerFeed {
     this.emit();
   }
 
-  private async lookUp({ show, reason }: TrailerCandidate) {
+  private async lookUp({ show, reason, ready }: TrailerCandidate) {
+    if (ready) return ready;
     const item = await this.resolve(show).catch(() => null);
     return item && reason ? { ...item, reason } : item;
   }

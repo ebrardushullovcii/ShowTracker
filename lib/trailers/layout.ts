@@ -21,6 +21,9 @@ const POSTER = 2 / 3;
 
 type Box = { left: number; top: number; width: number; height: number };
 
+/** Full screen keeps this much beside the picture for its buttons: nothing may lie on a playing video. */
+export const FULL_BAR = 48;
+
 export type TrailerLayout = {
   width: number;
   height: number;
@@ -33,6 +36,8 @@ export type TrailerLayout = {
   frame: Box;
   /** The frame turned on its side to fill a portrait screen. The box is before the turn. */
   turned: Box;
+  /** Top of the row past the turned frame's end, where the full-screen buttons go. */
+  turnedBar: number;
   /** Key art under the frame, and how much larger it is drawn when it covers the whole page. */
   poster: { top: number; height: number; coverScale: number };
   /** The column is narrower than the page, so it floats with rounded corners. */
@@ -43,8 +48,15 @@ export type TrailerLayout = {
   side: { left: number; width: number } | null;
 };
 
-export function getTrailerLayout(size: { width: number; height: number; top: number; bottom: number }): TrailerLayout {
-  const { width, height, top, bottom } = size;
+export function getTrailerLayout(size: {
+  width: number;
+  height: number;
+  top: number;
+  bottom: number;
+  /** The status bar and camera, which full screen stays clear of. */
+  inset?: number;
+}): TrailerLayout {
+  const { width, height, top, bottom, inset = 0 } = size;
   // On a phone the screen width decides. On a wide window the height does:
   // the frame grows until the text under it would no longer fit.
   const fit = (infoRoom: number) => {
@@ -61,11 +73,12 @@ export function getTrailerLayout(size: { width: number; height: number; top: num
   const frame = { left: short ? SIDE_GAP : Math.round((width - column) / 2), top, width: column, height: frameHeight };
   const sideLeft = frame.left + column + SIDE_GAP;
 
-  // On its side the frame's length runs down the screen, clear of the tab bar.
-  const tall = Math.max(0, height - bottom);
-  const length = Math.round(Math.min(tall, width * FRAME));
+  // On its side the frame's length runs down the screen, between the status bar
+  // and the tab bar, with a row for the buttons at its end.
+  const room = Math.max(0, height - inset - bottom - FULL_BAR);
+  const length = Math.round(Math.min(room, width * FRAME));
   const across = Math.round(length / FRAME);
-  const turned = { left: (width - length) / 2, top: (tall - across) / 2, width: length, height: across };
+  const turned = { left: (width - length) / 2, top: inset + (room - across) / 2, width: length, height: across };
 
   const posterTop = top + frameHeight;
   const posterHeight = Math.max(Math.round(width / POSTER), height - posterTop);
@@ -77,6 +90,7 @@ export function getTrailerLayout(size: { width: number; height: number; top: num
     column,
     frame,
     turned,
+    turnedBar: height - bottom - FULL_BAR,
     poster: { top: posterTop, height: posterHeight, coverScale: Math.max(1, height / posterHeight) },
     floating: column < width - 1,
     wide,
@@ -92,7 +106,7 @@ const NEW_FOR_DAYS = 60;
 export function releaseLabel(
   firstAired: string | null | undefined,
   nowMs: number,
-  mediaType: "movie" | "tv" | "anime" = "movie"
+  kind: "movie" | "tv" | "returning" = "movie"
 ): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(firstAired ?? "");
   if (!match) return null;
@@ -103,7 +117,7 @@ export function releaseLabel(
   if (!Number.isFinite(released) || month < 1 || month > 12 || day < 1 || day > 31) return null;
   const days = (released - nowMs) / DAY_MS;
   if (days <= -NEW_FOR_DAYS) return String(year);
-  if (days <= 0) return mediaType === "movie" ? "Out now" : "New series";
+  if (days <= 0) return kind === "tv" ? "New series" : "Out now";
   if (days < NEW_FOR_DAYS) return `Coming ${MONTHS[month - 1]} ${day}`;
   return days < 330 ? `Coming ${MONTHS[month - 1]} ${year}` : `Coming ${year}`;
 }

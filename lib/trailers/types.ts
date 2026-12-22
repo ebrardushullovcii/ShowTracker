@@ -19,8 +19,15 @@ export type TrailerArt = {
 /** Why a title is in this viewer's feed. */
 export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" };
 
-/** A title on its way into the feed. */
-export type TrailerCandidate = { show: NormalizedShow; reason?: TrailerReason };
+/** A show the viewer watches is coming back. */
+export type TrailerReturn = {
+  /** The number, when it is certain. Without one it is "new episodes". */
+  season?: number;
+  airs?: string;
+};
+
+/** A title on its way into the feed. `ready` is set when its trailer is already known. */
+export type TrailerCandidate = { show: NormalizedShow; reason?: TrailerReason; ready?: TrailerFeedItem };
 
 /** One page of the feed: a title and its playable videos, best first. */
 export type TrailerFeedItem = {
@@ -36,6 +43,7 @@ export type TrailerFeedItem = {
   foreign?: boolean;
   reason?: TrailerReason;
   runtimeMinutes?: number;
+  returning?: TrailerReturn;
 };
 
 export type TrailerMediaType = "movie" | "tv";

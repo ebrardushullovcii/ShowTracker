@@ -2,10 +2,11 @@ import { fromTmdb } from "../recommendations/fetchers";
 import type { SourceCandidate } from "../recommendations/session";
 import { pickTrailerArt, type TrailerImageSource } from "../trailers/art";
 import { rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
+import { freshVideos, returningSeason, whatReturns, type ReturningRow, type SeasonFacts } from "../trailers/returning";
 import { trailerTitleKey, type TrailerFeedItem, type TrailerMediaType, type TrailerVideo } from "../trailers/types";
 import { getCached, setCached } from "./cache";
 import { normalizeTmdbShowDetails } from "./normalize";
-import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb } from "./tmdb";
+import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb, type TmdbShowDetails } from "./tmdb";
 import type { NormalizedShow } from "./types";
 
 const TRAILER_TTL_MS = 6 * 60 * 60 * 1000;
@@ -250,4 +251,64 @@ export async function loadWatchlistPayload(show: NormalizedShow) {
     firstAired: details.firstAired,
     lastUpdated: Date.now(),
   };
+}
+
+const RETURNING_LIST_PAGES = 3;
+
+/**
+ * Series that have been around and have episodes ahead, best known first.
+ * Three requests that say where in a library to look for a new season.
+ */
+export async function loadReturningSoon(): Promise<ReadonlySet<number>> {
+  const pages = await Promise.all(
+    Array.from({ length: RETURNING_LIST_PAGES }, (_, index) =>
+      getTmdbCandidateList("tv", "/discover/tv", {
+        "air_date.gte": isoDay(1),
+        "air_date.lte": isoDay(300),
+        "first_air_date.lte": isoDay(-300),
+        sort_by: "vote_count.desc",
+        without_genres: NEVER_A_TRAILER_GENRES.join(","),
+        page: index + 1,
+      })
+    )
+  );
+  return new Set(pages.flatMap((page) => page.candidates.flatMap(({ show }) => (show.tmdbId ? [show.tmdbId] : []))));
+}
+
+/**
+ * The trailer for the season a viewer of this show has ahead, if one came out
+ * lately. Season trailers are filed under the season, not under the series.
+ */
+export async function loadReturningTrailer(row: ReturningRow): Promise<TrailerFeedItem | null> {
+  const id = row.tmdbId;
+  if (id === null) return null;
+  const now = Date.now();
+  const details = await requestTmdb<TmdbTrailerDetails & SeasonFacts & TmdbShowDetails>(`/tv/${id}`, {
+    append_to_response: "images",
+    include_image_language: "en,null",
+    language: "en-US",
+  });
+  const returns = whatReturns(details, row.watchedEpisodesCount, now);
+  if (!returns) return null;
+
+  const original = details.original_language;
+  const languages = ["en", ...(original && original !== "en" ? [original] : [])];
+  for (const season of returns.seasons) {
+    const listed = await requestTmdb<TmdbVideosPayload>(`/tv/${id}/season/${season.number}/videos`, {
+      include_video_language: [...languages, "null"].join(","),
+    });
+    const videos = await embeddableVideos(rankTrailerVideos(freshVideos(listed.results, now), languages, { strict: true }));
+    if (!videos.length) continue;
+    return {
+      key: `tv:${id}`,
+      routeId: `tmdb:tv:${id}`,
+      show: normalizeTmdbShowDetails("tv", details),
+      videos,
+      foreign: !!original && original !== "en",
+      art: pickTrailerArt(details.images, details.poster_path),
+      tagline: details.tagline?.trim() || undefined,
+      returning: { season: returningSeason(returns.kind, season.number, videos[0].name), airs: season.airs },
+    };
+  }
+  return null;
 }

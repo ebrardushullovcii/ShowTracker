@@ -76,10 +76,10 @@ test("no page waits for the engine's picks; they join once they are there", asyn
   const source = createPersonalTrailerSource({ fresh: onePage(titles), ranker, tracked: none });
   const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
   assert.deepEqual(await ids(1), [1, 2, 3, 4, 5, 6]);
-  assert.deepEqual(await ids(2), [7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  assert.deepEqual(await ids(2), [7, 8, 9]);
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(await ids(3), [16, 17, 100, 18, 19, 101, 20, 21, 102]);
+  assert.deepEqual([...(await ids(3)), ...(await ids(4))], [10, 11, 100, 12, 13, 101]);
 });
 
 test("arriving ranks one set and nothing else; the heavier work follows the viewer", async () => {
@@ -234,4 +234,39 @@ test("requests go out in one burst, then a few at a time, and a failure frees it
   const settled = await Promise.allSettled(Array.from({ length: 12 }, (_, index) => ask(index + 1)));
   assert.equal(settled.filter((result) => result.status === "fulfilled").length, 8);
   assert.equal(peak, 5);
+});
+
+test("new seasons of watched shows come as soon as they are found, with others between them", async () => {
+  const titles = Array.from({ length: 30 }, (_, index) => fresh(index + 1));
+  const season = (id: number) => ({
+    key: `tv:${id}`,
+    routeId: `tmdb:tv:${id}`,
+    show: fresh(id, "tv").show,
+    videos: [{ key: "aaaaaaaaaaa", name: "Season 2 Trailer", kind: "trailer" as const, official: true }],
+    returning: { season: 2 },
+  });
+  let searches = 0;
+  let recalls = 0;
+  let swipes = 0;
+  const returning = {
+    ready: [season(900)],
+    recall: async () => void (recalls += 1),
+    search: async () => {
+      searches += 1;
+      if (searches === 1) returning.ready.push(season(901), season(900));
+    },
+  };
+  const source = createPersonalTrailerSource({
+    fresh: onePage(titles),
+    ranker: rankerOf(Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]))),
+    tracked: new Map([["tv:900", "watching"], ["tv:901", "watched"]]),
+    returning,
+    swipes: () => swipes,
+  });
+  const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
+  assert.deepEqual(await ids(1), [1, 2, 900, 3, 4, 5]);
+  assert.deepEqual([recalls, searches], [1, 0]);
+  swipes = 2;
+  assert.deepEqual([...(await ids(2)), ...(await ids(3)), ...(await ids(4))], [6, 901, 7, 8, 9, 10, 11, 12, 13]);
+  assert.ok(searches > 0);
 });

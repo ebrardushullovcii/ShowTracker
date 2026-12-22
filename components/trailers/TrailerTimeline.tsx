@@ -5,10 +5,11 @@ import { clockLabel } from "@/lib/trailers/layout";
 import type { TrailerClock } from "@/lib/trailers/clock";
 
 const STEP_SECONDS = 10;
-const TOUCH_HEIGHT = 28;
+const TOUCH_HEIGHT = 24;
+const THUMB = 11;
 
 /**
- * How far the trailer is, along the bottom edge of the picture. Drag it
+ * How far the trailer is, just under the picture and never on it. Drag it
  * sideways or tap it to move; a swipe up or down still turns the page.
  */
 export function TrailerTimeline({
@@ -63,11 +64,11 @@ export function TrailerTimeline({
           onPointerEnter={() => setHovered(true)}
           onPointerLeave={() => setHovered(false)}
           style={[
-            { height: TOUCH_HEIGHT, marginTop: -TOUCH_HEIGHT / 2, justifyContent: "center" },
+            { height: TOUCH_HEIGHT },
             Platform.OS === "web" ? ({ cursor: "pointer" } as object) : null,
           ]}
         >
-          <View style={{ height: active ? 5 : 3, backgroundColor: "rgba(255,255,255,0.24)" }}>
+          <View style={{ marginTop: active ? 3 : 4, height: active ? 5 : 3, backgroundColor: "rgba(255,255,255,0.24)" }}>
             <View style={{ width: `${share * 100}%`, height: "100%", backgroundColor: "#ef4444" }} />
           </View>
           {active ? (
@@ -75,17 +76,18 @@ export function TrailerTimeline({
               pointerEvents="none"
               style={{
                 position: "absolute",
-                left: Math.min(width - 14, Math.max(0, share * width - 7)),
-                width: 14,
-                height: 14,
-                borderRadius: 7,
+                top: 0,
+                left: Math.min(width - THUMB, Math.max(0, share * width - THUMB / 2)),
+                width: THUMB,
+                height: THUMB,
+                borderRadius: THUMB / 2,
                 backgroundColor: "#fafafa",
               }}
             />
           ) : null}
         </View>
       </GestureDetector>
-      <View pointerEvents="box-none" className="flex-row items-center justify-between" style={{ marginTop: -8, paddingLeft: 16, paddingRight: 6 }}>
+      <View pointerEvents="box-none" className="flex-row items-center justify-between" style={{ marginTop: -14, paddingLeft: 16, paddingRight: 6 }}>
         <Text className="text-[12px] font-label text-white/80" style={{ fontVariant: ["tabular-nums"] }}>
           {duration > 0 ? `${clockLabel(shown)} / ${clockLabel(duration)}` : " "}
         </Text>

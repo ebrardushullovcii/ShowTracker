@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clockLabel, getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
+import { FULL_BAR, clockLabel, getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
 import {
   PLAYER_ERROR_TIMEOUT,
   PLAYER_ERROR_UNREACHABLE,
@@ -95,15 +95,16 @@ test("on a phone the frame spans the screen and the key art fills everything und
   assert.ok(layout.poster.coverScale >= 1);
 });
 
-test("turned on its side the picture fills a phone's width and stays clear of the tab bar", () => {
-  const { turned, bottom, height, width } = getTrailerLayout({ width: 390, height: 844, top: 99, bottom: 84 });
-  assert.equal(turned.height, 390);
-  assert.equal(turned.width, 693);
+test("turned on its side the picture fills the screen between the camera and its buttons", () => {
+  const { turned, turnedBar, height, width } = getTrailerLayout({ width: 390, height: 844, top: 99, bottom: 84, inset: 47 });
   // The box is given before the turn, which goes around its centre.
   const middle = turned.top + turned.height / 2;
-  assert.ok(middle - turned.width / 2 >= 0);
-  assert.ok(middle + turned.width / 2 <= height - bottom);
+  assert.ok(middle - turned.width / 2 >= 47);
+  assert.ok(middle + turned.width / 2 <= turnedBar);
+  assert.equal(turnedBar + FULL_BAR, height - 84);
   assert.equal(turned.left + turned.width / 2, width / 2);
+  assert.ok(turned.height > 370 && turned.height <= width);
+  assert.ok(Math.abs(turned.width / turned.height - 16 / 9) < 0.01);
 });
 
 test("on a wide window the frame grows with the height and leaves room for the text", () => {
@@ -127,6 +128,7 @@ test("release labels say when a title is still to come, more exactly the closer 
   assert.equal(releaseLabel("2024-03-01", now), "2024");
   assert.equal(releaseLabel("2026-12-22", now), "Out now");
   assert.equal(releaseLabel("2026-12-01", now, "tv"), "New series");
+  assert.equal(releaseLabel("2026-12-01", now, "returning"), "Out now");
   assert.equal(releaseLabel("2026-12-25", now), "Coming Dec 25");
   assert.equal(releaseLabel("2027-06-18", now), "Coming Jun 2027");
   assert.equal(releaseLabel("2028-05-01", now), "Coming 2028");

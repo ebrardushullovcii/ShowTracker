@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
-import { loadFreshTitles, resolveTrailer } from "@/lib/api/trailers";
+import { loadFreshTitles, loadReturningSoon, loadReturningTrailer, resolveTrailer } from "@/lib/api/trailers";
 import type { NormalizedShow } from "@/lib/api/types";
 import { deviceStorage } from "@/lib/auth/token-storage";
 import { forYouFetchers } from "@/lib/recommendations/fetchers";
@@ -10,6 +10,13 @@ import { TrailerFeed, type TrailerFeedSnapshot } from "@/lib/trailers/feed";
 import { pace } from "@/lib/trailers/pace";
 import { createPersonalTrailerSource } from "@/lib/trailers/personal";
 import { trailerTitleKey } from "@/lib/trailers/types";
+import {
+  RETURNING_STORAGE_KEY,
+  createReturningShows,
+  decodeReturning,
+  encodeReturning,
+  type ReturningMemo,
+} from "@/lib/trailers/returning";
 import {
   SEEN_TRAILERS_STORAGE_KEY,
   dayNumber,
@@ -32,6 +39,7 @@ export type TrailerFeedStatus = "loading" | "ready" | "empty" | "error";
 export function useTrailerFeed() {
   const taste = useTasteProfile();
   const [seen, setSeen] = useState<Map<string, number> | null>(null);
+  const returningMemo = useRef<ReturningMemo>(new Map());
   const [snapshot, setSnapshot] = useState(EMPTY);
   const feed = useRef<TrailerFeed | null>(null);
   const wanted = useRef(FIRST_BATCH);
@@ -39,12 +47,12 @@ export function useTrailerFeed() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.resolve(deviceStorage.getItem(SEEN_TRAILERS_STORAGE_KEY))
-      .then((text) => decodeSeenTrailers(text, Date.now()))
-      .catch(() => new Map<string, number>())
-      .then((stored) => {
-        if (!cancelled) setSeen(stored);
-      });
+    const stored = (key: string) => Promise.resolve(deviceStorage.getItem(key)).catch(() => null);
+    void Promise.all([stored(SEEN_TRAILERS_STORAGE_KEY), stored(RETURNING_STORAGE_KEY)]).then(([seenText, returningText]) => {
+      if (cancelled) return;
+      returningMemo.current = decodeReturning(returningText, dayNumber(Date.now()));
+      setSeen(decodeSeenTrailers(seenText, Date.now()));
+    });
     return () => {
       cancelled = true;
     };
@@ -74,11 +82,21 @@ export function useTrailerFeed() {
           animeAllowed: () => false,
         })
       : undefined;
+    const returning = createReturningShows({
+      rows: library,
+      memo: returningMemo.current,
+      seen: new Set(seen.keys()),
+      today: dayNumber(Date.now()),
+      loadAhead: loadReturningSoon,
+      load: loadReturningTrailer,
+      remember: (memo) => void deviceStorage.setItem(RETURNING_STORAGE_KEY, encodeReturning(memo)),
+    });
     const next = new TrailerFeed({
       source: createPersonalTrailerSource({
         fresh: loadFreshTitles,
         ranker,
         tracked,
+        returning,
         swipes: () => reached.current,
       }),
       resolve: resolveTrailer,

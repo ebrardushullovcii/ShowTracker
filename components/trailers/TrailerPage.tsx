@@ -12,6 +12,8 @@ import {
   View,
   useWindowDimensions,
   type GestureResponderEvent,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
 import Animated, {
   Easing,
@@ -25,13 +27,12 @@ import Animated, {
 } from "react-native-reanimated";
 import { TrailerCaption } from "@/components/trailers/TrailerCaption";
 import { TrailerPlayer } from "@/components/trailers/TrailerPlayer";
-import { TrailerRail } from "@/components/trailers/TrailerRail";
+import { PopIcon, TrailerRail } from "@/components/trailers/TrailerRail";
 import { TrailerTimeline } from "@/components/trailers/TrailerTimeline";
-import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { createTrailerClock } from "@/lib/trailers/clock";
-import type { TrailerLayout } from "@/lib/trailers/layout";
+import { FULL_BAR, type TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
@@ -44,6 +45,7 @@ export type TrailerPageActions = {
   search: (item: TrailerFeedItem) => void;
   isGone: (video: TrailerVideo) => Promise<boolean>;
   soundBlocked: () => void;
+  toggleSound: () => void;
   /** Other trailers of the same title, for when the ones at hand cannot be played. */
   alternates: (item: TrailerFeedItem, tried: readonly string[]) => Promise<TrailerVideo[]>;
   /** Artwork and facts for an item that was stored without them. */
@@ -53,6 +55,8 @@ export type TrailerPageActions = {
 type TrailerPageProps = {
   item: TrailerFeedItem;
   layout: TrailerLayout;
+  /** This is the page the swipe came to rest on, playing or not. */
+  landed: boolean;
   /** This is the page on screen and the feed is in view: play. */
   active: boolean;
   /** Keep a player loaded (the page on screen and the one after it). */
@@ -72,17 +76,15 @@ type TrailerPageProps = {
 };
 
 const DOUBLE_TAP_MS = 280;
-/**
- * For its first seconds YouTube's player lays its own title, buttons and logo
- * over the picture, and there is no way to ask it not to. The page spends that
- * time on the title's key art, with the sound already running, and then opens
- * onto a clean picture. A tap opens it sooner.
- */
-const TITLE_CARD_MS = 3900;
-const CONTROLS_MS = 2600;
+/** A start slower than this gets a spinner. Most take about a second. */
+const SLOW_START_MS = 1500;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
-const OPENING = Easing.bezier(0.22, 0.8, 0.24, 1);
+const SETTLE_MS = 420;
+const BURST = 110;
+/** Room for the time line and buttons under a picture that fills a wide screen. */
+const WIDE_FULL_BAR = 64;
+const SETTLING = Easing.bezier(0.22, 0.8, 0.24, 1);
 const web = Platform.OS === "web";
 
 function sized(url: string | undefined, width: "w780" | "w1280") {
@@ -92,6 +94,7 @@ function sized(url: string | undefined, width: "w780" | "w1280") {
 export const TrailerPage = memo(function TrailerPage({
   item: given,
   layout,
+  landed,
   active,
   preload,
   muted,
@@ -141,7 +144,6 @@ export const TrailerPage = memo(function TrailerPage({
   // "video": nothing of this title can be embedded. "player": the player itself did not load.
   const [failure, setFailure] = useState<"video" | "player" | null>(null);
   const [started, setStarted] = useState(false);
-  const [opened, setOpened] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
   const [seek, setSeek] = useState<{ seconds: number } | null>(null);
   const [clock] = useState(createTrailerClock);
@@ -149,12 +151,21 @@ export const TrailerPage = memo(function TrailerPage({
   const video = videos[Math.min(videoIndex, videos.length - 1)];
 
   const wantPlaying = active && !userPaused && !failure;
-  const waiting = useDelayedLoading(wantPlaying && !started);
+  // The page's own still covers the frame until the player says it is playing,
+  // and again when it is paused. A playing video is never covered.
+  const covered = !started || userPaused || failure !== null;
+  const starting = wantPlaying && !started;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_START_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [starting]);
 
-  const rewind = useCallback(() => {
-    setStarted(false);
-    setOpened(false);
-  }, []);
+  const rewind = useCallback(() => setStarted(false), []);
 
   useEffect(() => {
     if (active) return;
@@ -163,12 +174,6 @@ export const TrailerPage = memo(function TrailerPage({
     rewind();
     if (full) onFullChange(false);
   }, [active, full, onFullChange, rewind]);
-
-  useEffect(() => {
-    if (!wantPlaying || !started || opened) return;
-    const timer = setTimeout(() => setOpened(true), TITLE_CARD_MS);
-    return () => clearTimeout(timer);
-  }, [opened, started, wantPlaying]);
 
   const handledSignal = useRef(pauseSignal);
   useEffect(() => {
@@ -210,7 +215,7 @@ export const TrailerPage = memo(function TrailerPage({
           break;
         case "state":
           if (message.state === 1) setStarted(true);
-          // It ended and starts over, and YouTube puts its own cards up: back to ours.
+          // It ended and starts over: back to the still, like any other start.
           else if (message.state === 0) rewind();
           break;
         case "progress":
@@ -240,57 +245,44 @@ export const TrailerPage = memo(function TrailerPage({
   );
 
   // --- Motion -------------------------------------------------------------
-  // 0: the key art covers the page. 1: it has dropped below the picture.
-  const open = useSharedValue(0);
-  const drift = useSharedValue(0);
-  const showPicture = opened && !failure;
+  // 0: the key art covers the page. 1: it has settled under the picture. It
+  // settles as the swipe lands, not when the video starts, so that nothing
+  // moves around the picture once it is playing. A page that has been left
+  // is reset out of sight.
+  const settle = useSharedValue(0);
   useEffect(() => {
-    open.value = withTiming(showPicture ? 1 : 0, { duration: showPicture ? 620 : 260, easing: OPENING });
-  }, [open, showPicture]);
-  useEffect(() => {
-    // The art is never a still: it leans in slowly while the trailer gets going.
-    drift.value = active && !reduceMotion ? withTiming(1, { duration: 7000, easing: Easing.out(Easing.quad) }) : withTiming(0, { duration: 300 });
-  }, [active, drift, reduceMotion]);
-
+    settle.value = landed
+      ? withTiming(1, { duration: reduceMotion ? 0 : SETTLE_MS, easing: SETTLING })
+      : withDelay(SETTLE_MS, withTiming(0, { duration: 0 }));
+  }, [landed, reduceMotion, settle]);
   const posterStyle = useAnimatedStyle(() => {
-    const closed = 1 - open.value;
-    if (reduceMotion) return { transform: [{ translateY: showPicture ? 0 : -poster.top }, { scale: showPicture ? 1 : poster.coverScale }] };
-    return {
-      transform: [
-        { translateY: -poster.top * closed },
-        { scale: 1 + (poster.coverScale - 1 + 0.05 * drift.value) * closed },
-      ],
-    };
-  }, [poster.coverScale, poster.top, reduceMotion, showPicture]);
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: 1 - open.value,
-    transform: [{ scale: 1 + 0.03 * drift.value }],
-  }));
-  const openStyle = useAnimatedStyle(() => ({ opacity: open.value }));
+    const away = 1 - settle.value;
+    return { transform: [{ translateY: -poster.top * away }, { scale: 1 + (poster.coverScale - 1) * away }] };
+  }, [poster.coverScale, poster.top]);
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - settle.value }));
+  const settledStyle = useAnimatedStyle(() => ({ opacity: settle.value }));
 
+  const cover = useSharedValue(1);
+  useEffect(() => {
+    cover.value = withTiming(covered ? 1 : 0, { duration: covered ? 100 : 180 });
+  }, [cover, covered]);
+  const coverStyle = useAnimatedStyle(() => ({ opacity: cover.value }));
   const paused = useSharedValue(0);
   useEffect(() => {
     paused.value = withTiming(active && userPaused ? 1 : 0, { duration: 160 });
   }, [active, paused, userPaused]);
-  const pausedStyle = useAnimatedStyle(() => ({ opacity: paused.value, transform: [{ scale: 1.25 - 0.25 * paused.value }] }));
-  const stillStyle = useAnimatedStyle(() => ({ opacity: paused.value }));
+  const pausedStyle = useAnimatedStyle(() => ({ opacity: paused.value }));
+  const playStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1.25 - 0.25 * paused.value }] }));
 
   const [burst, setBurst] = useState<{ x: number; y: number; tilt: number } | null>(null);
   const burstScale = useSharedValue(0);
   const burstFade = useSharedValue(0);
   const burstStyle = useAnimatedStyle(() => ({
     opacity: burstFade.value,
-    transform: [{ translateY: -36 * (1 - burstFade.value) * (burstScale.value > 0.9 ? 1 : 0) }, { scale: burstScale.value }],
+    transform: [{ scale: burstScale.value }],
   }));
 
   // --- Touch --------------------------------------------------------------
-  const [controls, setControls] = useState(true);
-  useEffect(() => {
-    if (!full || !controls || userPaused) return;
-    const timer = setTimeout(() => setControls(false), CONTROLS_MS);
-    return () => clearTimeout(timer);
-  }, [controls, full, userPaused]);
-
   const lastTap = useRef(0);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -304,23 +296,22 @@ export const TrailerPage = memo(function TrailerPage({
       lastTap.current = 0;
       if (singleTap.current) clearTimeout(singleTap.current);
       const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number };
-      setBurst({
-        x: point.locationX ?? point.offsetX ?? width / 2,
-        y: point.locationY ?? point.offsetY ?? height / 2,
-        tilt: (full && turnsOver ? 90 : 0) + (Math.random() * 30 - 15),
-      });
-      burstFade.value = withSequence(withTiming(1, { duration: 60 }), withDelay(420, withTiming(0, { duration: 260 })));
-      burstScale.value = withSequence(withTiming(0.5, { duration: 0 }), withSpring(1, { stiffness: 380, damping: 13, mass: 0.6 }));
+      const x = point.locationX ?? point.offsetX ?? width / 2;
+      const y = point.locationY ?? point.offsetY ?? height / 2;
+      const onPicture = y < frame.top + frame.height && x >= frame.left && x <= frame.left + frame.width;
+      // The heart lands under the finger, or just below the picture for a tap on
+      // it. Full screen and wide pages have no room there: their button answers.
+      if (!full && !(theatre && onPicture)) {
+        setBurst({ x, y: onPicture ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 });
+        burstFade.value = withSequence(withTiming(1, { duration: 60 }), withDelay(420, withTiming(0, { duration: 260 })));
+        burstScale.value = withSequence(withTiming(0.5, { duration: 0 }), withSpring(1, { stiffness: 380, damping: 13, mass: 0.6 }));
+      }
       if (video) actions.like(item, video, true);
       return;
     }
     lastTap.current = now;
     singleTap.current = setTimeout(() => {
-      if (failure) return;
-      if (full) setControls((visible) => !visible);
-      else if (!opened && !userPaused) {
-        if (started) setOpened(true);
-      } else setUserPaused((value) => !value);
+      if (!failure) setUserPaused((value) => !value);
     }, DOUBLE_TAP_MS);
   };
 
@@ -377,8 +368,6 @@ export const TrailerPage = memo(function TrailerPage({
   const turnsOver = height > width;
   const page = useRef<View>(null);
   const enterFull = () => {
-    setControls(true);
-    setOpened(true);
     if (web && !turnsOver) {
       const node = page.current as unknown as HTMLElement | null;
       const asked = node?.requestFullscreen ? node.requestFullscreen() : Promise.reject(new Error("Unsupported"));
@@ -425,10 +414,37 @@ export const TrailerPage = memo(function TrailerPage({
     };
   }, [full, leaveFull, onFullChange]);
 
+  const spaceWidth = browserFull ? viewport.width : width;
+  const spaceHeight = browserFull ? viewport.height : height;
+  const wideFull = Math.min(spaceWidth, Math.max(0, spaceHeight - WIDE_FULL_BAR) * (16 / 9));
   const fullBox = turnsOver
     ? { ...layout.turned, transform: [{ rotate: "90deg" as const }] }
-    : { left: 0, top: 0, width: browserFull ? viewport.width : width, height: browserFull ? viewport.height : height };
+    : { left: (spaceWidth - wideFull) / 2, top: 0, width: wideFull, height: (wideFull * 9) / 16 };
   const frameBox = full ? fullBox : frame;
+
+  const sideways = turnsOver ? { transform: [{ rotate: "90deg" as const }] } : undefined;
+  const fullButtons = (
+    <>
+      <IconButton
+        icon={muted ? "volume-mute" : "volume-high"}
+        label={muted ? "Turn trailer sound on" : "Turn trailer sound off"}
+        style={sideways}
+        onPress={actions.toggleSound}
+      />
+      {video ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={liked ? `Remove like from ${show.title}` : `Like the ${show.title} trailer`}
+          accessibilityState={{ selected: liked }}
+          onPress={() => actions.like(item, video, !liked)}
+          style={[{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }, sideways]}
+        >
+          <PopIcon icon="heart" on={liked} size={26} />
+        </Pressable>
+      ) : null}
+      <IconButton icon="contract" label="Leave full screen" style={sideways} onPress={leaveFull} />
+    </>
+  );
 
   const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
   const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
@@ -474,15 +490,20 @@ export const TrailerPage = memo(function TrailerPage({
             onMessage={handleMessage}
           />
         ) : null}
-        {/* YouTube fills a paused picture with suggestions. Show the title's own still instead. */}
-        <Animated.View style={[StyleSheet.absoluteFill, stillStyle]}>
+        <Animated.View style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
           {backdropUrl ? (
             <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
           ) : null}
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.4)" }]} />
-        </Animated.View>
-        <Animated.View style={[styles.center, pausedStyle]}>
-          <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
+          <Animated.View style={[styles.center, styles.dim, pausedStyle]}>
+            <Animated.View style={playStyle}>
+              <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
+            </Animated.View>
+          </Animated.View>
+          {slow ? (
+            <View style={styles.center}>
+              <ActivityIndicator color="#fafafa" />
+            </View>
+          ) : null}
         </Animated.View>
       </View>
 
@@ -507,7 +528,7 @@ export const TrailerPage = memo(function TrailerPage({
                 <Image accessible={false} source={{ uri: posterUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
               ) : null}
             </Animated.View>
-            <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: poster.top, height: 96 }, openStyle]}>
+            <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: poster.top, height: 96 }, settledStyle]}>
               <LinearGradient colors={["#000000", "#00000080", "#00000000"]} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
             </Animated.View>
           </>
@@ -525,15 +546,9 @@ export const TrailerPage = memo(function TrailerPage({
             />
           )}
 
-          {waiting ? (
-            <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: frame.top, height: frame.height, alignItems: "center", justifyContent: "center" }}>
-              <ActivityIndicator color="#fafafa" />
-            </View>
-          ) : null}
-
           <Animated.View
-            pointerEvents={showPicture ? "box-none" : "none"}
-            style={[{ position: "absolute", left: frame.left, top: frame.top + frame.height, width: frame.width }, openStyle]}
+            pointerEvents="box-none"
+            style={[{ position: "absolute", left: frame.left, top: frame.top + frame.height, width: frame.width }, settledStyle]}
           >
             <TrailerTimeline clock={clock} width={frame.width} onSeek={seekTo}>
               <IconButton icon="expand" label="Full screen" onPress={enterFull} />
@@ -593,35 +608,38 @@ export const TrailerPage = memo(function TrailerPage({
         </>
       )}
 
-      {full ? (
-        <View pointerEvents="box-none" style={[{ position: "absolute" }, fullBox]}>
-          {controls || userPaused ? (
-            <>
-              <LinearGradient pointerEvents="none" colors={["#000000b3", "#00000000", "#00000000", "#000000cc"]} locations={[0, 0.3, 0.65, 1]} style={StyleSheet.absoluteFill} />
-              <View pointerEvents="box-none" className="flex-row items-center gap-1 px-2 pt-2">
-                <IconButton icon="close" label="Leave full screen" onPress={leaveFull} />
-                <Text className="flex-1 text-[15px] font-title text-white" numberOfLines={1}>{show.title}</Text>
+      {full && turnsOver ? (
+        <>
+          {/* Only over a paused picture. While it plays, the buttons are in the row past its end. */}
+          {userPaused ? (
+            <View pointerEvents="box-none" style={[{ position: "absolute" }, fullBox]}>
+              <Text className="px-5 pt-4 text-[17px] font-title text-white" style={styles.iconShadow} numberOfLines={1}>
+                {show.title}
+              </Text>
+              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: 0 }}>
+                <TrailerTimeline clock={clock} width={fullBox.width - 48} onSeek={seekTo} />
               </View>
-              <View pointerEvents="box-none" style={styles.center}>
-                {userPaused ? null : <IconButton icon="pause" size={40} label="Pause trailer" onPress={() => setUserPaused(true)} />}
-                {userPaused ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel="Play trailer" onPress={() => setUserPaused(false)} style={{ width: 110, height: 110 }} />
-                ) : null}
-              </View>
-              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: 4 }}>
-                <TrailerTimeline clock={clock} width={fullBox.width - 48} onSeek={seekTo}>
-                  <IconButton icon="contract" label="Leave full screen" onPress={leaveFull} />
-                </TrailerTimeline>
-              </View>
-            </>
+            </View>
           ) : null}
+          <View
+            className="flex-row items-center justify-between px-2"
+            style={{ position: "absolute", left: 0, right: 0, top: layout.turnedBar, height: FULL_BAR }}
+          >
+            {fullButtons}
+          </View>
+        </>
+      ) : full ? (
+        <View style={{ position: "absolute", left: 24, width: spaceWidth - 48, top: fullBox.height }}>
+          <TrailerTimeline clock={clock} width={spaceWidth - 48} onSeek={seekTo}>
+            {fullButtons}
+          </TrailerTimeline>
         </View>
       ) : null}
 
       {burst ? (
-        <View pointerEvents="none" style={{ position: "absolute", left: burst.x - 55, top: burst.y - 80, transform: [{ rotate: `${burst.tilt}deg` }] }}>
+        <View pointerEvents="none" style={{ position: "absolute", left: burst.x - BURST / 2, top: burst.y - BURST / 2, transform: [{ rotate: `${burst.tilt}deg` }] }}>
           <Animated.View style={burstStyle}>
-            <Ionicons name="heart" size={110} color="#ef4444" style={styles.iconShadow} />
+            <Ionicons name="heart" size={BURST} color="#ef4444" style={styles.iconShadow} />
           </Animated.View>
         </View>
       ) : null}
@@ -633,15 +651,25 @@ function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as Partial<T>;
 }
 
-function IconButton({ icon, label, size = 21, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; size?: number; onPress: () => void }) {
+function IconButton({
+  icon,
+  label,
+  style,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  style?: StyleProp<ViewStyle>;
+  onPress: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={({ pressed }) => ({ minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}
+      style={({ pressed }) => [{ minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 }, style]}
     >
-      <Ionicons name={icon} size={size} color="#fafafa" style={styles.iconShadow} />
+      <Ionicons name={icon} size={21} color="#fafafa" style={styles.iconShadow} />
     </Pressable>
   );
 }
@@ -664,6 +692,8 @@ const styles = StyleSheet.create({
   wash: { position: "absolute", top: "-10%", left: "-10%", width: "120%", height: "120%", opacity: 0.4 },
   frame: { position: "absolute", overflow: "hidden", backgroundColor: "#000" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
+  black: { backgroundColor: "#000" },
+  dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   hidden: { opacity: 0 },
   iconShadow: { textShadowColor: "rgba(0,0,0,0.5)", textShadowRadius: 10, textShadowOffset: { width: 0, height: 1 } },
 });

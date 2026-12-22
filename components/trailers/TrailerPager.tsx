@@ -32,7 +32,7 @@ export type TrailerPagerHandle = { scrollToTop: () => void };
 type TrailerPagerProps = {
   items: TrailerFeedItem[];
   size: { width: number; height: number };
-  chrome: { top: number; bottom: number };
+  chrome: { top: number; bottom: number; inset: number };
   /** The pager is the view being looked at. Players stay loaded while it is. */
   visible: boolean;
   /** The screen is in front and the app is active: the page on screen plays. */
@@ -112,8 +112,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
   const layout = useMemo(
-    () => getTrailerLayout({ width, height, top: chrome.top, bottom: chrome.bottom }),
-    [chrome.bottom, chrome.top, height, width]
+    () => getTrailerLayout({ width, height, ...chrome }),
+    [chrome, height, width]
   );
   const pages = items.length + (tail === "none" ? 0 : 1);
 
@@ -283,6 +283,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     <TrailerPage
       item={item}
       layout={layout}
+      landed={page === index}
       active={playing && page === index}
       preload={visible && (page === index || page === index + 1)}
       muted={muted}

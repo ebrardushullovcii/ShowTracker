@@ -14,6 +14,25 @@ const TRACKED_LABEL: Record<TrackedTitleState, string> = {
 const ON = "#ef4444";
 const OFF = "#ffffff";
 
+/** An icon that fills and kicks when it turns on. That is the whole confirmation. */
+export function PopIcon({ icon, on, size }: { icon: keyof typeof Ionicons.glyphMap; on: boolean; size: number }) {
+  const reduce = useReducedMotion();
+  const pop = useSharedValue(1);
+  const before = useRef(on);
+  useEffect(() => {
+    if (on && !before.current && !reduce) {
+      pop.value = withSequence(withTiming(1.35, { duration: 110 }), withSpring(1, { stiffness: 320, damping: 11, mass: 0.6 }));
+    }
+    before.current = on;
+  }, [on, pop, reduce]);
+  const popStyle = useAnimatedStyle(() => ({ transform: [{ scale: pop.value }] }));
+  return (
+    <Animated.View style={popStyle}>
+      <Ionicons name={icon} size={size} color={on ? ON : OFF} style={shadow} />
+    </Animated.View>
+  );
+}
+
 function RailButton({
   icon,
   label,
@@ -32,17 +51,6 @@ function RailButton({
   onPress: () => void;
 }) {
   const press = usePressMotion(0.86);
-  const reduce = useReducedMotion();
-  const pop = useSharedValue(1);
-  const before = useRef(on);
-  useEffect(() => {
-    // The icon itself says it worked: it fills and kicks. No message needed.
-    if (on && !before.current && !reduce) {
-      pop.value = withSequence(withTiming(1.35, { duration: 110 }), withSpring(1, { stiffness: 320, damping: 11, mass: 0.6 }));
-    }
-    before.current = on;
-  }, [on, pop, reduce]);
-  const popStyle = useAnimatedStyle(() => ({ transform: [{ scale: pop.value }] }));
 
   return (
     <Pressable
@@ -56,13 +64,9 @@ function RailButton({
       style={{ width: 60, alignItems: "center" }}
     >
       <Animated.View style={press.style}>
-        <Animated.View style={[{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }, popStyle]}>
-          {busy ? (
-            <ActivityIndicator color="#fafafa" />
-          ) : (
-            <Ionicons name={icon} size={33} color={on ? ON : OFF} style={shadow} />
-          )}
-        </Animated.View>
+        <View style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
+          {busy ? <ActivityIndicator color="#fafafa" /> : <PopIcon icon={icon} on={on} size={33} />}
+        </View>
       </Animated.View>
       <Text className="mt-0.5 text-[12px] font-label text-white" style={shadow} numberOfLines={1}>
         {label}

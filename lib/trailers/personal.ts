@@ -2,6 +2,7 @@ import type { NormalizedShow } from "../api/types";
 import { candidateKey, type Bucket, type ForYouItem, type ForYouRound, type SourceCandidate } from "../recommendations/session";
 import type { TrackedTitleState } from "./candidates";
 import type { TrailerCandidateSource } from "./feed";
+import type { ReturningShows } from "./returning";
 import { trailerTitleKey, type TrailerCandidate } from "./types";
 
 /** New, upcoming and trending titles: one list per kind, most talked about first. */
@@ -19,6 +20,8 @@ export type PersonalSourceOptions = {
   ranker?: TasteRanker;
   /** What the library already holds, keyed like feed items. */
   tracked: ReadonlyMap<string, TrackedTitleState>;
+  /** New seasons of shows the viewer watches. */
+  returning?: ReturningShows;
   /**
    * How far the viewer has come, counted in swipes. Arriving loads only what
    * the first few trailers need; the rest starts as they show they are staying.
@@ -31,13 +34,19 @@ export type PersonalSourceOptions = {
 const FIRST_SET = 36;
 const NEXT_SET = 18;
 const FIRST_PAGE = 6;
-const PAGE = 9;
+// Small, so that what is found while the viewer swipes comes up soon.
+const PAGE = 3;
 /** One of the engine's own picks after this many fresh titles. */
 const FRESH_PER_PICK = 2;
 /** Below this a title has a thread to the library but not a case for itself. */
 const GOOD_FIT = 0.09;
 /** Good fits in hand below this: rank more, before they are needed. */
-const LOW_STOCK = 6;
+const LOW_STOCK = 4;
+/** A new season can be the third trailer, and after that there are four others between two of them. */
+const FIRST_RETURNING = 2;
+/** Looking for them waits for a second swipe. One found on an earlier visit does not. */
+const SEARCH_FROM_SWIPE = 2;
+const RETURNING_EVERY = 5;
 /** Most visits are over by the third trailer. The engine's round is for the ones that are not. */
 const ROUND_FROM_SWIPE = 3;
 const UNRANKED_PER_PAGE = 12;
@@ -68,7 +77,7 @@ function withReason(item: ForYouItem, tracked: ReadonlyMap<string, TrackedTitleS
  * there: no page waits for them while there is anything else to show. Fresh titles nobody with this taste
  * watches are kept back until everything better has been shown.
  */
-export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = () => Infinity }: PersonalSourceOptions): TrailerCandidateSource {
+export function createPersonalTrailerSource({ fresh, ranker, tracked, returning, swipes = () => Infinity }: PersonalSourceOptions): TrailerCandidateSource {
   const known = new Set<string>();
   let listPage = 1;
   let listsDone = false;
@@ -79,6 +88,12 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = (
   const buzz = new Map<string, number>();
   const recentKinds: Bucket[] = [];
   let picksDone = !ranker;
+  let given = 0;
+  /** The next new season goes here, or as soon after it as there is one. */
+  let returningDue = FIRST_RETURNING;
+  /** Of those, how many were discoveries rather than new seasons. */
+  let found = 0;
+  const offered = new Set<string>();
   let setSize = FIRST_SET;
   let ranking: Promise<void> | null = null;
   let round: Promise<void> | null = null;
@@ -94,7 +109,7 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = (
   };
 
   const startRound = (taste: TasteRanker) => {
-    if (round || picksDone || picks.length >= PAGE / (FRESH_PER_PICK + 1)) return;
+    if (round || picksDone || picks.length >= PAGE) return;
     round = taste
       .nextRound()
       .catch(() => null)
@@ -175,13 +190,31 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = (
 
   const goodFits = () => ranked.filter((entry) => entry.score >= GOOD_FIT).length;
 
+  const takeReturning = (): TrailerCandidate | undefined => {
+    for (let item = returning?.ready.shift(); item; item = returning?.ready.shift()) {
+      if (offered.has(item.key)) continue;
+      offered.add(item.key);
+      return { show: item.show, ready: item };
+    }
+    return undefined;
+  };
+
   const takeGood = (size: number) => {
     const items: TrailerCandidate[] = [];
     while (items.length < size) {
-      const pickIsDue = items.length % (FRESH_PER_PICK + 1) === FRESH_PER_PICK;
+      const season = given >= returningDue ? takeReturning() : undefined;
+      if (season) {
+        items.push(season);
+        returningDue = given + RETURNING_EVERY;
+        given += 1;
+        continue;
+      }
+      const pickIsDue = found % (FRESH_PER_PICK + 1) === FRESH_PER_PICK;
       const next = (pickIsDue ? picks.shift() : undefined) ?? takeFresh() ?? picks.shift();
       if (!next) break;
       items.push(next.candidate);
+      given += 1;
+      found += 1;
       recentKinds.push(next.bucket);
       if (recentKinds.length > SAME_KIND_WINDOW) recentKinds.shift();
     }
@@ -204,7 +237,10 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = (
       }
 
       const size = page > 1 ? PAGE : FIRST_PAGE;
+      // One a previous visit found can make the first page, if it is there in time.
+      if (page === 1) void returning?.recall();
       if (page > 1) {
+        if (swipes() >= SEARCH_FROM_SWIPE) void returning?.search();
         if (swipes() >= ROUND_FROM_SWIPE) startRound(ranker);
         // Its failure is only news once the titles are needed, and then it is asked for again.
         if (swipes() > 0 && goodFits() < LOW_STOCK + size && canRank()) rankMore(ranker).catch(() => {});
@@ -221,6 +257,10 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, swipes = (
       // Weak fits, then titles with no tie to the library at all.
       if (!items.length) items = ranked.splice(0, size).map(({ candidate }) => candidate);
       if (!items.length) items = leftovers.splice(0, size);
+      if (!items.length) {
+        const season = takeReturning();
+        if (season) items = [season];
+      }
       // Nothing left but the engine's own picks.
       if (!items.length && !picksDone) {
         startRound(ranker);

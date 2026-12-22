@@ -2,12 +2,16 @@ import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { releaseLabel } from "@/lib/trailers/layout";
-import type { TrailerFeedItem, TrailerReason } from "@/lib/trailers/types";
+import type { TrailerFeedItem, TrailerReason, TrailerReturn } from "@/lib/trailers/types";
 
 function reasonText({ title, relation }: TrailerReason) {
   if (relation === "favorite") return `Because ${title} is a favorite`;
   if (relation === "planned") return `Because ${title} is on your list`;
   return `Because you watched ${title}`;
+}
+
+function returningText({ season }: TrailerReturn) {
+  return season ? "New season of a show you watch" : "New episodes of a show you watch";
 }
 
 function runtimeLabel(minutes: number | undefined) {
@@ -17,7 +21,8 @@ function runtimeLabel(minutes: number | undefined) {
 
 /** Why this title, its own logo, what it is, and what it is about. Opens the title's page. */
 export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFeedItem; wide: boolean; width: number; onOpen: () => void }) {
-  const { show, art, reason } = item;
+  const { show, art, reason, returning } = item;
+  const why = returning ? returningText(returning) : reason ? reasonText(reason) : null;
   const [logoFailed, setLogoFailed] = useState(false);
   const logo = logoFailed ? undefined : art?.logo;
   const maxWidth = Math.min(width, wide ? 340 : 250);
@@ -25,8 +30,10 @@ export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFee
   const logoWidth = logo ? Math.min(maxWidth, maxHeight * logo.aspect) : 0;
 
   const meta = [
-    show.mediaType === "movie" ? "Movie" : "Series",
-    releaseLabel(show.firstAired, Date.now(), show.mediaType),
+    returning ? (returning.season ? `Season ${returning.season}` : null) : show.mediaType === "movie" ? "Movie" : "Series",
+    returning
+      ? releaseLabel(returning.airs, Date.now(), "returning")
+      : releaseLabel(show.firstAired, Date.now(), show.mediaType === "movie" ? "movie" : "tv"),
     typeof show.rating === "number" && show.rating > 0 ? `★ ${show.rating.toFixed(1)}` : null,
     show.mediaType === "movie" ? runtimeLabel(item.runtimeMinutes) : null,
     show.genres?.[0] ?? null,
@@ -36,15 +43,15 @@ export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFee
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={`${show.title}. ${reason ? `${reasonText(reason)}. ` : ""}Open details`}
+      accessibilityLabel={`${show.title}. ${why ? `${why}. ` : ""}Open details`}
       onPress={onOpen}
       style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}
     >
-      {reason ? (
+      {why ? (
         <View className="mb-2.5 flex-row items-start gap-1.5">
-          <Ionicons name="sparkles" size={13} color="#fbbf24" style={{ marginTop: 3 }} />
+          <Ionicons name={returning ? "tv" : "sparkles"} size={13} color={returning ? "#ef4444" : "#fbbf24"} style={{ marginTop: 3 }} />
           <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
-            {reasonText(reason)}
+            {why}
           </Text>
         </View>
       ) : null}
