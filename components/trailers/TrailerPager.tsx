@@ -14,12 +14,21 @@ import {
   Image,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   View,
   type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ScrollViewProps,
 } from "react-native";
+import {
+  useAnimatedReaction,
+  useAnimatedRef,
+  useScrollOffset,
+  useSharedValue,
+  type AnimatedRef,
+} from "react-native-reanimated";
 import { BrandLoader } from "@/components/BrandLoader";
 import { TrailerPage, type TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
@@ -77,6 +86,21 @@ function isTyping(target: EventTarget | null) {
   return !!element && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
 }
 
+/** The list's own scroller, which the pages' motion follows as well. */
+const PagerScrollView = forwardRef<ScrollView, ScrollViewProps & { scroller: AnimatedRef<ScrollView> }>(
+  function PagerScrollView({ scroller, ...props }, ref) {
+    const attach = useCallback(
+      (node: ScrollView | null) => {
+        if (node) scroller(node);
+        if (typeof ref === "function") ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref, scroller]
+    );
+    return <ScrollView {...props} ref={attach} />;
+  }
+);
+
 export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(function TrailerPager(
   {
     feed = "",
@@ -108,6 +132,21 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const setIndex = useCallback((next: number) => setPlace({ feed, index: next }), [feed]);
   const current = useRef(startIndex);
   const { width, height } = size;
+  const scroller = useAnimatedRef<ScrollView>();
+  const offset = useSharedValue(startIndex * height);
+  useScrollOffset(scroller, offset);
+  /** The page the feed last came to rest on. */
+  const rested = useSharedValue(startIndex);
+  useAnimatedReaction(
+    () => offset.value / height,
+    (at) => {
+      if (Math.abs(at - Math.round(at)) < AT_REST) rested.value = Math.round(at);
+    },
+    [height]
+  );
+  const renderScroller = useCallback((props: ScrollViewProps) => <PagerScrollView {...props} scroller={scroller} />, [scroller]);
+  /** A finger is moving the page. Until it lets go nothing is decided, and the trailer they are on goes on. */
+  const dragging = useRef(false);
   const swiped = useRef(false);
   const resting = useRef(true);
   const refused = useRef<TrailerFeedItem[]>([]);
@@ -122,6 +161,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     resting.current = true;
     refused.current = [];
     setIndex(startIndex);
+    rested.value = startIndex;
+    offset.value = startIndex * height;
     list.current?.scrollToOffset({ offset: startIndex * height, animated: false });
     // Only the moment another list takes over matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -207,7 +248,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     if (next !== current.current) {
       current.current = next;
       swiped.current = true;
-      setIndex(next);
+      if (!dragging.current) setIndex(next);
     }
     resting.current = Math.abs(event.nativeEvent.contentOffset.y - next * height) < height * AT_REST;
     if (resting.current) refused.current.splice(0).forEach(handleUnplayable);
@@ -217,15 +258,27 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // anything gentler. A short, unhurried swipe was meant to turn the page too.
   const dragFrom = useRef(0);
   const handleDragStart = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    dragging.current = true;
     dragFrom.current = Math.round(event.nativeEvent.contentOffset.y / height);
   };
   const handleDragEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    dragging.current = false;
     const { contentOffset, targetContentOffset, velocity } = event.nativeEvent;
-    const moved = contentOffset.y - dragFrom.current * height;
-    const springsBack = Math.round((targetContentOffset ?? contentOffset).y / height) === dragFrom.current;
+    const from = dragFrom.current;
+    if (Platform.OS !== "ios" || !targetContentOffset) {
+      setIndex(current.current);
+      return;
+    }
+    const moved = contentOffset.y - from * height;
+    // However hard the flick, it turns one page.
+    let to = from + Math.max(-1, Math.min(1, Math.round(targetContentOffset.y / height) - from));
     // Moving the other way as the finger lifts takes the swipe back.
-    if (!springsBack || Math.abs(moved) < SWIPE_MIN || (velocity?.y ?? 0) * moved < 0) return;
-    goTo(dragFrom.current + Math.sign(moved));
+    if (to === from && Math.abs(moved) >= SWIPE_MIN && (velocity?.y ?? 0) * moved >= 0) {
+      to = from + Math.sign(moved);
+      goTo(to);
+    }
+    // It is known where this ends, so that trailer starts while its page is still arriving.
+    setIndex(Math.max(0, Math.min(pages - 1, to)));
   };
 
   // A mouse wheel notch is far less than a page, so scroll snapping alone
@@ -281,6 +334,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       clearTimeout(restore);
       hold();
       from = Math.round(node.scrollTop / node.clientHeight) * node.clientHeight;
+      dragging.current = true;
     };
     const onMove = () => {
       if (from === null) return;
@@ -292,6 +346,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     };
     const onEnd = () => {
       from = null;
+      dragging.current = false;
+      setIndex(current.current);
       clearTimeout(restore);
       restore = setTimeout(hold, WHEEL_STEP_MS);
     };
@@ -302,12 +358,13 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     return () => {
       clearTimeout(restore);
       hold();
+      dragging.current = false;
       node.removeEventListener("touchstart", onStart);
       node.removeEventListener("scroll", onMove);
       node.removeEventListener("touchend", onEnd);
       node.removeEventListener("touchcancel", onEnd);
     };
-  }, [full, visible]);
+  }, [full, setIndex, visible]);
 
   const [held, setHeld] = useState(false);
   const [pauseSignal, setPauseSignal] = useState(0);
@@ -329,6 +386,9 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     <TrailerPage
       item={item}
       layout={layout}
+      place={page}
+      offset={offset}
+      rested={rested}
       landed={page === index}
       active={playing && page === index}
       preload={visible && loaded.includes(page)}
@@ -401,6 +461,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
             <TrailerPlayers stage={stage} items={items} index={index} layout={layout} full={full} muted={muted} />
           ) : null
         }
+        renderScrollComponent={renderScroller}
         getItemLayout={(_, page) => ({ length: height, offset: height * page, index: page })}
         ListFooterComponent={tailPage}
         initialScrollIndex={startIndex > 0 ? startIndex : undefined}
@@ -409,8 +470,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         disableIntervalMomentum
         decelerationRate="fast"
         onScroll={handleScroll}
-        onScrollBeginDrag={Platform.OS === "ios" ? handleDragStart : undefined}
-        onScrollEndDrag={Platform.OS === "ios" ? handleDragEnd : undefined}
+        onScrollBeginDrag={Platform.OS === "web" ? undefined : handleDragStart}
+        onScrollEndDrag={Platform.OS === "web" ? undefined : handleDragEnd}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         scrollsToTop={false}

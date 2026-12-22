@@ -16,16 +16,17 @@ import {
   type ViewStyle,
 } from "react-native";
 import Animated, {
-  Easing,
   FadeIn,
   FadeOut,
   useAnimatedStyle,
+  useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withDelay,
   withSequence,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import { TrailerCaption } from "@/components/trailers/TrailerCaption";
 import { PICTURE_IS_BARE, TrailerPlayer } from "@/components/trailers/TrailerPlayer";
@@ -60,6 +61,11 @@ export type TrailerPageActions = {
 type TrailerPageProps = {
   item: TrailerFeedItem;
   layout: TrailerLayout;
+  /** Its place in the feed, and how far the feed is scrolled. */
+  place: number;
+  offset: SharedValue<number>;
+  /** The place of the page the feed last came to rest on. */
+  rested: SharedValue<number>;
   /** This is the page the swipe came to rest on, playing or not. */
   landed: boolean;
   /** This is the page on screen and the feed is in view: play. */
@@ -98,11 +104,17 @@ const SILENT_RETRY_MS = 4000;
 const HAND_OVER_MS = 8000;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
-const SETTLE_MS = 420;
+/** The key art covers a page until this much of it is on screen. From there on it makes way, with the page. */
+const COVERED_UNTIL = 0.3;
+/** The time line comes in over the last stretch, once the art is clear of its place. */
+const LINES_FROM = 0.85;
+/** The very first page has no swipe to follow. */
+const INTRO_MS = 420;
+/** A swipe has carried a page off the screen by then. */
+const GONE_MS = 500;
 const BURST = 110;
 /** Room for the time line and buttons under a picture that fills a wide screen. */
 const WIDE_FULL_BAR = 64;
-const SETTLING = Easing.bezier(0.22, 0.8, 0.24, 1);
 const web = Platform.OS === "web";
 
 function sized(url: string | undefined, width: "w780" | "w1280") {
@@ -112,6 +124,9 @@ function sized(url: string | undefined, width: "w780" | "w1280") {
 export const TrailerPage = memo(function TrailerPage({
   item: given,
   layout,
+  place,
+  offset,
+  rested,
   landed,
   active,
   preload,
@@ -228,9 +243,16 @@ export const TrailerPage = memo(function TrailerPage({
     // Leaving a page closes it and forgets a manual pause: coming back plays again.
     setUserPaused(false);
     letGo();
-    // Something opened over the page. The picture waits under it as it is.
-    if (!(PICTURE_IS_BARE && landed && preload)) rewind();
     if (full) onFullChange(false);
+    if (!PICTURE_IS_BARE) {
+      rewind();
+      return;
+    }
+    // Something opened over the page. The picture waits under it as it is.
+    if (landed && preload) return;
+    // A page that is swiped away takes its last picture with it.
+    const timer = setTimeout(rewind, GONE_MS);
+    return () => clearTimeout(timer);
   }, [active, full, landed, letGo, onFullChange, preload, rewind]);
 
   const handledSignal = useRef(pauseSignal);
@@ -352,22 +374,33 @@ export const TrailerPage = memo(function TrailerPage({
   useLayoutEffect(() => () => stage?.set(given.key, null), [given.key, stage]);
 
   // --- Motion -------------------------------------------------------------
-  // 0: the key art covers the page. 1: it has settled under the picture. It
-  // settles as the swipe lands, not when the video starts, so that nothing
-  // moves around the picture once it is playing. A page that has been left
-  // is reset out of sight.
-  const settle = useSharedValue(0);
+  // How far the page has come decides how it looks, and nothing else: on its way
+  // it is the title's key art, and as it comes to rest the art makes way for the
+  // picture. So the art moves with the finger, stays when it stays, and goes the
+  // same way back. It is spread wide enough that on screen it never runs against
+  // the page. The page they were on leaves whole: until they let go, that is the
+  // trailer they are watching.
+  const intro = useSharedValue(reduceMotion || !landed ? 1 : 0);
   useEffect(() => {
-    settle.value = landed
-      ? withTiming(1, { duration: reduceMotion ? 0 : SETTLE_MS, easing: SETTLING })
-      : withDelay(SETTLE_MS, withTiming(0, { duration: 0 }));
-  }, [landed, reduceMotion, settle]);
+    intro.value = withTiming(1, { duration: INTRO_MS });
+  }, [intro]);
+  const shown = useDerivedValue(
+    () => (rested.value === place ? 1 : 1 - Math.min(1, Math.abs(offset.value / height - place))),
+    [height, place]
+  );
+  const settle = useDerivedValue(() => {
+    if (reduceMotion) return 1;
+    const t = Math.min(intro.value, Math.max(0, (shown.value - COVERED_UNTIL) / (1 - COVERED_UNTIL)));
+    return t * t * (3 - 2 * t);
+  }, [reduceMotion]);
   const posterStyle = useAnimatedStyle(() => {
     const away = 1 - settle.value;
     return { transform: [{ translateY: -poster.top * away }, { scale: 1 + (poster.coverScale - 1) * away }] };
   }, [poster.coverScale, poster.top]);
   const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - settle.value }));
-  const settledStyle = useAnimatedStyle(() => ({ opacity: settle.value }));
+  const settledStyle = useAnimatedStyle(() => ({
+    opacity: Math.min(intro.value, Math.max(0, (shown.value - LINES_FROM) / (1 - LINES_FROM))),
+  }));
 
   const cover = useSharedValue(1);
   useEffect(() => {
