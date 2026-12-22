@@ -110,6 +110,8 @@ const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
 /** The key art making way for the picture once a page has arrived: unhurried, with a small bounce at the end. */
 const SETTLE = { mass: 1, stiffness: 85, damping: 12 };
+/** How far it stretches for what the spring goes past its end: a few hundredths of its size. */
+const STRETCH = 0.5;
 /** The time line fades in once the art is in its place, so it never lies across it. */
 const LINE_FROM = 0.97;
 const LINE_MS = 220;
@@ -118,6 +120,14 @@ const WORDS_FADE = { away: [0.35, 0.65, 0.9], left: [1, 0.45, 0] };
 /** How much of the pull each part of a page gives in to. The buttons are the loosest. */
 const GIVE = { line: 0.07, words: 0.15, buttons: 0.24 };
 const GIVE_MAX = 52;
+/**
+ * How far a part is from its place. Takes the value, not the shared value: a
+ * style only follows the shared values it reads itself, not those a helper reads.
+ */
+function give(behind: number, share: number) {
+  "worklet";
+  return Math.max(-GIVE_MAX, Math.min(GIVE_MAX, behind * share));
+}
 /** The picture is a touch larger on its way, and comes to its size as it lands. */
 const PICTURE_ZOOM = 0.08;
 /** A swipe has carried a page off the screen by then. A browser clears up on the same thread it moves things on, so there it waits for the next page to have opened. */
@@ -423,17 +433,16 @@ export const TrailerPage = memo(function TrailerPage({
       if (inPlace !== before) line.value = withTiming(inPlace ? 1 : 0, { duration: inPlace ? LINE_MS : 0 });
     }
   );
-  const give = (share: number) => {
-    "worklet";
-    return reduceMotion ? 0 : Math.max(-GIVE_MAX, Math.min(GIVE_MAX, behind.value * share));
-  };
+  const loose = reduceMotion ? 0 : 1;
   const posterStyle = useAnimatedStyle(() => {
-    const left = 1 - settle.value;
+    const left = Math.max(0, 1 - settle.value);
+    // It bounces by stretching from its upper edge. Moving on past its place, it
+    // would open a gap under the picture.
+    const over = Math.max(0, settle.value - 1);
     return {
       transform: [
         { translateY: -poster.top * left },
-        // The bounce is in where it is, not in its size: smaller, it would not reach the sides.
-        { scale: 1 + (poster.coverScale - 1) * Math.max(0, left) },
+        { scale: 1 + (poster.coverScale - 1) * left + STRETCH * over },
       ],
     };
   }, [poster.coverScale, poster.top]);
@@ -443,10 +452,10 @@ export const TrailerPage = memo(function TrailerPage({
   const backdropStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - settle.value) }));
   const settledStyle = useAnimatedStyle(() => ({
     opacity: line.value,
-    transform: [{ translateY: give(GIVE.line) }],
-  }), [reduceMotion]);
-  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: give(GIVE.words) }] }), [reduceMotion]);
-  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: give(GIVE.buttons) }] }), [reduceMotion]);
+    transform: [{ translateY: loose * give(behind.value, GIVE.line) }],
+  }), [loose]);
+  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
+  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
 
   const cover = useSharedValue(1);
   useEffect(() => {
