@@ -85,7 +85,7 @@ const SWIPE_MIN = 40;
 const AT_REST = 0.02;
 /** No page moves this much of its height between two readings. */
 const LEAP = 0.25;
-/** A leap with nothing after it for this long was real. */
+/** A leap that is not taken back within this long was real. */
 const CONFIRM_MS = 60;
 /** In a browser the next page's player is a page of its own to load. That waits until this page has settled. */
 const AHEAD_AFTER_MS = 700;
@@ -148,32 +148,30 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const scroller = useAnimatedRef<ScrollView>();
   const reported = useSharedValue(startIndex * height);
   useScrollOffset(scroller, reported);
-  // As a finger lifts, a browser can report a place the page never was, for one
-  // frame. A leap is believed once the next reading, or the lack of one, confirms it.
+  // As a finger lifts, a browser can report places the page never was, for a
+  // frame or two. A leap is only believed when it is not taken back.
   const offset = useSharedValue(startIndex * height);
   const doubted = useSharedValue(false);
   const confirming = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const confirmLeap = useCallback(
-    (to: number) => {
-      clearTimeout(confirming.current);
-      confirming.current = setTimeout(() => {
-        if (reported.value === to) offset.value = to;
-      }, CONFIRM_MS);
-    },
-    [offset, reported]
-  );
+  const confirmLeap = useCallback(() => {
+    clearTimeout(confirming.current);
+    confirming.current = setTimeout(() => {
+      if (!doubted.value) return;
+      doubted.value = false;
+      offset.value = reported.value;
+    }, CONFIRM_MS);
+  }, [doubted, offset, reported]);
   useEffect(() => () => clearTimeout(confirming.current), []);
   useAnimatedReaction(
     () => reported.value,
     (now) => {
-      const leap = Math.abs(now - offset.value) > height * LEAP;
-      if (leap && !doubted.value) {
+      if (Math.abs(now - offset.value) <= height * LEAP) {
+        doubted.value = false;
+        offset.value = now;
+      } else if (!doubted.value) {
         doubted.value = true;
-        runOnJS(confirmLeap)(now);
-        return;
+        runOnJS(confirmLeap)();
       }
-      doubted.value = false;
-      offset.value = now;
     },
     [confirmLeap, height]
   );
