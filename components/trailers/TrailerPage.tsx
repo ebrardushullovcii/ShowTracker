@@ -191,7 +191,11 @@ export const TrailerPage = memo(function TrailerPage({
     setBuffering(false);
   }, []);
 
+  // Kept beside the state: a finger can lift before the hold has been drawn.
+  const holding = useRef(false);
   const letGo = useCallback(() => {
+    if (!holding.current) return;
+    holding.current = false;
     setHeld(false);
     onHoldChange(false);
   }, [onHoldChange]);
@@ -200,11 +204,11 @@ export const TrailerPage = memo(function TrailerPage({
     if (active) return;
     // Leaving a page closes it and forgets a manual pause: coming back plays again.
     setUserPaused(false);
-    if (held) letGo();
+    letGo();
     // Something opened over the page. The picture waits under it as it is.
     if (!(PICTURE_IS_BARE && landed && preload)) rewind();
     if (full) onFullChange(false);
-  }, [active, full, held, landed, letGo, onFullChange, preload, rewind]);
+  }, [active, full, landed, letGo, onFullChange, preload, rewind]);
 
   const handledSignal = useRef(pauseSignal);
   useEffect(() => {
@@ -407,6 +411,7 @@ export const TrailerPage = memo(function TrailerPage({
   const canHold = !web && wantPlaying && started;
   const hold = () => {
     selectionFeedback();
+    holding.current = true;
     setHeld(true);
     onHoldChange(true);
   };
@@ -570,7 +575,7 @@ export const TrailerPage = memo(function TrailerPage({
         onPress={handleTap}
         delayLongPress={HOLD_MS}
         onLongPress={canHold ? hold : undefined}
-        onPressOut={held ? letGo : undefined}
+        onPressOut={letGo}
         style={[StyleSheet.absoluteFill, web ? ({ cursor: "default" } as object) : null]}
       />
 
