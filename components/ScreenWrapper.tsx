@@ -1,4 +1,4 @@
-import { Stack, useNavigation, useRouter, useSegments, type Href } from "expo-router";
+import { Stack, useNavigation, useRouter, type Href } from "expo-router";
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { LinearGradient } from "expo-linear-gradient";
 import { HeaderHeightContext } from "@react-navigation/elements";
@@ -189,6 +189,9 @@ function DesktopTitle({ header, offset }: PageContext) {
 // itself. The icon's transparent padding puts the red ink at the 16pt gutter.
 const markSpace = 41;
 const wordmarkSize = 30;
+// UIKit centres its buttons in the top 44 points of the toolbar, which is ten
+// points taller than that since iOS 26. The label shares their line.
+const buttonRow = 44;
 function MobileLabel({ header, progress }: { header: Heading; progress: SharedValue<number> }) {
   const fade = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - progress.value * 2) }));
   return (
@@ -327,7 +330,7 @@ function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset
     return { transform: [{ translateY: (visible - 1) * edgeHeight }] };
   });
   return (
-    <View pointerEvents="none" style={[styles.bar, { top: barTop, height }]}>
+    <View pointerEvents="none" style={[styles.bar, { top: barTop, height: buttonRow }]}>
       <Animated.View style={[styles.bar, { top: -barTop, height: edgeHeight }, edge]}>
         {TitleMaterial ? <TitleMaterial style={StyleSheet.absoluteFill} /> : (
           <LinearGradient
@@ -339,7 +342,9 @@ function NativeBarTitle({ header, offset }: Pick<PageContext, "header" | "offset
       </Animated.View>
       <Animated.View
         onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
-        style={[styles.label, { maxWidth: "72%" }, transition]}
+        // Centres the capitals on the buttons. In their own line they sit a point
+        // too high at the title's size and a point too low at the wordmark's.
+        style={[styles.label, { maxWidth: "72%", top: branded ? -1 : 1 }, transition]}
       >
         <MobileLabel header={header} progress={progress} />
       </Animated.View>
@@ -361,9 +366,11 @@ function NativeTitle({ header, offset }: PageContext) {
   const distance = useDerivedValue(() => Math.max(0, offset.value - restOffset));
   const collapsing = !inline && !backHref && !leftSlot;
   // The top-level tab screens carry the way into Profile, which has no tab on
-  // iPhone. It sits at the far right, after any action the screen has.
-  const [group] = useSegments();
-  const profile = collapsing && group === "(tabs)";
+  // iPhone. It sits at the far right, after any action the screen has. Ask the
+  // navigator rather than the URL, which changes as soon as Profile or a title
+  // opens on top and would pull the button out of a toolbar still in view.
+  const navigation = useNavigation();
+  const profile = collapsing && navigation.getParent()?.getState()?.type === "tab";
   const options = useMemo<NativeStackNavigationOptions>(
     () => ({
       ...(inline ? nativeInlineOptions : nativePageOptions),
@@ -396,6 +403,13 @@ export function ScreenWrapper({ children, className, contentClassName, edges, he
   const nativeBar = header && Platform.OS === "ios";
   const restOffset = usePageTopOffset();
   const offset = useSharedValue(restOffset);
+  // UIKit reports the toolbar's real height just after the first render. A page
+  // that has not scrolled moves with it, or its title starts out part collapsed.
+  const lastRest = useRef(restOffset);
+  useEffect(() => {
+    if (offset.value === lastRest.current) offset.value = restOffset;
+    lastRest.current = restOffset;
+  }, [offset, restOffset]);
   const navigation = useNavigation();
   const flipped = useRef(false);
   const onScrollMount = useCallback(() => {
