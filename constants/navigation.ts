@@ -1,3 +1,12 @@
+import { Platform } from "react-native";
+
+/**
+ * Where Profile opens. It is a tab everywhere except iPhone, whose tab bar has
+ * no room for it: there it is a page over the tabs, reached from the avatar in
+ * the top-right corner. Link to this rather than to "/profile".
+ */
+export const PROFILE_HREF = Platform.OS === "ios" ? "/account" : "/profile";
+
 /** Midnight Pulse - desktop sidebar breakpoint */
 export const DESKTOP_SIDEBAR_BREAKPOINT = 1024;
 

@@ -73,6 +73,23 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_show", ["userId", "showId"])
     .index("by_user_mediaType", ["userId", "mediaType"]),
+  // One row per title whose trailer the user liked. It keeps what the Liked
+  // view shows and the video that was playing, so the same trailer comes back.
+  trailerLikes: defineTable({
+    userId: v.id("users"),
+    mediaType: v.union(v.literal("tv"), v.literal("movie")),
+    tmdbId: v.number(),
+    videoKey: v.string(),
+    videoName: v.optional(v.string()),
+    title: v.string(),
+    overview: v.optional(v.string()),
+    posterUrl: v.optional(v.string()),
+    backdropUrl: v.optional(v.string()),
+    firstAired: v.optional(v.string()),
+    likedAt: v.number(),
+  })
+    .index("by_user_likedAt", ["userId", "likedAt"])
+    .index("by_user_title", ["userId", "mediaType", "tmdbId"]),
   userSocial: defineTable({
     userId: v.id("users"),
     followingCount: v.optional(v.number()),

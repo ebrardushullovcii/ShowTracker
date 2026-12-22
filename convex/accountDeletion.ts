@@ -15,6 +15,7 @@ const ownedReaders: OwnedReader[] = [
   async (ctx, id) => (await ctx.db.query("watchedEpisodes").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("userShows").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("userFavorites").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
+  async (ctx, id) => (await ctx.db.query("trailerLikes").withIndex("by_user_likedAt", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("customLists").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("feedProjections").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("userScheduleEvents").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,

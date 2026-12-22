@@ -38,6 +38,7 @@
     "test:profile-stats": "playwright test scripts/profile-stats.spec.mjs --output=artifacts/profile-stats",
     "test:account-deletion": "node --conditions=import --import tsx --test scripts/account-deletion.test.mjs",
     "test:account-approval": "node --conditions=import --import tsx --test scripts/account-approval.test.mjs",
+    "test:trailers": "tsx --test lib/trailers/pick.test.ts lib/trailers/feed.test.ts lib/trailers/player.test.ts lib/profile-link.test.ts",
     "test:tv-time-import": "tsx --test lib/import/tv-time-gdpr.test.ts lib/import/gdpr-resolver.test.ts lib/import/provider-runtime.test.ts lib/import/episode-merge.test.ts lib/tracking/history-aggregates.test.ts",
     "ui:inspect": "node scripts/ui-inspect.mjs",
     "ui:inspect:quick": "cross-env UI_INSPECT_PRESET=quick node scripts/ui-inspect.mjs",

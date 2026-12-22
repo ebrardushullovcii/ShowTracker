@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { NormalizedShow } from "@/lib/api/types";
+import { interleaveCandidates, trackedTitleStates, watchedTitleKeys, type TrackedTitle } from "@/lib/trailers/candidates";
+import { TrailerFeed, type TrailerCandidateSource } from "@/lib/trailers/feed";
+import type { TrailerFeedItem } from "@/lib/trailers/types";
+
+function title(mediaType: "movie" | "tv" | "anime", tmdbId: number | undefined, name = `${mediaType} ${tmdbId}`): NormalizedShow {
+  return { id: `tmdb:${tmdbId}`, mediaType, tmdbId, title: name };
+}
+const movie = (id: number) => title("movie", id);
+const series = (id: number) => title("tv", id);
+
+function playable(show: NormalizedShow): TrailerFeedItem {
+  const key = `${show.mediaType}:${show.tmdbId}`;
+  return {
+    key,
+    routeId: `tmdb:${key}`,
+    show,
+    videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+  };
+}
+
+function pages(...batches: NormalizedShow[][]): TrailerCandidateSource & { asked: number[] } {
+  const asked: number[] = [];
+  return {
+    asked,
+    async loadPage(page) {
+      asked.push(page);
+      return { items: batches[page - 1] ?? [], hasMore: page < batches.length };
+    },
+  };
+}
+
+const keys = (feed: TrailerFeed) => feed.snapshot().items.map((item) => item.key);
+
+test("lists are interleaved one title at a time and repeats are dropped", () => {
+  const merged = interleaveCandidates([
+    [movie(1), movie(2), movie(3)],
+    [series(1), movie(1)],
+    [title("anime", 9), title("movie", undefined), series(2)],
+  ]);
+  assert.deepEqual(
+    merged.map((show) => `${show.mediaType}:${show.tmdbId}`),
+    ["movie:1", "tv:1", "movie:2", "movie:3", "tv:2"]
+  );
+});
+
+test("watched and dropped titles leave the feed, the watchlist and shows in progress stay", () => {
+  const tracked: TrackedTitle[] = [
+    { mediaType: "movie", tmdbId: 1, status: "completed", watchedEpisodesCount: 1, totalEpisodes: 1 },
+    { mediaType: "tv", tmdbId: 2, status: "watching", watchedEpisodesCount: 10, totalEpisodes: 10 },
+    { mediaType: "tv", tmdbId: 3, status: "watching", watchedEpisodesCount: 4, totalEpisodes: 10 },
+    { mediaType: "movie", tmdbId: 4, status: "plan_to_watch", watchedEpisodesCount: 0, totalEpisodes: null },
+    { mediaType: "tv", tmdbId: 5, status: "dropped", watchedEpisodesCount: 2, totalEpisodes: 8 },
+    { mediaType: "anime", tmdbId: 6, status: "completed", watchedEpisodesCount: 12, totalEpisodes: 12 },
+    { mediaType: "anime", tmdbId: null, status: "completed", watchedEpisodesCount: 12, totalEpisodes: 12 },
+  ];
+  assert.deepEqual([...watchedTitleKeys(tracked)].sort(), ["movie:1", "tv:2", "tv:5", "tv:6"]);
+  const states = trackedTitleStates(tracked);
+  assert.equal(states.get("tv:3"), "watching");
+  assert.equal(states.get("movie:4"), "watchlist");
+  assert.equal(states.get("movie:1"), "watched");
+});
+
+test("only titles with a trailer enter the feed, in candidate order", async () => {
+  const source = pages([movie(1), movie(2), series(3), movie(4), movie(5)]);
+  const feed = new TrailerFeed({
+    source,
+    concurrency: 2,
+    // Finishing out of order must not reorder the feed.
+    resolve: async (show) => {
+      await new Promise((done) => setTimeout(done, show.tmdbId === 1 ? 20 : 1));
+      if (show.tmdbId === 2) return null;
+      if (show.tmdbId === 4) return { ...playable(show), videos: [] };
+      return playable(show);
+    },
+  });
+  await feed.ensure(10);
+  assert.deepEqual(keys(feed), ["movie:1", "tv:3", "movie:5"]);
+  assert.equal(feed.snapshot().exhausted, true);
+});
+
+test("the feed resolves only as far as it is asked to", async () => {
+  const resolved: number[] = [];
+  const source = pages([movie(1), movie(2), movie(3), movie(4)], [movie(5), movie(6)]);
+  const feed = new TrailerFeed({
+    source,
+    concurrency: 2,
+    resolve: async (show) => {
+      resolved.push(show.tmdbId!);
+      return playable(show);
+    },
+  });
+  await feed.ensure(2);
+  assert.deepEqual(resolved, [1, 2]);
+  assert.deepEqual(source.asked, [1]);
+  assert.equal(feed.snapshot().exhausted, false);
+
+  await feed.ensure(5);
+  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4", "movie:5", "movie:6"]);
+  assert.deepEqual(source.asked, [1, 2]);
+});
+
+test("watched titles never appear and a title offered twice appears once", async () => {
+  const feed = new TrailerFeed({
+    source: pages([movie(1), movie(2)], [movie(2), series(2), movie(3)]),
+    resolve: async (show) => playable(show),
+    exclude: new Set(["movie:1", "movie:3"]),
+  });
+  await feed.ensure(10);
+  assert.deepEqual(keys(feed), ["movie:2", "tv:2"]);
+});
+
+test("recently seen titles wait until everything new has been offered", async () => {
+  const feed = new TrailerFeed({
+    source: pages([movie(1), movie(2)], [movie(3)]),
+    resolve: async (show) => playable(show),
+    recentlySeen: new Set(["movie:1"]),
+  });
+  await feed.ensure(2);
+  assert.deepEqual(keys(feed), ["movie:2", "movie:3"]);
+  await feed.ensure(3);
+  assert.deepEqual(keys(feed), ["movie:2", "movie:3", "movie:1"]);
+});
+
+test("a trailer lookup that fails drops that title and keeps the rest", async () => {
+  const feed = new TrailerFeed({
+    source: pages([movie(1), movie(2), movie(3)]),
+    resolve: async (show) => {
+      if (show.tmdbId === 2) throw new Error("network");
+      return playable(show);
+    },
+  });
+  await feed.ensure(3);
+  assert.deepEqual(keys(feed), ["movie:1", "movie:3"]);
+});
+
+test("a failed list load is reported and can be retried", async () => {
+  let fail = true;
+  const source: TrailerCandidateSource = {
+    async loadPage() {
+      if (fail) throw new Error("offline");
+      return { items: [movie(1)], hasMore: false };
+    },
+  };
+  let changes = 0;
+  const feed = new TrailerFeed({ source, resolve: async (show) => playable(show), onChange: () => (changes += 1) });
+  await feed.ensure(1);
+  assert.deepEqual(feed.snapshot(), { items: [], exhausted: false, failed: true });
+  assert.ok(changes > 0);
+
+  fail = false;
+  await feed.ensure(1);
+  assert.deepEqual(keys(feed), ["movie:1"]);
+  assert.equal(feed.snapshot().failed, false);
+});
+
+test("a trailer found unplayable is taken out and the feed tops itself up", async () => {
+  const source = pages([movie(1), movie(2), movie(3)], [movie(4)]);
+  let changes = 0;
+  const feed = new TrailerFeed({ source, resolve: async (show) => playable(show), concurrency: 3, onChange: () => (changes += 1) });
+  await feed.ensure(3);
+  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3"]);
+
+  const before = changes;
+  feed.remove("movie:2");
+  assert.deepEqual(keys(feed), ["movie:1", "movie:3"]);
+  assert.ok(changes > before);
+  await feed.ensure(3);
+  assert.deepEqual(keys(feed), ["movie:1", "movie:3", "movie:4"]);
+
+  // Removing something that is not there changes nothing.
+  const settled = changes;
+  feed.remove("movie:99");
+  assert.equal(changes, settled);
+});
+
+test("a disposed feed stops reporting", async () => {
+  let changes = 0;
+  const feed = new TrailerFeed({
+    source: pages([movie(1), movie(2)]),
+    concurrency: 1,
+    resolve: async (show) => {
+      feed.dispose();
+      return playable(show);
+    },
+    onChange: () => (changes += 1),
+  });
+  await feed.ensure(2);
+  assert.equal(changes, 0);
+  assert.deepEqual(keys(feed), []);
+});

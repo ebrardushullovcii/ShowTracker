@@ -39,6 +39,7 @@ import {
 import { enrichImportedEpisodeRuntimes } from "@/lib/import/provider-runtime";
 import { resolveGdprImportPlansWithRetry } from "@/lib/import/gdpr-resolver";
 import { mergeCanonicalImportEpisodes } from "@/lib/import/episode-merge";
+import { PROFILE_HREF } from "@/constants/navigation";
 
 const RESOLVE_CONCURRENCY = 2;
 const IMPORT_CHUNK_SIZE = 20;
@@ -1182,7 +1183,7 @@ export function ImportScreen() {
   };
 
   return (
-    <ScreenWrapper header={{ title: "Import", backHref: "/profile", icon: "download-outline", className: "mb-4" }}>
+    <ScreenWrapper header={{ title: "Import", backHref: PROFILE_HREF, icon: "download-outline", className: "mb-4" }}>
       <PageScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className="flex-1"

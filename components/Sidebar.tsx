@@ -7,6 +7,7 @@ import { Image, Platform, Pressable, Text, useWindowDimensions, View } from "rea
 const navItems = [
   { href: "/home", label: "Home", icon: "home", iconOutline: "home-outline" },
   { href: "/discover", label: "Discover", icon: "compass", iconOutline: "compass-outline" },
+  { href: "/trailers", label: "Trailers", icon: "film", iconOutline: "film-outline" },
   {
     href: "/recommendations",
     label: "For You",

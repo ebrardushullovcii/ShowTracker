@@ -15,7 +15,7 @@ import {
   getPosterGridCellStyle,
   getPosterGridColumnCount,
 } from "@/constants/layout";
-import { getMainContentWidth } from "@/constants/navigation";
+import { getMainContentWidth, PROFILE_HREF } from "@/constants/navigation";
 import { ScreenWrapper, PageHeading, pageListProps } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
 import { SearchShowsModal } from "@/components/SearchShowsModal";
@@ -127,7 +127,7 @@ export function ListDetailScreen() {
       router.back();
       return;
     }
-    router.replace("/profile");
+    router.replace(PROFILE_HREF);
   }, []);
 
   const isWeb = Platform.OS === "web";
@@ -351,7 +351,7 @@ export function ListDetailScreen() {
     <ScreenWrapper
       header={{
         title: isEditing ? "Edit list" : list.name,
-        backHref: "/profile",
+        backHref: PROFILE_HREF,
         leftSlot: isEditing ? (
           <Pressable
             accessibilityRole="button"
