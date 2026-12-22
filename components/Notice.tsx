@@ -83,26 +83,26 @@ function Bar({ current }: { current: Notice }) {
       pointerEvents="box-none"
       style={{ position: "absolute", left: 0, right: 0, bottom: insets.bottom + ABOVE_TABS, zIndex: 100, alignItems: "center", paddingHorizontal: 16 }}
     >
-      <Animated.View
-        entering={FadeInDown.duration(180)}
-        exiting={FadeOutDown.duration(140)}
-        accessibilityLiveRegion="polite"
-        style={{ maxWidth: 420 }}
-        className={`min-h-[52px] flex-row items-center rounded-2xl border border-white/10 bg-bg-elevated pl-4 shadow-2xl ${action ? "w-full pr-1" : "pr-4"}`}
-      >
-        <Text className={`py-3 text-[15px] font-label text-white ${action ? "flex-1" : ""}`}>
-          {is === "failed" && action ? action.failed : message}
-        </Text>
-        {action ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={is === "running"}
-            onPress={() => void run()}
-            className={`min-h-11 justify-center px-4 active:opacity-60 ${is === "running" ? "opacity-50" : ""}`}
-          >
-            <Text className="text-[15px] font-title text-red-400">{is === "failed" ? "Try again" : action.label}</Text>
-          </Pressable>
-        ) : null}
+      <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(140)} style={{ maxWidth: 420, width: action ? "100%" : undefined }}>
+        {/* The look goes on a plain view: an animated one drops class names. */}
+        <View
+          accessibilityLiveRegion="polite"
+          className={`min-h-[52px] flex-row items-center rounded-2xl border border-white/10 bg-bg-elevated pl-4 shadow-2xl ${action ? "pr-1" : "pr-4"}`}
+        >
+          <Text className={`py-3 text-[15px] font-label text-white ${action ? "flex-1" : ""}`}>
+            {is === "failed" && action ? action.failed : message}
+          </Text>
+          {action ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={is === "running"}
+              onPress={() => void run()}
+              className={`min-h-11 justify-center px-4 active:opacity-60 ${is === "running" ? "opacity-50" : ""}`}
+            >
+              <Text className="text-[15px] font-title text-red-400">{is === "failed" ? "Try again" : action.label}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </Animated.View>
     </View>
   );
