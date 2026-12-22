@@ -16,16 +16,19 @@ import {
   type ViewStyle,
 } from "react-native";
 import Animated, {
-  Easing,
   FadeIn,
   FadeOut,
+  interpolate,
+  useAnimatedReaction,
   useAnimatedStyle,
+  useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withDelay,
   withSequence,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import { TrailerCaption } from "@/components/trailers/TrailerCaption";
 import { PICTURE_IS_BARE, TrailerPlayer } from "@/components/trailers/TrailerPlayer";
@@ -60,6 +63,13 @@ export type TrailerPageActions = {
 type TrailerPageProps = {
   item: TrailerFeedItem;
   layout: TrailerLayout;
+  /** Its place in the feed, and how far the feed is scrolled. */
+  place: number;
+  offset: SharedValue<number>;
+  /** The place of the page the feed is on, or all but there. */
+  arrived: SharedValue<number>;
+  /** How far something soft hanging on the pages is behind them, in points. */
+  behind: SharedValue<number>;
   /** This is the page the swipe came to rest on, playing or not. */
   landed: boolean;
   /** This is the page on screen and the feed is in view: play. */
@@ -98,11 +108,33 @@ const SILENT_RETRY_MS = 4000;
 const HAND_OVER_MS = 8000;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
-const SETTLE_MS = 420;
+/** The key art making way for the picture once a page has arrived: unhurried, with a small bounce at the end. */
+const SETTLE = { mass: 1, stiffness: 85, damping: 12 };
+/** How far it stretches for what the spring goes past its end: a few hundredths of its size. */
+const STRETCH = 0.5;
+/** The time line fades in once the art is in its place, so it never lies across it. */
+const LINE_FROM = 0.97;
+const LINE_MS = 220;
+/** On a page that is leaving the words dim, and are gone before they reach the bar at the top. Shares of a page, and what is left of them there. */
+const WORDS_FADE = { away: [0.35, 0.65, 0.9], left: [1, 0.45, 0] };
+/** How much of the pull each part of a page gives in to. The buttons are the loosest. */
+const GIVE = { line: 0.07, words: 0.15, buttons: 0.24 };
+const GIVE_MAX = 52;
+/**
+ * How far a part is from its place. Takes the value, not the shared value: a
+ * style only follows the shared values it reads itself, not those a helper reads.
+ */
+function give(behind: number, share: number) {
+  "worklet";
+  return Math.max(-GIVE_MAX, Math.min(GIVE_MAX, behind * share));
+}
+/** The picture is a touch larger on its way, and comes to its size as it lands. */
+const PICTURE_ZOOM = 0.08;
+/** A swipe has carried a page off the screen by then. A browser clears up on the same thread it moves things on, so there it waits for the next page to have opened. */
+const GONE_MS = Platform.OS === "web" ? 900 : 500;
 const BURST = 110;
 /** Room for the time line and buttons under a picture that fills a wide screen. */
 const WIDE_FULL_BAR = 64;
-const SETTLING = Easing.bezier(0.22, 0.8, 0.24, 1);
 const web = Platform.OS === "web";
 
 function sized(url: string | undefined, width: "w780" | "w1280") {
@@ -112,6 +144,10 @@ function sized(url: string | undefined, width: "w780" | "w1280") {
 export const TrailerPage = memo(function TrailerPage({
   item: given,
   layout,
+  place,
+  offset,
+  arrived,
+  behind,
   landed,
   active,
   preload,
@@ -175,6 +211,14 @@ export const TrailerPage = memo(function TrailerPage({
   const video = videos[Math.min(videoIndex, videos.length - 1)];
 
   const wantPlaying = active && !userPaused && !failure;
+  // Swiped away, a trailer whose paused picture would show more than the picture
+  // plays on until its page is out of sight.
+  const [leaving, setLeaving] = useState(false);
+  const [wasActive, setWasActive] = useState(active);
+  if (active !== wasActive) {
+    setWasActive(active);
+    setLeaving(!PICTURE_IS_BARE && !active && !landed);
+  }
   // The page's own still covers the frame until the player says it is playing. A
   // playing video is never covered. A paused one is only where YouTube would
   // otherwise lay its title and buttons over it.
@@ -228,9 +272,19 @@ export const TrailerPage = memo(function TrailerPage({
     // Leaving a page closes it and forgets a manual pause: coming back plays again.
     setUserPaused(false);
     letGo();
-    // Something opened over the page. The picture waits under it as it is.
-    if (!(PICTURE_IS_BARE && landed && preload)) rewind();
     if (full) onFullChange(false);
+    if (landed) {
+      // Something opened over the page. The picture waits under it as it is,
+      // unless YouTube would lay its own things over a paused one.
+      if (!(PICTURE_IS_BARE && preload)) rewind();
+      return;
+    }
+    // A page that is swiped away looks the same until it is out of sight.
+    const timer = setTimeout(() => {
+      setLeaving(false);
+      rewind();
+    }, GONE_MS);
+    return () => clearTimeout(timer);
   }, [active, full, landed, letGo, onFullChange, preload, rewind]);
 
   const handledSignal = useRef(pauseSignal);
@@ -336,7 +390,7 @@ export const TrailerPage = memo(function TrailerPage({
         ? {
             videoKey: video.key,
             captionsWithSound: item.foreign,
-            playing: wantPlaying,
+            playing: wantPlaying || (leaving && started),
             rate: held && wantPlaying ? HOLD_RATE : 1,
             seek,
             startAt,
@@ -344,7 +398,7 @@ export const TrailerPage = memo(function TrailerPage({
             onMessage: handleMessage,
           }
         : null,
-    [attempt, failure, handleMessage, held, item.foreign, preload, seek, startAt, video, wantPlaying]
+    [attempt, failure, handleMessage, held, item.foreign, leaving, preload, seek, startAt, started, video, wantPlaying]
   );
   useLayoutEffect(() => {
     stage?.set(given.key, request);
@@ -352,26 +406,60 @@ export const TrailerPage = memo(function TrailerPage({
   useLayoutEffect(() => () => stage?.set(given.key, null), [given.key, stage]);
 
   // --- Motion -------------------------------------------------------------
-  // 0: the key art covers the page. 1: it has settled under the picture. It
-  // settles as the swipe lands, not when the video starts, so that nothing
-  // moves around the picture once it is playing. A page that has been left
-  // is reset out of sight.
-  const settle = useSharedValue(0);
-  useEffect(() => {
-    settle.value = landed
-      ? withTiming(1, { duration: reduceMotion ? 0 : SETTLE_MS, easing: SETTLING })
-      : withDelay(SETTLE_MS, withTiming(0, { duration: 0 }));
-  }, [landed, reduceMotion, settle]);
+  // On its way a page is one thing: the title's key art, moving with the finger
+  // and with nothing moving on it. Only when it has all but arrived does the art
+  // make way for the picture, on a soft spring. The page they leave goes as it
+  // is, and is covered again once it is out of sight.
+  const settle = useSharedValue(reduceMotion ? 1 : 0);
+  const away = useDerivedValue(() => Math.abs(offset.value / height - place), [height, place]);
+  useAnimatedReaction(
+    () => arrived.value === place,
+    (here, before) => {
+      if (here && !before && !reduceMotion) settle.value = withSpring(1, SETTLE);
+    },
+    [place, reduceMotion]
+  );
+  useAnimatedReaction(
+    () => away.value > 0.999,
+    (gone, before) => {
+      if (gone && !before && !reduceMotion) settle.value = 0;
+    },
+    [reduceMotion]
+  );
+  const line = useSharedValue(reduceMotion ? 1 : 0);
+  useAnimatedReaction(
+    () => settle.value > LINE_FROM,
+    (inPlace, before) => {
+      if (inPlace !== before) line.value = withTiming(inPlace ? 1 : 0, { duration: inPlace ? LINE_MS : 0 });
+    }
+  );
+  const loose = reduceMotion ? 0 : 1;
   const posterStyle = useAnimatedStyle(() => {
-    const away = 1 - settle.value;
-    return { transform: [{ translateY: -poster.top * away }, { scale: 1 + (poster.coverScale - 1) * away }] };
+    const left = Math.max(0, 1 - settle.value);
+    // It bounces by stretching from its upper edge. Moving on past its place, it
+    // would open a gap under the picture.
+    const over = Math.max(0, settle.value - 1);
+    return {
+      transform: [
+        { translateY: -poster.top * left },
+        { scale: 1 + (poster.coverScale - 1) * left + STRETCH * over },
+      ],
+    };
   }, [poster.coverScale, poster.top]);
-  const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - settle.value }));
-  const settledStyle = useAnimatedStyle(() => ({ opacity: settle.value }));
+  // Its upper edge is a shadow, never a cut. Covering the page it has none.
+  const edgeStyle = useAnimatedStyle(() => ({ opacity: Math.min(1, settle.value) }));
+  const pictureStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1 + PICTURE_ZOOM * Math.max(0, 1 - settle.value) }] }));
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - settle.value) }));
+  const settledStyle = useAnimatedStyle(() => ({
+    opacity: line.value,
+    transform: [{ translateY: loose * give(behind.value, GIVE.line) }],
+  }), [loose]);
+  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
+  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
 
   const cover = useSharedValue(1);
   useEffect(() => {
-    cover.value = withTiming(covered ? 1 : 0, { duration: covered ? 100 : 180 });
+    cover.value = withTiming(covered ? 1 : 0, { duration: covered ? 100 : 280 });
   }, [cover, covered]);
   const coverStyle = useAnimatedStyle(() => ({ opacity: cover.value }));
   const paused = useSharedValue(0);
@@ -385,7 +473,9 @@ export const TrailerPage = memo(function TrailerPage({
   useEffect(() => {
     words.value = withTiming(held ? 0 : 1, { duration: 160 });
   }, [held, words]);
-  const wordsStyle = useAnimatedStyle(() => ({ opacity: words.value }));
+  const wordsStyle = useAnimatedStyle(() => ({
+    opacity: words.value * interpolate(away.value, WORDS_FADE.away, WORDS_FADE.left, "clamp"),
+  }));
 
   const [burst, setBurst] = useState<{ x: number; y: number; tilt: number } | null>(null);
   const burstScale = useSharedValue(0);
@@ -607,10 +697,10 @@ export const TrailerPage = memo(function TrailerPage({
         pointerEvents={handedOver ? "auto" : "none"}
         style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !full ? 16 : 0 }, frameBox]}
       >
-        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted} touchable={handedOver} /> : null}
+        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted || leaving} touchable={handedOver} /> : null}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
           {backdropUrl ? (
-            <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+            <Animated.Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={[StyleSheet.absoluteFill, pictureStyle]} />
           ) : null}
         </Animated.View>
         <Animated.View pointerEvents="none" style={[styles.center, styles.dim, pausedStyle]}>
@@ -645,9 +735,9 @@ export const TrailerPage = memo(function TrailerPage({
               {posterUrl ? (
                 <Image accessible={false} source={{ uri: posterUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
               ) : null}
-            </Animated.View>
-            <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: poster.top, height: 96 }, settledStyle]}>
-              <LinearGradient colors={["#000000", "#00000080", "#00000000"]} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
+              <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: 0, height: 96 }, edgeStyle]}>
+                <LinearGradient colors={["#000000", "#00000080", "#00000000"]} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
+              </Animated.View>
             </Animated.View>
           </>
         )}
@@ -708,24 +798,28 @@ export const TrailerPage = memo(function TrailerPage({
               </View>
             ) : null}
             <View pointerEvents="box-none" className={side ? "gap-3" : "flex-row items-end justify-between"}>
-              <TrailerCaption
-                item={item}
-                wide={wide}
-                width={side ? side.width : Math.min(wide ? 620 : 420, blockWidth - gutter - railWidth - 20)}
-                credit={PICTURE_IS_BARE && !failure && video ? (credit ?? { title: video.name, channel: "" }) : null}
-                onOpen={() => actions.open(item)}
-                onCredit={video ? () => openYoutube(video) : undefined}
-              />
-              <TrailerRail
-                title={show.title}
-                row={theatre}
-                liked={liked}
-                tracked={tracked}
-                saving={saving}
-                onLike={video ? () => actions.like(item, video, !liked) : undefined}
-                onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
-                onYoutube={video ? () => openYoutube(video) : undefined}
-              />
+              <Animated.View pointerEvents="box-none" style={captionStyle}>
+                <TrailerCaption
+                  item={item}
+                  wide={wide}
+                  width={side ? side.width : Math.min(wide ? 620 : 420, blockWidth - gutter - railWidth - 20)}
+                  credit={PICTURE_IS_BARE && !failure && video ? (credit ?? { title: video.name, channel: "" }) : null}
+                  onOpen={() => actions.open(item)}
+                  onCredit={video ? () => openYoutube(video) : undefined}
+                />
+              </Animated.View>
+              <Animated.View pointerEvents="box-none" style={railStyle}>
+                <TrailerRail
+                  title={show.title}
+                  row={theatre}
+                  liked={liked}
+                  tracked={tracked}
+                  saving={saving}
+                  onLike={video ? () => actions.like(item, video, !liked) : undefined}
+                  onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
+                  onYoutube={video ? () => openYoutube(video) : undefined}
+                />
+              </Animated.View>
             </View>
           </Animated.View>
         </>

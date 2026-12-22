@@ -14,17 +14,34 @@ import {
   Image,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   View,
   type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ScrollViewProps,
 } from "react-native";
+import {
+  cancelAnimation,
+  ReduceMotion,
+  runOnJS,
+  scrollTo,
+  useAnimatedReaction,
+  useAnimatedRef,
+  useDerivedValue,
+  useEvent,
+  useScrollOffset,
+  useSharedValue,
+  withSpring,
+  type AnimatedRef,
+} from "react-native-reanimated";
 import { BrandLoader } from "@/components/BrandLoader";
 import { TrailerPage, type TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { landingPage } from "@/lib/trailers/landing";
 import { getTrailerLayout } from "@/lib/trailers/layout";
 import { createTrailerStage, playerPages } from "@/lib/trailers/stage";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
@@ -71,11 +88,125 @@ const WHEEL_STEP_MS = 450;
 const SWIPE_MIN = 40;
 /** Closer than this share of a page to where it belongs: the swipe is over. */
 const AT_REST = 0.02;
+/** No page moves this much of its height between two readings. */
+const LEAP = 0.25;
+/** A leap that is not taken back within this long was real. */
+const CONFIRM_MS = 60;
+/**
+ * In a browser every page brings its own player. The one they came from keeps its
+ * player until it is out of sight, and the next one's is loaded once this page has settled.
+ */
+const SETTLED_MS = 1100;
+/** This close, it is no longer moving fast enough for anything else to move against it. */
+const ARRIVING = 0.06;
+/**
+ * How a page comes in once the finger has let go: at the finger's own speed, as
+ * quick as the system's paging and never past its place. It is movement they
+ * started themselves, so it stays with Reduce Motion on, as the system's does.
+ */
+const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never };
+/** How what is on a page hangs on to it: softly, with a small bounce as it arrives. */
+const SOFT = { mass: 1, stiffness: 160, damping: 15 };
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
   return !!element && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
 }
+
+type LiftEvent = NativeScrollEvent & { eventName: string };
+
+/**
+ * On iPhone, takes the page from where the finger lets go to where the swipe
+ * ends, and tells the feed which page that is. The system's own paging springs
+ * back from a gentle swipe and cannot be talked out of it, so the page would
+ * turn only after that. This runs where the scrolling does: JavaScript is often
+ * drawing pages just then.
+ */
+function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: number, onLanding: (page: number) => void) {
+  const feed = useSharedValue({ height, pages });
+  useEffect(() => {
+    feed.value = { height, pages };
+  }, [feed, height, pages]);
+  const told = useRef(onLanding);
+  useEffect(() => {
+    told.current = onLanding;
+  }, [onLanding]);
+  const tell = useCallback((page: number) => told.current(page), []);
+  const glide = useSharedValue(0);
+  const gliding = useSharedValue(false);
+  useAnimatedReaction(
+    () => (gliding.value ? glide.value : null),
+    (y) => {
+      if (y !== null) scrollTo(scroller, 0, y, false);
+    }
+  );
+  const drag = useSharedValue({ down: false, start: 0, low: 0, high: 0 });
+  const handler = useEvent<LiftEvent>(
+    (event) => {
+      "worklet";
+      const { height: page, pages: count } = feed.value;
+      const y = event.contentOffset.y;
+      const at = y / page;
+      const { down, start, low, high } = drag.value;
+      if (event.eventName.endsWith("onScrollBeginDrag")) {
+        // Caught in mid-flight.
+        cancelAnimation(glide);
+        gliding.value = false;
+        drag.value = { down: true, start: at, low: at, high: at };
+      } else if (event.eventName.endsWith("onScrollEndDrag")) {
+        drag.value = { down: false, start, low, high };
+        if (!down) return;
+        const speed = event.velocity?.y ?? 0;
+        const landing = landingPage(
+          { start, low: Math.min(low, at), high: Math.max(high, at), end: at, velocity: speed },
+          SWIPE_MIN / page
+        );
+        const to = Math.max(0, Math.min(count - 1, landing));
+        // Pulled past the first page or the last, the system brings it back itself.
+        if (at > 0 && at < count - 1) {
+          glide.value = y;
+          gliding.value = true;
+          glide.value = withSpring(to * page, { ...GLIDE, velocity: speed * 1000 }, (arrived) => {
+            gliding.value = false;
+            if (arrived) scrollTo(scroller, 0, to * page, false);
+          });
+        }
+        // It is known where this ends, so that trailer starts while its page is still arriving.
+        runOnJS(tell)(to);
+      } else if (down) {
+        drag.value = { down, start, low: Math.min(low, at), high: Math.max(high, at) };
+      }
+    },
+    ["onScrollBeginDrag", "onScroll", "onScrollEndDrag"]
+  );
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    // The way Reanimated's own useScrollOffset listens to a scroller it did not make.
+    const { workletEventHandler } = handler as unknown as {
+      workletEventHandler: { registerForEvents(tag: number): void; unregisterFromEvents(tag: number): void };
+    };
+    return (scroller as unknown as { observe(seen: (tag: number | null) => (() => void) | void): () => void }).observe((tag) => {
+      if (!tag) return;
+      workletEventHandler.registerForEvents(tag);
+      return () => workletEventHandler.unregisterFromEvents(tag);
+    });
+  }, [handler, scroller]);
+}
+
+/** The list's own scroller, which the pages' motion follows as well. */
+const PagerScrollView = forwardRef<ScrollView, ScrollViewProps & { scroller: AnimatedRef<ScrollView> }>(
+  function PagerScrollView({ scroller, ...props }, ref) {
+    const attach = useCallback(
+      (node: ScrollView | null) => {
+        if (node) scroller(node);
+        if (typeof ref === "function") ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref, scroller]
+    );
+    return <ScrollView {...props} ref={attach} />;
+  }
+);
 
 export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(function TrailerPager(
   {
@@ -108,6 +239,60 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const setIndex = useCallback((next: number) => setPlace({ feed, index: next }), [feed]);
   const current = useRef(startIndex);
   const { width, height } = size;
+  const scroller = useAnimatedRef<ScrollView>();
+  const reported = useSharedValue(startIndex * height);
+  useScrollOffset(scroller, reported);
+  // As a finger lifts, a browser can report places the page never was, for a
+  // frame or two. A leap is only believed when it is not taken back.
+  const offset = useSharedValue(startIndex * height);
+  const doubted = useSharedValue(false);
+  const confirming = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const confirmLeap = useCallback(() => {
+    clearTimeout(confirming.current);
+    confirming.current = setTimeout(() => {
+      if (!doubted.value) return;
+      doubted.value = false;
+      offset.value = reported.value;
+    }, CONFIRM_MS);
+  }, [doubted, offset, reported]);
+  useEffect(() => () => clearTimeout(confirming.current), []);
+  useAnimatedReaction(
+    () => reported.value,
+    (now) => {
+      if (Math.abs(now - offset.value) <= height * LEAP) {
+        doubted.value = false;
+        offset.value = now;
+      } else if (!doubted.value) {
+        doubted.value = true;
+        runOnJS(confirmLeap)();
+      }
+    },
+    [confirmLeap, height]
+  );
+  // Something soft that is pulled along by the pages, and how far behind it is.
+  const soft = useSharedValue(startIndex * height);
+  useAnimatedReaction(
+    () => offset.value,
+    (now, before) => {
+      // Another feed, or another window size, is not a movement.
+      const jumped = before === null || Math.abs(now - before) > height / 2;
+      soft.value = jumped ? now : withSpring(now, SOFT);
+    },
+    [height]
+  );
+  const behind = useDerivedValue(() => offset.value - soft.value);
+  /** The page the feed is on. A new one counts from the moment it has all but arrived. */
+  const arrived = useSharedValue(startIndex);
+  useAnimatedReaction(
+    () => offset.value / height,
+    (at) => {
+      if (Math.abs(at - Math.round(at)) < ARRIVING) arrived.value = Math.round(at);
+    },
+    [height]
+  );
+  const renderScroller = useCallback((props: ScrollViewProps) => <PagerScrollView {...props} scroller={scroller} />, [scroller]);
+  /** A finger is moving the page. Until it lets go nothing is decided, and the trailer they are on goes on. */
+  const dragging = useRef(false);
   const swiped = useRef(false);
   const resting = useRef(true);
   const refused = useRef<TrailerFeedItem[]>([]);
@@ -122,6 +307,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     resting.current = true;
     refused.current = [];
     setIndex(startIndex);
+    arrived.value = startIndex;
+    offset.value = startIndex * height;
     list.current?.scrollToOffset({ offset: startIndex * height, animated: false });
     // Only the moment another list takes over matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,7 +335,13 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // enough for each page to have its own, and so do pages with artwork behind the picture.
   const staged = Platform.OS !== "web" && !layout.wide && !layout.side;
   const [stage] = useState(createTrailerStage);
-  const loaded = staged ? playerPages(index) : [index, index + 1];
+  const [settledOn, setSettledOn] = useState({ feed, index: startIndex });
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledOn({ feed, index }), SETTLED_MS);
+    return () => clearTimeout(timer);
+  }, [feed, index]);
+  const from = settledOn.feed === feed ? settledOn.index : index;
+  const loaded = staged ? playerPages(index) : from === index ? [index, index + 1] : [from, index];
 
   const goTo = useCallback(
     (next: number, animated = true) => {
@@ -207,26 +400,20 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     if (next !== current.current) {
       current.current = next;
       swiped.current = true;
-      setIndex(next);
+      if (!dragging.current) setIndex(next);
     }
     resting.current = Math.abs(event.nativeEvent.contentOffset.y - next * height) < height * AT_REST;
     if (resting.current) refused.current.splice(0).forEach(handleUnplayable);
   };
 
-  // iPhone's own paging wants a flick, or half a page, and springs back from
-  // anything gentler. A short, unhurried swipe was meant to turn the page too.
-  const dragFrom = useRef(0);
-  const handleDragStart = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    dragFrom.current = Math.round(event.nativeEvent.contentOffset.y / height);
+  const handleDragStart = () => {
+    dragging.current = true;
   };
-  const handleDragEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, targetContentOffset, velocity } = event.nativeEvent;
-    const moved = contentOffset.y - dragFrom.current * height;
-    const springsBack = Math.round((targetContentOffset ?? contentOffset).y / height) === dragFrom.current;
-    // Moving the other way as the finger lifts takes the swipe back.
-    if (!springsBack || Math.abs(moved) < SWIPE_MIN || (velocity?.y ?? 0) * moved < 0) return;
-    goTo(dragFrom.current + Math.sign(moved));
+  const handleDragEnd = () => {
+    dragging.current = false;
+    if (Platform.OS !== "ios") setIndex(current.current);
   };
+  useLanding(scroller, height, pages, setIndex);
 
   // A mouse wheel notch is far less than a page, so scroll snapping alone
   // springs back. One wheel gesture moves exactly one page instead.
@@ -281,6 +468,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       clearTimeout(restore);
       hold();
       from = Math.round(node.scrollTop / node.clientHeight) * node.clientHeight;
+      dragging.current = true;
     };
     const onMove = () => {
       if (from === null) return;
@@ -292,6 +480,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     };
     const onEnd = () => {
       from = null;
+      dragging.current = false;
+      setIndex(current.current);
       clearTimeout(restore);
       restore = setTimeout(hold, WHEEL_STEP_MS);
     };
@@ -302,12 +492,13 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     return () => {
       clearTimeout(restore);
       hold();
+      dragging.current = false;
       node.removeEventListener("touchstart", onStart);
       node.removeEventListener("scroll", onMove);
       node.removeEventListener("touchend", onEnd);
       node.removeEventListener("touchcancel", onEnd);
     };
-  }, [full, visible]);
+  }, [full, setIndex, visible]);
 
   const [held, setHeld] = useState(false);
   const [pauseSignal, setPauseSignal] = useState(0);
@@ -329,6 +520,10 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     <TrailerPage
       item={item}
       layout={layout}
+      place={page}
+      offset={offset}
+      arrived={arrived}
+      behind={behind}
       landed={page === index}
       active={playing && page === index}
       preload={visible && loaded.includes(page)}
@@ -401,16 +596,18 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
             <TrailerPlayers stage={stage} items={items} index={index} layout={layout} full={full} muted={muted} />
           ) : null
         }
+        renderScrollComponent={renderScroller}
         getItemLayout={(_, page) => ({ length: height, offset: height * page, index: page })}
         ListFooterComponent={tailPage}
         initialScrollIndex={startIndex > 0 ? startIndex : undefined}
-        pagingEnabled
+        // On iPhone the page stops where the finger leaves it, and useLanding takes it from there.
+        pagingEnabled={Platform.OS !== "ios"}
         scrollEnabled={!full && !held}
         disableIntervalMomentum
-        decelerationRate="fast"
+        decelerationRate={Platform.OS === "ios" ? 0 : "fast"}
         onScroll={handleScroll}
-        onScrollBeginDrag={Platform.OS === "ios" ? handleDragStart : undefined}
-        onScrollEndDrag={Platform.OS === "ios" ? handleDragEnd : undefined}
+        onScrollBeginDrag={Platform.OS === "web" ? undefined : handleDragStart}
+        onScrollEndDrag={Platform.OS === "web" ? undefined : handleDragEnd}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         scrollsToTop={false}

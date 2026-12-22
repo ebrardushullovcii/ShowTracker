@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, { FadeIn } from "react-native-reanimated";
 import { clockLabel } from "@/lib/trailers/layout";
 import type { TrailerClock } from "@/lib/trailers/clock";
 
@@ -88,9 +89,15 @@ export function TrailerTimeline({
         </View>
       </GestureDetector>
       <View pointerEvents="box-none" className="flex-row items-center justify-between" style={{ marginTop: -14, paddingLeft: 16, paddingRight: 6 }}>
-        <Text className="text-[12px] font-label text-white/80" style={{ fontVariant: ["tabular-nums"] }}>
-          {duration > 0 ? `${clockLabel(shown)} / ${clockLabel(duration)}` : " "}
-        </Text>
+        {duration > 0 ? (
+          <Animated.View entering={FadeIn.duration(200)}>
+            <Text className="text-[12px] font-label text-white/80" style={{ fontVariant: ["tabular-nums"] }}>
+              {`${clockLabel(shown)} / ${clockLabel(duration)}`}
+            </Text>
+          </Animated.View>
+        ) : (
+          <View />
+        )}
         <View pointerEvents="box-none" className="flex-row items-center">{children}</View>
       </View>
     </View>
