@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, useQueries, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { api } from "@/convex/_generated/api";
@@ -76,8 +77,17 @@ export type LikedTrailer = {
   likedAt: number;
 };
 
+type LikeRows = FunctionReturnType<typeof api.trailers.listLikes>;
+const EMPTY_LIKES: LikeRows = [];
+const LIKES_QUERY = { likes: { query: api.trailers.listLikes, args: {} } };
+
 export function useTrailerLikes() {
-  const rows = useQuery(api.trailers.listLikes, {});
+  // Read so that a failure comes back as a value instead of being thrown. Likes
+  // are an extra: if they cannot be loaded the feed must still play, and that
+  // includes the window where this screen is live before its backend is.
+  const { likes: result } = useQueries(LIKES_QUERY);
+  const unavailable = result instanceof Error;
+  const rows = unavailable ? EMPTY_LIKES : (result as LikeRows | undefined);
   const setLike = useMutation(api.trailers.setLike).withOptimisticUpdate((store, args) => {
     const current = store.getQuery(api.trailers.listLikes, {});
     if (current === undefined) return;
@@ -130,7 +140,7 @@ export function useTrailerLikes() {
     [setLike]
   );
 
-  return { likes, likedKeys, like };
+  return { likes, likedKeys, like, unavailable };
 }
 
 /** What the library already holds, and adding a title to the watchlist. */

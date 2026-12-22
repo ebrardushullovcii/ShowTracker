@@ -10,6 +10,8 @@ const MAX_WIDTH = 1180;
 
 type LikedTrailersProps = {
   likes: LikedTrailer[] | undefined;
+  /** The list could not be loaded. That is not the same as having no likes. */
+  unavailable: boolean;
   size: { width: number; height: number };
   chrome: { top: number; bottom: number };
   onPlay: (index: number) => void;
@@ -18,7 +20,7 @@ type LikedTrailersProps = {
 
 // Where liked trailers are found again: a wall of stills, newest like first.
 // Tapping one plays it, and swiping from there moves through the rest.
-export function LikedTrailers({ likes, size, chrome, onPlay, onBrowse }: LikedTrailersProps) {
+export function LikedTrailers({ likes, unavailable, size, chrome, onPlay, onBrowse }: LikedTrailersProps) {
   const inner = Math.min(size.width, MAX_WIDTH) - GUTTER * 2;
   const columns = Math.max(2, Math.min(5, Math.floor((inner + GAP) / (240 + GAP))));
   const cardWidth = Math.floor((inner - GAP * (columns - 1)) / columns);
@@ -31,6 +33,21 @@ export function LikedTrailers({ likes, size, chrome, onPlay, onBrowse }: LikedTr
       >
         {likes === undefined ? (
           <BrandLoader />
+        ) : unavailable ? (
+          <>
+            <Ionicons name="cloud-offline-outline" size={40} color="#a1a1aa" />
+            <Text className="mt-4 text-center font-display text-[22px] text-white">Likes couldn&apos;t load</Text>
+            <Text className="mt-2 max-w-[320px] text-center text-[14px] leading-[20px] text-text-secondary">
+              Your liked trailers are safe. Trailers still play, so try this again in a little while.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onBrowse}
+              className="mt-5 min-h-11 justify-center rounded-full bg-white/15 px-5"
+            >
+              <Text className="text-[14px] font-title text-white">Watch trailers</Text>
+            </Pressable>
+          </>
         ) : (
           <>
             <Ionicons name="heart-outline" size={40} color="#a1a1aa" />

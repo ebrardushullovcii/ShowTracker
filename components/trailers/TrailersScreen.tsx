@@ -70,7 +70,7 @@ export function TrailersScreen() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const feed = useTrailerFeed();
-  const { likes, likedKeys, like } = useTrailerLikes();
+  const { likes, likedKeys, like, unavailable: likesUnavailable } = useTrailerLikes();
   const sound = useTrailerSound();
   const library = useTrailerLibrary();
   const pager = useRef<TrailerPagerHandle>(null);
@@ -249,6 +249,7 @@ export function TrailersScreen() {
             ) : (
               <LikedTrailers
                 likes={likes}
+                unavailable={likesUnavailable}
                 size={size}
                 chrome={chrome}
                 onPlay={(index) => setLikedPlayback({ items: (likes ?? []).map(likedItem), index })}
