@@ -14,7 +14,11 @@ import {
 } from "@/lib/trailers/player-document";
 import type { PlayerRequest } from "@/lib/trailers/stage";
 
-export type TrailerPlayerProps = PlayerRequest & { muted: boolean };
+export type TrailerPlayerProps = PlayerRequest & {
+  muted: boolean;
+  /** Web only: the viewer may press YouTube's own buttons. */
+  touchable?: boolean;
+};
 
 /**
  * Nothing of YouTube's lies on the picture, so a page may leave it uncovered while

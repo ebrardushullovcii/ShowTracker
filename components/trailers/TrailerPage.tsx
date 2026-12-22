@@ -92,6 +92,10 @@ const HOLD_RATE = 2;
 const MAX_REBUILDS = 2;
 /** A start slower than this gets a spinner. Most take about a second. */
 const SLOW_START_MS = 1500;
+/** On the web: a trailer that has not started with sound by now is tried without. */
+const SILENT_RETRY_MS = 4000;
+/** And by now YouTube's own player is uncovered, so its play button or its message can be reached. */
+const HAND_OVER_MS = 8000;
 const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
 const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
 const SETTLE_MS = 420;
@@ -174,7 +178,10 @@ export const TrailerPage = memo(function TrailerPage({
   // The page's own still covers the frame until the player says it is playing. A
   // playing video is never covered. A paused one is only where YouTube would
   // otherwise lay its title and buttons over it.
-  const covered = !started || failure !== null || (userPaused && !PICTURE_IS_BARE);
+  // On the web one that will not start is uncovered too, for the viewer to press
+  // play in YouTube's own player or to read why it does not.
+  const [handedOver, setHandedOver] = useState(false);
+  const covered = (!started && !handedOver) || failure !== null || (userPaused && !PICTURE_IS_BARE);
   const starting = wantPlaying && (!started || buffering);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -185,6 +192,22 @@ export const TrailerPage = memo(function TrailerPage({
       setSlow(false);
     };
   }, [starting]);
+
+  // Not every browser says that it refused to start a trailer, or says so in time.
+  const waiting = web && wantPlaying && !started;
+  useEffect(() => {
+    if (!waiting || muted) return;
+    const timer = setTimeout(actions.soundBlocked, SILENT_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [actions, muted, videoIndex, waiting]);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setHandedOver(true), HAND_OVER_MS);
+    return () => {
+      clearTimeout(timer);
+      setHandedOver(false);
+    };
+  }, [attempt, videoIndex, waiting]);
 
   const rewind = useCallback(() => {
     setStarted(false);
@@ -581,22 +604,22 @@ export const TrailerPage = memo(function TrailerPage({
 
       {/* pointerEvents as props throughout: "box-none" is dropped from a style on the web. */}
       <View
-        pointerEvents="none"
+        pointerEvents={handedOver ? "auto" : "none"}
         style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !full ? 16 : 0 }, frameBox]}
       >
-        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted} /> : null}
-        <Animated.View style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
+        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted} touchable={handedOver} /> : null}
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
           {backdropUrl ? (
             <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
           ) : null}
         </Animated.View>
-        <Animated.View style={[styles.center, styles.dim, pausedStyle]}>
+        <Animated.View pointerEvents="none" style={[styles.center, styles.dim, pausedStyle]}>
           <Animated.View style={playStyle}>
             <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
           </Animated.View>
         </Animated.View>
-        {slow ? (
-          <View style={styles.center}>
+        {slow && !handedOver ? (
+          <View pointerEvents="none" style={styles.center}>
             <ActivityIndicator color="#fafafa" />
           </View>
         ) : null}

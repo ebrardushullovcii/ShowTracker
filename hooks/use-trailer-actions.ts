@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { loadWatchlistPayload } from "@/lib/api/trailers";
@@ -8,14 +8,13 @@ import { deviceStorage } from "@/lib/auth/token-storage";
 import { selectionFeedback } from "@/lib/feedback";
 import { confirmTrackingChange } from "@/lib/tracking-feedback";
 import { trackedTitleStates } from "@/lib/trailers/candidates";
+import { browserAllowsSound } from "@/lib/trailers/sound";
 import type { TrailerFeedItem, TrailerMediaType, TrailerVideo } from "@/lib/trailers/types";
 
 const MUTED_STORAGE_KEY = "showtracker.trailers.muted.v1";
 
-function browserAllowsSound() {
-  if (Platform.OS !== "web") return true;
-  // Browsers only start audio after the visitor has clicked or pressed a key.
-  return typeof navigator !== "undefined" && navigator.userActivation?.hasBeenActive === true;
+function soundAllowed(event?: string) {
+  return Platform.OS !== "web" || browserAllowsSound(typeof navigator === "undefined" ? undefined : navigator, event);
 }
 
 /**
@@ -26,7 +25,9 @@ function browserAllowsSound() {
  */
 export function useTrailerSound() {
   const [prefersMuted, setPrefersMuted] = useState(Platform.OS === "web");
-  const [allowed, setAllowed] = useState(browserAllowsSound);
+  const [allowed, setAllowed] = useState(() => soundAllowed());
+  /** It would not start with sound even after a click. Asking again on every click would stop it each time. */
+  const refused = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -40,7 +41,9 @@ export function useTrailerSound() {
 
   useEffect(() => {
     if (Platform.OS !== "web" || allowed) return;
-    const allow = () => setAllowed(true);
+    const allow = (event: Event) => {
+      if (!refused.current && soundAllowed(event.type)) setAllowed(true);
+    };
     window.addEventListener("pointerup", allow, true);
     window.addEventListener("keydown", allow, true);
     return () => {
@@ -52,13 +55,17 @@ export function useTrailerSound() {
   const muted = prefersMuted || !allowed;
   const toggle = useCallback(() => {
     // Pressing the button is the interaction the browser was waiting for.
+    refused.current = false;
     setAllowed(true);
     const next = !muted;
     setPrefersMuted(next);
     void deviceStorage.setItem(MUTED_STORAGE_KEY, next ? "1" : "0");
   }, [muted]);
-  /** The player reported that the browser would not start with sound. */
-  const blocked = useCallback(() => setAllowed(false), []);
+  /** The trailer would not start with sound. */
+  const blocked = useCallback(() => {
+    refused.current = soundAllowed();
+    setAllowed(false);
+  }, []);
 
   return { muted, toggle, blocked };
 }
