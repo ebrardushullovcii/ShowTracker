@@ -23,10 +23,13 @@ import {
   type ScrollViewProps,
 } from "react-native";
 import {
+  runOnJS,
   useAnimatedReaction,
   useAnimatedRef,
+  useDerivedValue,
   useScrollOffset,
   useSharedValue,
+  withSpring,
   type AnimatedRef,
 } from "react-native-reanimated";
 import { BrandLoader } from "@/components/BrandLoader";
@@ -80,6 +83,16 @@ const WHEEL_STEP_MS = 450;
 const SWIPE_MIN = 40;
 /** Closer than this share of a page to where it belongs: the swipe is over. */
 const AT_REST = 0.02;
+/** No page moves this much of its height between two readings. */
+const LEAP = 0.25;
+/** A leap with nothing after it for this long was real. */
+const CONFIRM_MS = 60;
+/** In a browser the next page's player is a page of its own to load. That waits until this page has settled. */
+const AHEAD_AFTER_MS = 700;
+/** This close, it is no longer moving fast enough for anything else to move against it. */
+const ARRIVING = 0.06;
+/** How what is on a page hangs on to it: softly, with a small bounce as it arrives. */
+const SOFT = { mass: 1, stiffness: 160, damping: 15 };
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -133,14 +146,55 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const current = useRef(startIndex);
   const { width, height } = size;
   const scroller = useAnimatedRef<ScrollView>();
+  const reported = useSharedValue(startIndex * height);
+  useScrollOffset(scroller, reported);
+  // As a finger lifts, a browser can report a place the page never was, for one
+  // frame. A leap is believed once the next reading, or the lack of one, confirms it.
   const offset = useSharedValue(startIndex * height);
-  useScrollOffset(scroller, offset);
-  /** The page the feed last came to rest on. */
-  const rested = useSharedValue(startIndex);
+  const doubted = useSharedValue(false);
+  const confirming = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const confirmLeap = useCallback(
+    (to: number) => {
+      clearTimeout(confirming.current);
+      confirming.current = setTimeout(() => {
+        if (reported.value === to) offset.value = to;
+      }, CONFIRM_MS);
+    },
+    [offset, reported]
+  );
+  useEffect(() => () => clearTimeout(confirming.current), []);
+  useAnimatedReaction(
+    () => reported.value,
+    (now) => {
+      const leap = Math.abs(now - offset.value) > height * LEAP;
+      if (leap && !doubted.value) {
+        doubted.value = true;
+        runOnJS(confirmLeap)(now);
+        return;
+      }
+      doubted.value = false;
+      offset.value = now;
+    },
+    [confirmLeap, height]
+  );
+  // Something soft that is pulled along by the pages, and how far behind it is.
+  const soft = useSharedValue(startIndex * height);
+  useAnimatedReaction(
+    () => offset.value,
+    (now, before) => {
+      // Another feed, or another window size, is not a movement.
+      const jumped = before === null || Math.abs(now - before) > height / 2;
+      soft.value = jumped ? now : withSpring(now, SOFT);
+    },
+    [height]
+  );
+  const behind = useDerivedValue(() => offset.value - soft.value);
+  /** The page the feed is on. A new one counts from the moment it has all but arrived. */
+  const arrived = useSharedValue(startIndex);
   useAnimatedReaction(
     () => offset.value / height,
     (at) => {
-      if (Math.abs(at - Math.round(at)) < AT_REST) rested.value = Math.round(at);
+      if (Math.abs(at - Math.round(at)) < ARRIVING) arrived.value = Math.round(at);
     },
     [height]
   );
@@ -161,7 +215,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     resting.current = true;
     refused.current = [];
     setIndex(startIndex);
-    rested.value = startIndex;
+    arrived.value = startIndex;
     offset.value = startIndex * height;
     list.current?.scrollToOffset({ offset: startIndex * height, animated: false });
     // Only the moment another list takes over matters.
@@ -189,7 +243,12 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // enough for each page to have its own, and so do pages with artwork behind the picture.
   const staged = Platform.OS !== "web" && !layout.wide && !layout.side;
   const [stage] = useState(createTrailerStage);
-  const loaded = staged ? playerPages(index) : [index, index + 1];
+  const [ahead, setAhead] = useState(-1);
+  useEffect(() => {
+    const timer = setTimeout(() => setAhead(index + 1), AHEAD_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [index]);
+  const loaded = staged ? playerPages(index) : ahead === index + 1 ? [index, ahead] : [index];
 
   const goTo = useCallback(
     (next: number, animated = true) => {
@@ -388,7 +447,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       layout={layout}
       place={page}
       offset={offset}
-      rested={rested}
+      arrived={arrived}
+      behind={behind}
       landed={page === index}
       active={playing && page === index}
       preload={visible && loaded.includes(page)}
