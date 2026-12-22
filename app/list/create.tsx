@@ -8,6 +8,7 @@ import { api } from "@/convex/_generated/api";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
 import { ScreenWrapper, PageHeading, PageScrollView } from "@/components/ScreenWrapper";
 import { BrandLoader } from "@/components/BrandLoader";
+import { PROFILE_HREF } from "@/constants/navigation";
 
 export default function CreateListScreen() {
   const [name, setName] = useState("");
@@ -43,7 +44,7 @@ export default function CreateListScreen() {
   };
 
   return (
-    <ScreenWrapper header={{ title: "New list", inline: Platform.OS === "ios", backHref: "/profile", className: "mb-5" }}>
+    <ScreenWrapper header={{ title: "New list", inline: Platform.OS === "ios", backHref: PROFILE_HREF, className: "mb-5" }}>
       <PageScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "never" : "automatic"}

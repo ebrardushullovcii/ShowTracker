@@ -1,0 +1,828 @@
+import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type GestureResponderEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeOut,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
+import { TrailerCaption } from "@/components/trailers/TrailerCaption";
+import { PICTURE_IS_BARE, TrailerPlayer } from "@/components/trailers/TrailerPlayer";
+import { turnedFrame } from "@/components/trailers/TrailerPlayers";
+import { PopIcon, TrailerRail } from "@/components/trailers/TrailerRail";
+import { TrailerTimeline } from "@/components/trailers/TrailerTimeline";
+import { selectionFeedback } from "@/lib/feedback";
+import { toHttpsImageUrl } from "@/lib/image-url";
+import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { createTrailerClock } from "@/lib/trailers/clock";
+import { FULL_BAR, type TrailerLayout } from "@/lib/trailers/layout";
+import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
+import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
+import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
+
+export type TrailerPageActions = {
+  like: (item: TrailerFeedItem, video: TrailerVideo, liked: boolean) => void;
+  save: (item: TrailerFeedItem) => void;
+  open: (item: TrailerFeedItem, editTracking?: boolean) => void;
+  youtube: (item: TrailerFeedItem, video: TrailerVideo) => void;
+  /** For a video that is gone from YouTube: search for the title's trailer instead. */
+  search: (item: TrailerFeedItem) => void;
+  isGone: (video: TrailerVideo) => Promise<boolean>;
+  soundBlocked: () => void;
+  toggleSound: () => void;
+  /** Other trailers of the same title, for when the ones at hand cannot be played. */
+  alternates: (item: TrailerFeedItem, tried: readonly string[]) => Promise<TrailerVideo[]>;
+  /** Artwork and facts for an item that was stored without them. */
+  details: (item: TrailerFeedItem) => Promise<TrailerFeedItem | null>;
+};
+
+type TrailerPageProps = {
+  item: TrailerFeedItem;
+  layout: TrailerLayout;
+  /** This is the page the swipe came to rest on, playing or not. */
+  landed: boolean;
+  /** This is the page on screen and the feed is in view: play. */
+  active: boolean;
+  /** Keep a player loaded: this page is on screen, or a swipe away. */
+  preload: boolean;
+  /** The players stand behind the page, which asks for one here and leaves its picture frame open. */
+  stage?: TrailerStage;
+  muted: boolean;
+  liked: boolean;
+  tracked?: TrackedTitleState;
+  saving: boolean;
+  /** The picture fills the screen. */
+  full: boolean;
+  onFullChange: (full: boolean) => void;
+  /** A finger is holding the trailer at double speed: the feed keeps still. */
+  onHoldChange: (held: boolean) => void;
+  /** Changes when the viewer asks to pause or resume from the keyboard. */
+  pauseSignal: number;
+  actions: TrailerPageActions;
+  /** Nothing of this title could be played. */
+  onUnplayable?: (item: TrailerFeedItem) => void;
+};
+
+const DOUBLE_TAP_MS = 280;
+/** A finger that rests this long plays the trailer at double speed until it lifts. */
+const HOLD_MS = 350;
+const HOLD_RATE = 2;
+/** Players that may break on one trailer before it says that something is wrong. */
+const MAX_REBUILDS = 2;
+/** A start slower than this gets a spinner. Most take about a second. */
+const SLOW_START_MS = 1500;
+const SHADE = ["#09090b00", "#09090b99", "#09090bf0", "#09090b"] as const;
+const SHADE_STOPS = [0.35, 0.6, 0.85, 1] as const;
+const SETTLE_MS = 420;
+const BURST = 110;
+/** Room for the time line and buttons under a picture that fills a wide screen. */
+const WIDE_FULL_BAR = 64;
+const SETTLING = Easing.bezier(0.22, 0.8, 0.24, 1);
+const web = Platform.OS === "web";
+
+function sized(url: string | undefined, width: "w780" | "w1280") {
+  return toHttpsImageUrl(url).replace(/\/t\/p\/w\d+\//, `/t/p/${width}/`);
+}
+
+export const TrailerPage = memo(function TrailerPage({
+  item: given,
+  layout,
+  landed,
+  active,
+  preload,
+  stage,
+  muted,
+  liked,
+  tracked,
+  saving,
+  full,
+  onFullChange,
+  onHoldChange,
+  pauseSignal,
+  actions,
+  onUnplayable,
+}: TrailerPageProps) {
+  const { width, height, wide, frame, poster, side } = layout;
+  // No room for a poster under the picture: wide artwork fills the page behind it.
+  const theatre = wide || side !== null;
+  const viewport = useWindowDimensions();
+  const reduceMotion = useReducedMotion();
+
+  // A liked trailer is stored without artwork. Look it up when its turn is near.
+  const [details, setDetails] = useState<TrailerFeedItem | null>(null);
+  const incomplete = !given.art;
+  useEffect(() => {
+    if (!incomplete || !preload) return;
+    let cancelled = false;
+    actions
+      .details(given)
+      .then((found) => {
+        if (!cancelled) setDetails(found);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [actions, given, incomplete, preload]);
+  const item = useMemo<TrailerFeedItem>(
+    () =>
+      details
+        ? { ...given, show: { ...details.show, ...definedOnly(given.show) }, art: details.art, foreign: details.foreign, tagline: details.tagline, runtimeMinutes: details.runtimeMinutes }
+        : given,
+    [details, given]
+  );
+  const { show } = item;
+
+  const [videos, setVideos] = useState(item.videos);
+  const [videoIndex, setVideoIndex] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  // "video": nothing of this title can be embedded. "player": the player itself did not load.
+  const [failure, setFailure] = useState<"video" | "player" | null>(null);
+  const [started, setStarted] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [userPaused, setUserPaused] = useState(false);
+  const [held, setHeld] = useState(false);
+  const [credit, setCredit] = useState<{ title: string; channel: string } | null>(null);
+  const [seek, setSeek] = useState<{ seconds: number } | null>(null);
+  const [clock] = useState(createTrailerClock);
+  const triedAlternates = useRef(false);
+  const rebuilds = useRef(0);
+  const video = videos[Math.min(videoIndex, videos.length - 1)];
+
+  const wantPlaying = active && !userPaused && !failure;
+  // The page's own still covers the frame until the player says it is playing. A
+  // playing video is never covered. A paused one is only where YouTube would
+  // otherwise lay its title and buttons over it.
+  const covered = !started || failure !== null || (userPaused && !PICTURE_IS_BARE);
+  const starting = wantPlaying && (!started || buffering);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_START_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [starting]);
+
+  const rewind = useCallback(() => {
+    setStarted(false);
+    setBuffering(false);
+  }, []);
+
+  // Kept beside the state: a finger can lift before the hold has been drawn.
+  const holding = useRef(false);
+  const letGo = useCallback(() => {
+    if (!holding.current) return;
+    holding.current = false;
+    setHeld(false);
+    onHoldChange(false);
+  }, [onHoldChange]);
+
+  useEffect(() => {
+    if (active) return;
+    // Leaving a page closes it and forgets a manual pause: coming back plays again.
+    setUserPaused(false);
+    letGo();
+    // Something opened over the page. The picture waits under it as it is.
+    if (!(PICTURE_IS_BARE && landed && preload)) rewind();
+    if (full) onFullChange(false);
+  }, [active, full, landed, letGo, onFullChange, preload, rewind]);
+
+  const handledSignal = useRef(pauseSignal);
+  useEffect(() => {
+    if (handledSignal.current === pauseSignal) return;
+    handledSignal.current = pauseSignal;
+    if (active) setUserPaused((paused) => !paused);
+  }, [active, pauseSignal]);
+
+  const tryNextVideo = useCallback(() => {
+    rewind();
+    setCredit(null);
+    clock.set({ time: 0, duration: 0 });
+    if (videoIndex + 1 < videos.length) {
+      setVideoIndex(videoIndex + 1);
+      return;
+    }
+    if (triedAlternates.current) {
+      setFailure("video");
+      return;
+    }
+    triedAlternates.current = true;
+    actions
+      .alternates(given, videos.map((entry) => entry.key))
+      .then((more) => {
+        if (!more.length) {
+          setFailure("video");
+          return;
+        }
+        setVideos((current) => [...current, ...more]);
+        setVideoIndex((current) => current + 1);
+      })
+      .catch(() => setFailure("video"));
+  }, [actions, clock, given, rewind, videoIndex, videos]);
+
+  const handleMessage = useCallback(
+    (message: TrailerPlayerMessage) => {
+      switch (message.type) {
+        // A player that starts from nothing has no picture yet.
+        case "boot":
+          rewind();
+          break;
+        case "ready":
+          setFailure((current) => (current === "player" ? null : current));
+          break;
+        case "state":
+          if (message.state === 1) setStarted(true);
+          // It ended and starts over: back to the still, like any other start.
+          else if (message.state === 0) rewind();
+          setBuffering(message.state === 3);
+          break;
+        case "credit":
+          setCredit({ title: message.title, channel: message.channel });
+          break;
+        case "progress":
+          clock.set({ time: message.time, duration: message.duration });
+          break;
+        case "blocked":
+          actions.soundBlocked();
+          break;
+        case "stalled":
+          rewind();
+          // Another player goes on from the same place. The stage sees to it by itself.
+          rebuilds.current += 1;
+          if (rebuilds.current > MAX_REBUILDS) setFailure("player");
+          else if (!stage) setAttempt((current) => current + 1);
+          break;
+        case "error":
+          if (isVideoSpecificError(message.code)) tryNextVideo();
+          else {
+            rewind();
+            setFailure("player");
+          }
+          break;
+      }
+    },
+    [actions, clock, rewind, stage, tryNextVideo]
+  );
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      clock.set({ ...clock.get(), time: seconds });
+      setSeek({ seconds });
+    },
+    [clock]
+  );
+
+  // Coming back to a trailer starts it over. One that was only interrupted goes on.
+  const left = useRef(false);
+  useEffect(() => {
+    if (!landed) return;
+    if (left.current) seekTo(0);
+    return () => {
+      left.current = true;
+      clock.set({ time: 0, duration: 0 });
+    };
+  }, [clock, landed, seekTo]);
+
+  const startAt = useCallback(() => clock.get().time, [clock]);
+  const request = useMemo<PlayerRequest | null>(
+    () =>
+      preload && !failure && video
+        ? {
+            videoKey: video.key,
+            captionsWithSound: item.foreign,
+            playing: wantPlaying,
+            rate: held && wantPlaying ? HOLD_RATE : 1,
+            seek,
+            startAt,
+            attempt,
+            onMessage: handleMessage,
+          }
+        : null,
+    [attempt, failure, handleMessage, held, item.foreign, preload, seek, startAt, video, wantPlaying]
+  );
+  useLayoutEffect(() => {
+    stage?.set(given.key, request);
+  }, [given.key, request, stage]);
+  useLayoutEffect(() => () => stage?.set(given.key, null), [given.key, stage]);
+
+  // --- Motion -------------------------------------------------------------
+  // 0: the key art covers the page. 1: it has settled under the picture. It
+  // settles as the swipe lands, not when the video starts, so that nothing
+  // moves around the picture once it is playing. A page that has been left
+  // is reset out of sight.
+  const settle = useSharedValue(0);
+  useEffect(() => {
+    settle.value = landed
+      ? withTiming(1, { duration: reduceMotion ? 0 : SETTLE_MS, easing: SETTLING })
+      : withDelay(SETTLE_MS, withTiming(0, { duration: 0 }));
+  }, [landed, reduceMotion, settle]);
+  const posterStyle = useAnimatedStyle(() => {
+    const away = 1 - settle.value;
+    return { transform: [{ translateY: -poster.top * away }, { scale: 1 + (poster.coverScale - 1) * away }] };
+  }, [poster.coverScale, poster.top]);
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - settle.value }));
+  const settledStyle = useAnimatedStyle(() => ({ opacity: settle.value }));
+
+  const cover = useSharedValue(1);
+  useEffect(() => {
+    cover.value = withTiming(covered ? 1 : 0, { duration: covered ? 100 : 180 });
+  }, [cover, covered]);
+  const coverStyle = useAnimatedStyle(() => ({ opacity: cover.value }));
+  const paused = useSharedValue(0);
+  useEffect(() => {
+    paused.value = withTiming(active && userPaused ? 1 : 0, { duration: 160 });
+  }, [active, paused, userPaused]);
+  const pausedStyle = useAnimatedStyle(() => ({ opacity: paused.value }));
+  const playStyle = useAnimatedStyle(() => ({ transform: [{ scale: 1.25 - 0.25 * paused.value }] }));
+  // Held at double speed, only the trailer is left on the page.
+  const words = useSharedValue(1);
+  useEffect(() => {
+    words.value = withTiming(held ? 0 : 1, { duration: 160 });
+  }, [held, words]);
+  const wordsStyle = useAnimatedStyle(() => ({ opacity: words.value }));
+
+  const [burst, setBurst] = useState<{ x: number; y: number; tilt: number } | null>(null);
+  const burstScale = useSharedValue(0);
+  const burstFade = useSharedValue(0);
+  const burstStyle = useAnimatedStyle(() => ({
+    opacity: burstFade.value,
+    transform: [{ scale: burstScale.value }],
+  }));
+
+  // --- Touch --------------------------------------------------------------
+  const lastTap = useRef(0);
+  const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (singleTap.current) clearTimeout(singleTap.current);
+  }, []);
+
+  const handleTap = (event: GestureResponderEvent) => {
+    const now = Date.now();
+    if (now - lastTap.current < DOUBLE_TAP_MS) {
+      // Double tap: like. It never takes a like away.
+      lastTap.current = 0;
+      if (singleTap.current) clearTimeout(singleTap.current);
+      const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number };
+      const x = point.locationX ?? point.offsetX ?? width / 2;
+      const y = point.locationY ?? point.offsetY ?? height / 2;
+      const onPicture = y < frame.top + frame.height && x >= frame.left && x <= frame.left + frame.width;
+      // The heart lands under the finger. Where nothing may lie on the picture it
+      // goes just below it, and full screen and wide pages, which have no room
+      // there, leave the answer to their button.
+      if (PICTURE_IS_BARE || (!full && !(theatre && onPicture))) {
+        const below = onPicture && !PICTURE_IS_BARE;
+        setBurst({ x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 + (full ? 90 : 0) });
+        burstFade.value = withSequence(withTiming(1, { duration: 60 }), withDelay(420, withTiming(0, { duration: 260 })));
+        burstScale.value = withSequence(withTiming(0.5, { duration: 0 }), withSpring(1, { stiffness: 380, damping: 13, mass: 0.6 }));
+      }
+      selectionFeedback();
+      if (video) actions.like(item, video, true);
+      return;
+    }
+    lastTap.current = now;
+    singleTap.current = setTimeout(() => {
+      if (!failure) setUserPaused((value) => !value);
+    }, DOUBLE_TAP_MS);
+  };
+
+  const canHold = !web && wantPlaying && started;
+  const hold = () => {
+    selectionFeedback();
+    holding.current = true;
+    setHeld(true);
+    onHoldChange(true);
+  };
+
+  useEffect(() => {
+    if (failure === "video") onUnplayable?.(given);
+  }, [failure, given, onUnplayable]);
+
+  // An unplayable video is usually one whose owner switched embedding off: it
+  // still plays on YouTube. One that was deleted does not, so link to a search.
+  const [gone, setGone] = useState(false);
+  const original = given.videos[0];
+  useEffect(() => {
+    if (failure !== "video" || !original) return;
+    let cancelled = false;
+    actions
+      .isGone(original)
+      .then((isGone) => {
+        if (!cancelled) setGone(isGone);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [actions, failure, original]);
+
+  const openYoutube = (target: TrailerVideo) => {
+    // Two copies of the same trailer should not talk over each other.
+    if (!failure) setUserPaused(true);
+    if (failure === "video" && gone) actions.search(item);
+    else actions.youtube(item, failure === "video" ? (original ?? target) : target);
+  };
+
+  const retryPlayer = useCallback(() => {
+    rebuilds.current = 0;
+    setFailure(null);
+    rewind();
+    setAttempt((current) => current + 1);
+  }, [rewind]);
+  // It failed while waiting its turn. The connection may be back by now.
+  const failedAhead = useRef(false);
+  useEffect(() => {
+    if (!active) {
+      failedAhead.current = failure === "player";
+    } else if (failedAhead.current) {
+      failedAhead.current = false;
+      retryPlayer();
+    }
+  }, [active, failure, retryPlayer]);
+
+  // --- Full screen --------------------------------------------------------
+  // On a portrait screen the picture turns on its side. In a browser window
+  // that is already wide, the page itself goes full screen, or fills the space
+  // it has when the browser does not allow that.
+  const [browserFull, setBrowserFull] = useState(false);
+  const turnsOver = height > width;
+  const page = useRef<View>(null);
+  const enterFull = () => {
+    if (web && !turnsOver) {
+      const node = page.current as unknown as HTMLElement | null;
+      const asked = node?.requestFullscreen ? node.requestFullscreen() : Promise.reject(new Error("Unsupported"));
+      void asked.then(
+        () => {
+          setBrowserFull(true);
+          onFullChange(true);
+        },
+        () => {
+          setBrowserFull(false);
+          onFullChange(true);
+        }
+      );
+      return;
+    }
+    onFullChange(true);
+  };
+  const leaveFull = useCallback(() => {
+    if (web && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    onFullChange(false);
+  }, [onFullChange]);
+  useEffect(() => {
+    if (Platform.OS !== "android" || !full) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      leaveFull();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [full, leaveFull]);
+  useEffect(() => {
+    if (!web || !full) return;
+    const wasNative = !!document.fullscreenElement;
+    const onChange = () => {
+      if (wasNative && !document.fullscreenElement) onFullChange(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") leaveFull();
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [full, leaveFull, onFullChange]);
+
+  const spaceWidth = browserFull ? viewport.width : width;
+  const spaceHeight = browserFull ? viewport.height : height;
+  const wideFull = Math.min(spaceWidth, Math.max(0, spaceHeight - WIDE_FULL_BAR) * (16 / 9));
+  const fullBox = turnsOver
+    ? turnedFrame(layout)
+    : { left: (spaceWidth - wideFull) / 2, top: 0, width: wideFull, height: (wideFull * 9) / 16 };
+  const frameBox = full ? fullBox : frame;
+
+  const sideways = turnsOver ? { transform: [{ rotate: "90deg" as const }] } : undefined;
+  const fullButtons = (
+    <>
+      <IconButton
+        icon={muted ? "volume-mute" : "volume-high"}
+        label={muted ? "Turn trailer sound on" : "Turn trailer sound off"}
+        style={sideways}
+        onPress={actions.toggleSound}
+      />
+      {video ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={liked ? `Remove like from ${show.title}` : `Like the ${show.title} trailer`}
+          accessibilityState={{ selected: liked }}
+          onPress={() => actions.like(item, video, !liked)}
+          style={[{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }, sideways]}
+        >
+          <PopIcon icon="heart" on={liked} size={26} />
+        </Pressable>
+      ) : null}
+      <IconButton icon="contract" label="Leave full screen" style={sideways} onPress={leaveFull} />
+    </>
+  );
+
+  const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
+  const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
+  const gutter = layout.floating ? 0 : 16;
+  const railWidth = wide ? 210 : 60;
+  const blockWidth = wide || layout.floating ? Math.max(layout.column, Math.min(width - 32, 480)) : width;
+
+  return (
+    <View ref={page} style={{ width, height, backgroundColor: stage ? "transparent" : "#000", overflow: "hidden" }}>
+      {theatre && backdropUrl && !full ? (
+        <Image
+          aria-hidden
+          accessible={false}
+          source={{ uri: backdropUrl }}
+          blurRadius={48}
+          resizeMode="cover"
+          fadeDuration={0}
+          style={styles.wash}
+        />
+      ) : null}
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
+        accessibilityHint={web ? "Double tap to like" : "Double tap to like. Touch and hold for double speed"}
+        onPress={handleTap}
+        delayLongPress={HOLD_MS}
+        onLongPress={canHold ? hold : undefined}
+        onPressOut={letGo}
+        style={[StyleSheet.absoluteFill, web ? ({ cursor: "default" } as object) : null]}
+      />
+
+      {/* pointerEvents as props throughout: "box-none" is dropped from a style on the web. */}
+      <View
+        pointerEvents="none"
+        style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !full ? 16 : 0 }, frameBox]}
+      >
+        {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted} /> : null}
+        <Animated.View style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
+          {backdropUrl ? (
+            <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+          ) : null}
+        </Animated.View>
+        <Animated.View style={[styles.center, styles.dim, pausedStyle]}>
+          <Animated.View style={playStyle}>
+            <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
+          </Animated.View>
+        </Animated.View>
+        {slow ? (
+          <View style={styles.center}>
+            <ActivityIndicator color="#fafafa" />
+          </View>
+        ) : null}
+      </View>
+
+      {/* Hidden rather than removed in full screen: the art is still in place when the picture shrinks back. */}
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, full ? styles.hidden : null]}>
+        {theatre ? (
+          <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
+            {backdropUrl ? (
+              <Image accessible={false} source={{ uri: backdropUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+            ) : null}
+            <LinearGradient colors={SHADE} locations={SHADE_STOPS} style={StyleSheet.absoluteFill} />
+          </Animated.View>
+        ) : (
+          <>
+            <Animated.View
+              style={[
+                { position: "absolute", left: 0, top: poster.top, width, height: poster.height, transformOrigin: "top" },
+                posterStyle,
+              ]}
+            >
+              {posterUrl ? (
+                <Image accessible={false} source={{ uri: posterUrl }} resizeMode="cover" fadeDuration={0} style={StyleSheet.absoluteFill} />
+              ) : null}
+            </Animated.View>
+            <Animated.View style={[{ position: "absolute", left: 0, right: 0, top: poster.top, height: 96 }, settledStyle]}>
+              <LinearGradient colors={["#000000", "#00000080", "#00000000"]} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
+            </Animated.View>
+          </>
+        )}
+      </View>
+
+      {full ? null : (
+        <>
+          {theatre ? null : (
+            <LinearGradient
+              pointerEvents="none"
+              colors={SHADE}
+              locations={[0, 0.36, 0.74, 1]}
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: Math.min(height * 0.62, layout.bottom + 390) }}
+            />
+          )}
+
+          <Animated.View
+            pointerEvents="box-none"
+            style={[{ position: "absolute", left: frame.left, top: frame.top + frame.height, width: frame.width }, settledStyle]}
+          >
+            <TrailerTimeline clock={clock} width={frame.width} onSeek={seekTo}>
+              <IconButton icon="expand" label="Full screen" onPress={enterFull} />
+            </TrailerTimeline>
+          </Animated.View>
+
+          <Animated.View
+            pointerEvents="box-none"
+            style={[
+              {
+                position: "absolute",
+                left: side ? side.left : (width - blockWidth) / 2,
+                width: side ? side.width : blockWidth,
+                bottom: layout.bottom + (wide ? 8 : 12),
+                paddingLeft: gutter,
+                paddingRight: layout.floating ? 0 : 8,
+              },
+              wordsStyle,
+            ]}
+          >
+            {failure ? (
+              <View className="mb-4 flex-row items-center gap-3 rounded-2xl bg-black/60 py-3 pl-4 pr-3" style={{ marginRight: layout.floating ? 0 : 8 }}>
+                <Text className="flex-1 text-[14px] leading-[19px] font-label text-white">
+                  {failure === "player"
+                    ? "The player didn't load. Check your connection."
+                    : gone
+                      ? "This trailer was taken down."
+                      : "This one only plays on YouTube."}
+                </Text>
+                {failure === "player" ? (
+                  <PillButton label="Try again" accessibilityLabel="Try loading the trailer again" onPress={retryPlayer} />
+                ) : video ? (
+                  <PillButton
+                    label={gone ? "Find another" : "Watch there"}
+                    accessibilityLabel={gone ? `Search YouTube for the ${show.title} trailer` : `Watch the ${show.title} trailer on YouTube`}
+                    onPress={() => openYoutube(video)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+            <View pointerEvents="box-none" className={side ? "gap-3" : "flex-row items-end justify-between"}>
+              <TrailerCaption
+                item={item}
+                wide={wide}
+                width={side ? side.width : Math.min(wide ? 620 : 420, blockWidth - gutter - railWidth - 20)}
+                credit={PICTURE_IS_BARE && !failure && video ? (credit ?? { title: video.name, channel: "" }) : null}
+                onOpen={() => actions.open(item)}
+                onCredit={video ? () => openYoutube(video) : undefined}
+              />
+              <TrailerRail
+                title={show.title}
+                row={theatre}
+                liked={liked}
+                tracked={tracked}
+                saving={saving}
+                onLike={video ? () => actions.like(item, video, !liked) : undefined}
+                onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
+                onYoutube={video ? () => openYoutube(video) : undefined}
+              />
+            </View>
+          </Animated.View>
+        </>
+      )}
+
+      {full && turnsOver ? (
+        <>
+          {/* Only over a paused picture. While it plays, the buttons are in the row past its end. */}
+          {userPaused ? (
+            <View pointerEvents="box-none" style={[{ position: "absolute" }, fullBox]}>
+              <Text className="px-5 pt-4 text-[17px] font-title text-white" style={styles.iconShadow} numberOfLines={1}>
+                {show.title}
+              </Text>
+              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: 0 }}>
+                <TrailerTimeline clock={clock} width={fullBox.width - 48} onSeek={seekTo} />
+              </View>
+            </View>
+          ) : null}
+          <View
+            className="flex-row items-center justify-between px-2"
+            style={{ position: "absolute", left: 0, right: 0, top: layout.turnedBar, height: FULL_BAR }}
+          >
+            {fullButtons}
+          </View>
+        </>
+      ) : full ? (
+        <View style={{ position: "absolute", left: 24, width: spaceWidth - 48, top: fullBox.height }}>
+          <TrailerTimeline clock={clock} width={spaceWidth - 48} onSeek={seekTo}>
+            {fullButtons}
+          </TrailerTimeline>
+        </View>
+      ) : null}
+
+      {/* In the row under the picture, or on it when it fills the screen. */}
+      {held ? (
+        <View
+          pointerEvents="none"
+          style={[
+            { position: "absolute", alignItems: "center" },
+            full ? [fullBox, { paddingTop: 16 }] : { left: frame.left, width: frame.width, top: frame.top + frame.height + 18 },
+          ]}
+        >
+          <SpeedBadge />
+        </View>
+      ) : null}
+
+      {burst ? (
+        <View pointerEvents="none" style={{ position: "absolute", left: burst.x - BURST / 2, top: burst.y - BURST / 2, transform: [{ rotate: `${burst.tilt}deg` }] }}>
+          <Animated.View style={burstStyle}>
+            <Ionicons name="heart" size={BURST} color="#ef4444" style={styles.iconShadow} />
+          </Animated.View>
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
+function definedOnly<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as Partial<T>;
+}
+
+/** Double speed, while a finger holds the trailer. */
+function SpeedBadge() {
+  return (
+    <Animated.View
+      entering={FadeIn.duration(120)}
+      exiting={FadeOut.duration(120)}
+      accessibilityLiveRegion="polite"
+      style={{ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 }}
+    >
+      <Text className="text-[13px] font-title text-white">{HOLD_RATE}x</Text>
+      <Ionicons name="play-forward" size={13} color="#fafafa" />
+    </Animated.View>
+  );
+}
+
+function IconButton({
+  icon,
+  label,
+  style,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  style?: StyleProp<ViewStyle>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      className="active:opacity-60"
+      style={[{ minWidth: 44, height: 44, alignItems: "center", justifyContent: "center" }, style]}
+    >
+      <Ionicons name={icon} size={21} color="#fafafa" style={styles.iconShadow} />
+    </Pressable>
+  );
+}
+
+function PillButton({ label, accessibilityLabel, onPress }: { label: string; accessibilityLabel: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      className="min-h-11 justify-center rounded-full bg-primary px-4 active:opacity-80"
+    >
+      <Text className="text-[14px] font-title text-white">{label}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  // Oversized so the blur's soft edge falls outside the page.
+  wash: { position: "absolute", top: "-10%", left: "-10%", width: "120%", height: "120%", opacity: 0.4 },
+  frame: { position: "absolute", overflow: "hidden" },
+  center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
+  black: { backgroundColor: "#000" },
+  dim: { backgroundColor: "rgba(0,0,0,0.4)" },
+  hidden: { opacity: 0 },
+  iconShadow: { textShadowColor: "rgba(0,0,0,0.5)", textShadowRadius: 10, textShadowOffset: { width: 0, height: 1 } },
+});

@@ -803,6 +803,22 @@ export async function getTmdbTrendingCandidates(
   return candidates;
 }
 
+/** One page of any TMDB movie or series list, with what ranking needs to know about each title. */
+export async function getTmdbCandidateList(
+  mediaType: "tv" | "movie",
+  path: string,
+  params: Record<string, string | number>,
+  options?: RequestOptions
+): Promise<{ candidates: TmdbCandidate[]; hasMore: boolean }> {
+  const cacheKey = `tmdb-candidate-list:${mediaType}:${path}:${JSON.stringify(params)}`;
+  const cached = getCached<{ candidates: TmdbCandidate[]; hasMore: boolean }>(cacheKey);
+  if (cached) return cached;
+  const data = await request<TmdbSearchResult>(path, params, options);
+  const result = { candidates: toTmdbCandidates(data.results, mediaType), hasMore: data.page < data.total_pages };
+  setCached(cacheKey, result, recommendationCacheTtlMs);
+  return result;
+}
+
 // Titles of one kind that many people have watched and rated highly, most
 // rated first. The same lists for every viewer, so they cache well.
 const ACCLAIMED_FILTERS = {

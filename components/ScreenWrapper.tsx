@@ -1,4 +1,4 @@
-import { Stack, useNavigation, useRouter, type Href } from "expo-router";
+import { Stack, useNavigation, useRouter, useSegments, type Href } from "expo-router";
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { LinearGradient } from "expo-linear-gradient";
 import { HeaderHeightContext } from "@react-navigation/elements";
@@ -39,6 +39,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
+import { ProfileAvatarButton } from "@/components/ProfileAvatarButton";
 import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
 import { glass, nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
@@ -359,6 +360,10 @@ function NativeTitle({ header, offset }: PageContext) {
   const restOffset = usePageTopOffset();
   const distance = useDerivedValue(() => Math.max(0, offset.value - restOffset));
   const collapsing = !inline && !backHref && !leftSlot;
+  // The top-level tab screens carry the way into Profile, which has no tab on
+  // iPhone. It sits at the far right, after any action the screen has.
+  const [group] = useSegments();
+  const profile = collapsing && group === "(tabs)";
   const options = useMemo<NativeStackNavigationOptions>(
     () => ({
       ...(inline ? nativeInlineOptions : nativePageOptions),
@@ -368,11 +373,14 @@ function NativeTitle({ header, offset }: PageContext) {
       unstable_headerLeftItems: leftSlot || fallback
         ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{leftSlot ?? <AppBackButton fallbackHref={fallback} />}</> }]
         : undefined,
-      unstable_headerRightItems: iosAction
-        ? () => [collapsing ? tabAction(iosAction) : iosAction]
+      unstable_headerRightItems: iosAction || profile
+        ? () => [
+            ...(iosAction ? [collapsing ? tabAction(iosAction) : iosAction] : []),
+            ...(profile ? [{ type: "custom" as const, hidesSharedBackground: true, element: <ProfileAvatarButton /> }] : []),
+          ]
         : rightSlot ? () => [{ type: "custom", hidesSharedBackground: true, element: <>{rightSlot}</> }] : undefined,
     }),
-    [collapsing, fallback, inline, iosAction, leftSlot, rightSlot, title]
+    [collapsing, fallback, inline, iosAction, leftSlot, profile, rightSlot, title]
   );
   return (
     <>

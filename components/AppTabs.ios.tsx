@@ -9,6 +9,9 @@ const selectedTint = DynamicColorIOS({
   highContrastDark: "#ffaaaa",
 });
 
+// An iPhone tab bar holds five tabs. Profile is not one of them: it opens from
+// the avatar at the top-right of these screens (ProfileAvatarButton) as a page
+// over the tabs. A tab left without a trigger here cannot be opened at all.
 export default function IosTabsLayout() {
   return (
     <NativeTabs tintColor={selectedTint} disableTransparentOnScrollEdge>
@@ -20,6 +23,10 @@ export default function IosTabsLayout() {
         <Label>Discover</Label>
         <Icon sf={{ default: "safari", selected: "safari.fill" }} />
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="trailers">
+        <Label>Trailers</Label>
+        <Icon sf={{ default: "film", selected: "film.fill" }} />
+      </NativeTabs.Trigger>
       <NativeTabs.Trigger name="recommendations">
         <Label>For You</Label>
         <Icon sf="sparkles" />
@@ -27,10 +34,6 @@ export default function IosTabsLayout() {
       <NativeTabs.Trigger name="library">
         <Label>Library</Label>
         <Icon sf={{ default: "rectangle.stack", selected: "rectangle.stack.fill" }} />
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="profile">
-        <Label>Profile</Label>
-        <Icon sf={{ default: "person.crop.circle", selected: "person.crop.circle.fill" }} />
       </NativeTabs.Trigger>
     </NativeTabs>
   );

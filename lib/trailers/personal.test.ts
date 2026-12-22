@@ -1,0 +1,320 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { NormalizedShow } from "@/lib/api/types";
+import type { Bucket, ForYouItem, SourceCandidate } from "@/lib/recommendations/session";
+import { pickTrailerArt } from "@/lib/trailers/art";
+import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { pace } from "@/lib/trailers/pace";
+import { createPersonalTrailerSource, type FreshTitles, type TasteRanker } from "@/lib/trailers/personal";
+import { dayNumber } from "@/lib/trailers/seen";
+import { WEAK_FIT_DAYS, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
+
+function fresh(id: number, mediaType: "movie" | "tv" = "movie"): SourceCandidate {
+  const show: NormalizedShow = { id: `tmdb:${id}`, mediaType, tmdbId: id, title: `${mediaType} ${id}`, posterUrl: "p" };
+  return { show, signals: { genres: [], voteAverage: 0, voteCount: 0, japaneseAnimation: false } };
+}
+
+function scored(candidate: SourceCandidate, score: number, bucket: Bucket = candidate.show.mediaType === "tv" ? "tv" : "movie"): ForYouItem {
+  return {
+    key: `tmdb:${candidate.show.mediaType}:${candidate.show.tmdbId}`,
+    show: candidate.show,
+    bucket,
+    score,
+    sources: 1,
+    reason: { kind: "seed", title: "Iron Man", relation: "watched" },
+  };
+}
+
+function rankerOf(scores: Record<number, number>, picks: ForYouItem[][] = [[]], asked: number[] = []): TasteRanker {
+  let round = 0;
+  return {
+    async scoreTitles(candidates) {
+      asked.push(candidates.length);
+      return {
+        items: candidates.map((entry) => scored(entry, scores[entry.show.tmdbId!] ?? 0)).sort((a, b) => b.score - a.score),
+        failed: [],
+      };
+    },
+    async nextRound() {
+      const items = picks[round] ?? [];
+      round += 1;
+      return { items, failedSources: 0, animeRateLimited: false, done: round >= picks.length };
+    },
+  };
+}
+
+const onePage = (...lists: SourceCandidate[][]): FreshTitles => async () => ({ lists, hasMore: false });
+const none = new Map<string, TrackedTitleState>();
+
+async function drain(source: ReturnType<typeof createPersonalTrailerSource>, limit = 20) {
+  const batches: number[][] = [];
+  for (let page = 1; page <= limit; page += 1) {
+    const { items, hasMore } = await source.loadPage(page);
+    batches.push(items.map((item) => item.show.tmdbId!));
+    if (!hasMore) return batches;
+  }
+  throw new Error("The source never finished.");
+}
+
+test("fresh titles come in the order they fit, whatever order the lists had", async () => {
+  const source = createPersonalTrailerSource({
+    fresh: onePage([fresh(1), fresh(2), fresh(3)]),
+    ranker: rankerOf({ 1: 0.2, 2: 0.9, 3: 0.5 }),
+    tracked: none,
+  });
+  const { items } = await source.loadPage(1);
+  assert.deepEqual(items.map((item) => item.show.tmdbId), [2, 3, 1]);
+  assert.deepEqual(items[0].reason, { title: "Iron Man", relation: "watched" });
+});
+
+test("no page waits for the engine's picks; they join once they are there", async () => {
+  const titles = Array.from({ length: 24 }, (_, index) => fresh(index + 1));
+  const scores = Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]));
+  const ranker = rankerOf(scores, [[scored(fresh(100), 1), scored(fresh(101), 1), scored(fresh(102), 1)]]);
+  const round = ranker.nextRound;
+  let release = () => {};
+  ranker.nextRound = () => new Promise((resolve) => (release = () => resolve(round())));
+
+  const source = createPersonalTrailerSource({ fresh: onePage(titles), ranker, tracked: none });
+  const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
+  assert.deepEqual(await ids(1), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(await ids(2), [7, 8, 9]);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([...(await ids(3)), ...(await ids(4))], [10, 11, 100, 12, 13, 101]);
+});
+
+test("titles that can wait cost nothing on arrival, and still come once everything else has been offered", async () => {
+  const titles = Array.from({ length: 60 }, (_, index) => fresh(index + 1));
+  const waitingIds = Array.from({ length: 20 }, (_, index) => index + 1);
+  const rankedIds: number[] = [];
+  const weak: string[] = [];
+  const ranker = rankerOf(Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, index % 3 ? 0.5 : 0.01])));
+  const score = ranker.scoreTitles;
+  ranker.scoreTitles = (candidates) => {
+    rankedIds.push(...candidates.map((entry) => entry.show.tmdbId!));
+    return score(candidates);
+  };
+  const source = createPersonalTrailerSource({
+    fresh: onePage(titles),
+    ranker,
+    tracked: none,
+    canWait: new Set(waitingIds.map((id) => `movie:${id}`)),
+    onWeakFits: (keys) => weak.push(...keys),
+  });
+  await source.loadPage(1);
+  assert.equal(rankedIds.length, 36);
+  assert.equal(rankedIds.some((id) => waitingIds.includes(id)), false);
+  assert.deepEqual(weak, rankedIds.filter((id) => (id - 1) % 3 === 0).map((id) => `movie:${id}`));
+
+  for (let page = 2, more = true; more; page += 1) {
+    assert.ok(page < 60, "The source never finished.");
+    more = (await source.loadPage(page)).hasMore;
+  }
+  assert.deepEqual([...rankedIds].sort((a, b) => a - b), titles.map((entry) => entry.show.tmdbId!));
+  assert.equal(rankedIds.findIndex((id) => waitingIds.includes(id)), 40);
+});
+
+test("poor matches are remembered for a week, in a text a keychain item can hold", () => {
+  const now = Date.UTC(2026, 11, 22);
+  const today = dayNumber(now);
+  const weak = new Map([["movie:1", today], ["tv:95479", today], ["movie:1290821", today - 3], ["tv:7", today - WEAK_FIT_DAYS]]);
+  assert.deepEqual(decodeWeakFits(encodeWeakFits(weak), now), new Map([["movie:1", today], ["tv:95479", today], ["movie:1290821", today - 3]]));
+  for (const text of [null, "", "nonsense", "mzz:,,", "x1:2;m:3", "t1:-5"]) assert.equal(decodeWeakFits(text, now).size, 0);
+  const many = new Map(Array.from({ length: 900 }, (_, index) => [`movie:${1_200_000 + index}`, today - (index % 5)] as const));
+  const text = encodeWeakFits(many);
+  assert.ok(text.length <= 2000);
+  const kept = decodeWeakFits(text, now);
+  assert.ok(kept.size > 280);
+  // When it is full the newest findings are the ones that stay.
+  assert.equal([...kept.values()].filter((day) => day === today).length, 180);
+});
+
+test("arriving ranks one set and nothing else; the heavier work follows the viewer", async () => {
+  const asked: number[] = [];
+  let rounds = 0;
+  let swipes = 0;
+  const many = Array.from({ length: 100 }, (_, index) => fresh(index + 1));
+  const ranker = rankerOf(Object.fromEntries(many.map((entry, index) => [entry.show.tmdbId!, index % 4 ? 0 : 0.5])), [[], []], asked);
+  const round = ranker.nextRound;
+  ranker.nextRound = () => {
+    rounds += 1;
+    return round();
+  };
+  const source = createPersonalTrailerSource({ fresh: onePage(many), ranker, tracked: none, swipes: () => swipes });
+  await source.loadPage(1);
+  assert.deepEqual([asked, rounds], [[36], 0]);
+
+  // A first swipe ranks the next, smaller set before the good ones run out.
+  swipes = 1;
+  assert.equal((await source.loadPage(2)).items.length, 3);
+  assert.deepEqual([asked, rounds], [[36, 18], 0]);
+
+  // Only someone who keeps going is worth a round of the engine's picks.
+  swipes = 3;
+  await source.loadPage(3);
+  assert.equal(rounds, 1);
+});
+
+test("titles with no tie to the library only come once everything better is used up", async () => {
+  const source = createPersonalTrailerSource({
+    fresh: onePage([fresh(1), fresh(2), fresh(3)]),
+    ranker: rankerOf({ 2: 0.6, 3: 0.02 }, [[scored(fresh(100), 1)]]),
+    tracked: none,
+  });
+  const order = (await drain(source)).flat();
+  assert.equal(order[0], 2);
+  assert.ok(order.indexOf(3) < order.indexOf(1));
+  assert.deepEqual([...order].sort((a, b) => a - b), [1, 2, 3, 100]);
+});
+
+test("nothing already started or dropped is asked about; the watchlist stays and needs no reason", async () => {
+  const asked: number[] = [];
+  const source = createPersonalTrailerSource({
+    fresh: onePage([fresh(1), fresh(2), fresh(3), fresh(4), fresh(5)]),
+    ranker: rankerOf({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 }, [[]], asked),
+    tracked: new Map([["movie:1", "watched"], ["movie:2", "watching"], ["movie:3", "dropped"], ["movie:4", "watchlist"]]),
+  });
+  const { items } = await source.loadPage(1);
+  assert.deepEqual(items.map((item) => item.show.tmdbId), [4, 5]);
+  assert.equal(items[0].reason, undefined);
+  assert.deepEqual(asked, [2]);
+});
+
+test("one kind of title does not fill the page when others fit nearly as well", async () => {
+  const source = createPersonalTrailerSource({
+    fresh: onePage([fresh(1), fresh(2), fresh(3), fresh(4)], [fresh(11, "tv"), fresh(12, "tv")]),
+    ranker: rankerOf({ 1: 0.9, 2: 0.88, 3: 0.87, 4: 0.86, 11: 0.75, 12: 0.7 }),
+    tracked: none,
+  });
+  const { items } = await source.loadPage(1);
+  const kinds = items.map((item) => item.show.mediaType);
+  assert.equal(kinds[1], "tv");
+  assert.ok(kinds.slice(0, 4).filter((kind) => kind === "tv").length === 2);
+});
+
+test("a page asks about a bounded number of titles", async () => {
+  const asked: number[] = [];
+  const many = Array.from({ length: 100 }, (_, index) => fresh(index + 1));
+  const source = createPersonalTrailerSource({ fresh: onePage(many), ranker: rankerOf({}, [[]], asked), tracked: none });
+  await source.loadPage(1);
+  assert.deepEqual(asked, [36]);
+});
+
+test("without a library the fresh titles come as listed, one from each list in turn", async () => {
+  const source = createPersonalTrailerSource({
+    fresh: onePage([fresh(1), fresh(2)], [fresh(11, "tv"), fresh(1)]),
+    tracked: none,
+  });
+  assert.deepEqual(await drain(source), [[1, 11, 2]]);
+});
+
+test("when no title could be asked about, the feed falls back to the lists' order", async () => {
+  const ranker = rankerOf({});
+  ranker.scoreTitles = async (candidates) => ({ items: [], failed: candidates.map((entry) => entry.show.id) });
+  const source = createPersonalTrailerSource({ fresh: onePage([fresh(1), fresh(2)]), ranker, tracked: none });
+  assert.deepEqual((await source.loadPage(1)).items.map((item) => item.show.tmdbId), [1, 2]);
+});
+
+test("a failed list load is reported and the same page can be asked for again", async () => {
+  let fail = true;
+  const source = createPersonalTrailerSource({
+    fresh: async () => {
+      if (fail) throw new Error("offline");
+      return { lists: [[fresh(1)]], hasMore: false };
+    },
+    ranker: rankerOf({ 1: 1 }),
+    tracked: none,
+  });
+  await assert.rejects(source.loadPage(1));
+  fail = false;
+  assert.deepEqual((await source.loadPage(1)).items.map((item) => item.show.tmdbId), [1]);
+});
+
+test("key art without lettering is preferred, and only a logo the app can draw is used", () => {
+  const art = pickTrailerArt(
+    {
+      posters: [
+        { file_path: "/titled.jpg", iso_639_1: "en", vote_average: 9 },
+        { file_path: "/plain.jpg", iso_639_1: null, vote_average: 5 },
+        { file_path: "/better.jpg", iso_639_1: null, vote_average: 6 },
+      ],
+      logos: [
+        { file_path: "/logo.svg", iso_639_1: "en", aspect_ratio: 3, vote_average: 9 },
+        { file_path: "/strip.png", iso_639_1: "en", aspect_ratio: 13, vote_average: 8 },
+        { file_path: "/logo.png", iso_639_1: "en", aspect_ratio: 3, vote_average: 4 },
+      ],
+    },
+    "/fallback.jpg"
+  );
+  assert.match(art.poster!, /\/better\.jpg$/);
+  assert.match(art.logo!.url, /\/logo\.png$/);
+});
+
+test("without textless key art a textless still stands in, and a lettered poster never gets the logo on top", () => {
+  const logos = [{ file_path: "/logo.png", iso_639_1: "en", aspect_ratio: 3 }];
+  const posters = [{ file_path: "/titled.jpg", iso_639_1: "en" }];
+  const still = (width: number) => pickTrailerArt({ posters, logos, backdrops: [{ file_path: "/still.jpg", iso_639_1: null, width }] }, "/titled.jpg");
+  assert.match(still(1920).poster!, /\/original\/still\.jpg$/);
+  assert.match(still(3840).poster!, /\/w1280\/still\.jpg$/);
+  assert.ok(still(1920).logo);
+
+  const lettered = pickTrailerArt({ posters, logos, backdrops: [{ file_path: "/titled-still.jpg", iso_639_1: "en" }] }, "/titled.jpg");
+  assert.match(lettered.poster!, /\/titled\.jpg$/);
+  assert.equal(lettered.logo, undefined);
+  assert.deepEqual(pickTrailerArt(null), { poster: undefined });
+});
+
+test("requests go out in one burst, then a few at a time, and a failure frees its lane", async () => {
+  let running = 0;
+  let peak = 0;
+  const ask = pace(
+    async (id: number) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running -= 1;
+      if (id % 3 === 0) throw new Error("refused");
+      return id;
+    },
+    { burst: 3, lanes: 2 }
+  );
+  const settled = await Promise.allSettled(Array.from({ length: 12 }, (_, index) => ask(index + 1)));
+  assert.equal(settled.filter((result) => result.status === "fulfilled").length, 8);
+  assert.equal(peak, 5);
+});
+
+test("new seasons of watched shows come as soon as they are found, with others between them", async () => {
+  const titles = Array.from({ length: 30 }, (_, index) => fresh(index + 1));
+  const season = (id: number) => ({
+    key: `tv:${id}`,
+    routeId: `tmdb:tv:${id}`,
+    show: fresh(id, "tv").show,
+    videos: [{ key: "aaaaaaaaaaa", name: "Season 2 Trailer", kind: "trailer" as const, official: true }],
+    returning: { season: 2 },
+  });
+  let searches = 0;
+  let recalls = 0;
+  let swipes = 0;
+  const returning = {
+    ready: [season(900)],
+    recall: async () => void (recalls += 1),
+    search: async () => {
+      searches += 1;
+      if (searches === 1) returning.ready.push(season(901), season(900));
+    },
+  };
+  const source = createPersonalTrailerSource({
+    fresh: onePage(titles),
+    ranker: rankerOf(Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]))),
+    tracked: new Map([["tv:900", "watching"], ["tv:901", "watched"]]),
+    returning,
+    swipes: () => swipes,
+  });
+  const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
+  assert.deepEqual(await ids(1), [1, 2, 900, 3, 4, 5]);
+  assert.deepEqual([recalls, searches], [1, 0]);
+  swipes = 2;
+  assert.deepEqual([...(await ids(2)), ...(await ids(3)), ...(await ids(4))], [6, 901, 7, 8, 9, 10, 11, 12, 13]);
+  assert.ok(searches > 0);
+});

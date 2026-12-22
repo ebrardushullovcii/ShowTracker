@@ -17,7 +17,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { IosUpdatePrompt } from "@/components/IosUpdatePrompt";
 import { Sidebar } from "@/components/Sidebar";
-import { nativeInlineOptions } from "@/components/TabStack";
+import { nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { RecentSearchProvider } from "@/hooks/use-recent-searches";
 import { TabReselectProvider } from "@/hooks/use-tab-reselect";
 import { WatchlistPushProvider } from "@/components/WatchlistPush";
@@ -48,6 +48,7 @@ const SHEET_ROUTE_OPTIONS = {
 const SHELL_PATHS = new Set([
   "/home",
   "/discover",
+  "/trailers",
   "/recommendations",
   "/search",
   "/library",
@@ -98,6 +99,10 @@ function RootLayoutContent() {
                   <Stack.Screen
                     name="list/create"
                     options={Platform.OS === "ios" ? { ...nativeInlineOptions, title: "New list" } : undefined}
+                  />
+                  <Stack.Screen
+                    name="account"
+                    options={Platform.OS === "ios" ? { ...nativePageOptions, title: "Profile" } : undefined}
                   />
                   <Stack.Screen name="find" options={{ ...SHEET_ROUTE_OPTIONS, title: "Search" }} />
                   <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />

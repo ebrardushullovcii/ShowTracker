@@ -6,6 +6,7 @@ import { Platform, View } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { useSignOut } from "@/components/SignOutProvider";
 import { clearRecent } from "@/lib/recommendation-rotation";
+import { clearTrailerMemory } from "@/lib/trailers/device-memory";
 import { parsePersonId } from "@/lib/people";
 import { AccountApprovalScreen } from "./AccountApprovalScreen";
 import { BrandLoader } from "./BrandLoader";
@@ -23,7 +24,10 @@ export function AuthGate({ children }: PropsWithChildren) {
   const isPublicRoute = isAuthRoute || isShareRoute || pathname === "/admin" || (Platform.OS === "web" && isLandingRoute);
 
   useEffect(() => {
-    if (Platform.OS === "web" && (isSigningOut || (!isLoading && !isAuthenticated))) clearRecent();
+    if (isSigningOut || (!isLoading && !isAuthenticated)) {
+      if (Platform.OS === "web") clearRecent();
+      void clearTrailerMemory();
+    }
     if (isLoading || isSigningOut) {
       return;
     }

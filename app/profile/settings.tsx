@@ -22,6 +22,7 @@ import { SheetHeader } from "@/components/SheetHeader";
 import { BrandLoader } from "@/components/BrandLoader";
 import { WatchlistPushPreference } from "@/components/WatchlistPush";
 import { useAuthActions } from "@convex-dev/auth/react";
+import { PROFILE_HREF } from "@/constants/navigation";
 
 type AnimeHomeFranchiseMode = "core_only" | "all_relations";
 type AnimeCompletionBehavior =
@@ -202,7 +203,7 @@ export default function ProfileSettingsScreen() {
       router.back();
       return;
     }
-    router.replace("/profile");
+    router.replace(PROFILE_HREF);
   }, [router]);
 
   const saveAnimeSettings = useCallback(async () => {

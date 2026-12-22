@@ -842,6 +842,8 @@ export default function ProfileScreen() {
       contentClassName="px-0"
       header={{
         title: "Profile",
+        // On iPhone this screen is a page over the tabs (see app/account.tsx), so it needs a way back.
+        backHref: Platform.OS === "ios" ? "/home" : undefined,
         eyebrow: "Account",
         icon: "person-outline",
         iosAction: {
