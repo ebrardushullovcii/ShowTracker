@@ -10,6 +10,18 @@ export type TrailerVideo = {
   publishedAt?: string;
 };
 
+/** Artwork made for showing big: key art without lettering, and the title's own logo. */
+export type TrailerArt = {
+  poster?: string;
+  logo?: { url: string; aspect: number };
+};
+
+/** Why a title is in this viewer's feed. */
+export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" };
+
+/** A title on its way into the feed. */
+export type TrailerCandidate = { show: NormalizedShow; reason?: TrailerReason };
+
 /** One page of the feed: a title and its playable videos, best first. */
 export type TrailerFeedItem = {
   /** `movie:123` or `tv:456`, the same key the tracked-library maps use. */
@@ -19,6 +31,8 @@ export type TrailerFeedItem = {
   /** The first entry plays. The rest stand in when a video cannot be embedded. */
   videos: TrailerVideo[];
   tagline?: string;
+  art?: TrailerArt;
+  reason?: TrailerReason;
   runtimeMinutes?: number;
 };
 

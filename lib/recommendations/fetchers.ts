@@ -19,7 +19,7 @@ function japaneseAnimation(signals: TmdbCandidateSignals) {
   return signals.originalLanguage ? signals.originalLanguage === "ja" : Boolean(signals.originCountry?.includes("JP"));
 }
 
-function fromTmdb({ show, signals }: TmdbCandidate): SourceCandidate {
+export function fromTmdb({ show, signals }: TmdbCandidate): SourceCandidate {
   return {
     show,
     signals: {

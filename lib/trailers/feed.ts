@@ -1,18 +1,17 @@
 import type { NormalizedShow } from "../api/types";
-import { trailerTitleKey, type TrailerFeedItem } from "./types";
+import { trailerTitleKey, type TrailerCandidate, type TrailerFeedItem } from "./types";
 
 /**
  * Where the feed's candidate titles come from.
  *
- * This is the seam for ranking. The feed only asks for "the next batch of
- * titles, best first" and does everything else itself: it drops repeats and
- * watched titles, finds each title's trailer, and drops titles that have none.
- * To put personalised picks in front of the viewer, pass a different source to
- * `useTrailerFeed` (or wrap the catalogue source and put your titles first).
+ * The feed only asks for "the next batch of titles, best first" and does
+ * everything else itself: it drops repeats and watched titles, finds each
+ * title's trailer, and drops titles that have none. What "best" means for this
+ * viewer is decided in `personal.ts`.
  */
 export type TrailerCandidateSource = {
   /** `page` starts at 1. Return `hasMore: false` on the last page. */
-  loadPage(page: number): Promise<{ items: NormalizedShow[]; hasMore: boolean }>;
+  loadPage(page: number): Promise<{ items: TrailerCandidate[]; hasMore: boolean }>;
 };
 
 /** Finds a title's trailers. Resolves to null when it has no usable video. */
@@ -52,8 +51,8 @@ export class TrailerFeed {
   private readonly onChange?: () => void;
 
   private items: TrailerFeedItem[] = [];
-  private queue: NormalizedShow[] = [];
-  private heldBack: NormalizedShow[] = [];
+  private queue: TrailerCandidate[] = [];
+  private heldBack: TrailerCandidate[] = [];
   private readonly known = new Set<string>();
   private nextPage = 1;
   private sourceDone = false;
@@ -111,13 +110,13 @@ export class TrailerFeed {
     if (!this.disposed) this.onChange?.();
   }
 
-  private accept(shows: readonly NormalizedShow[]) {
-    for (const show of shows) {
-      const key = trailerTitleKey(show);
+  private accept(candidates: readonly TrailerCandidate[]) {
+    for (const candidate of candidates) {
+      const key = trailerTitleKey(candidate.show);
       if (!key || this.known.has(key)) continue;
       this.known.add(key);
       if (this.exclude.has(key)) continue;
-      (this.recentlySeen.has(key) ? this.heldBack : this.queue).push(show);
+      (this.recentlySeen.has(key) ? this.heldBack : this.queue).push(candidate);
     }
   }
 
@@ -148,7 +147,12 @@ export class TrailerFeed {
       }
 
       const batch = this.queue.splice(0, this.concurrency);
-      const resolved = await Promise.all(batch.map((show) => this.resolve(show).catch(() => null)));
+      const resolved = await Promise.all(
+        batch.map(async ({ show, reason }) => {
+          const item = await this.resolve(show).catch(() => null);
+          return item && reason ? { ...item, reason } : item;
+        })
+      );
       if (this.disposed) return;
       const playable = resolved.filter((item): item is TrailerFeedItem => !!item && item.videos.length > 0);
       if (playable.length) {

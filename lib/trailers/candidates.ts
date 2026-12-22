@@ -1,6 +1,3 @@
-import type { NormalizedShow } from "../api/types";
-import { trailerTitleKey } from "./types";
-
 export type TrackedTitle = {
   mediaType: "tv" | "movie" | "anime";
   tmdbId: number | null;
@@ -45,26 +42,4 @@ export function watchedTitleKeys(tracked: readonly TrackedTitle[]): Set<string> 
     if (state === "watched" || state === "dropped") keys.add(key);
   }
   return keys;
-}
-
-/**
- * Takes one title from each list in turn, so no single list (and no single
- * media type) owns the top of the feed. Repeats and titles without a TMDB
- * movie/series id are dropped.
- */
-export function interleaveCandidates(lists: readonly (readonly NormalizedShow[])[]): NormalizedShow[] {
-  const seen = new Set<string>();
-  const merged: NormalizedShow[] = [];
-  const longest = lists.reduce((max, list) => Math.max(max, list.length), 0);
-  for (let row = 0; row < longest; row += 1) {
-    for (const list of lists) {
-      const show = list[row];
-      if (!show) continue;
-      const key = trailerTitleKey(show);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      merged.push(show);
-    }
-  }
-  return merged;
 }

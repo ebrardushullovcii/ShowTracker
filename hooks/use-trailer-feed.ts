@@ -1,10 +1,14 @@
-import { useQuery } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "@/convex/_generated/api";
-import { catalogueTrailerSource, resolveTrailer } from "@/lib/api/trailers";
+import { useTasteProfile } from "@/hooks/use-taste-profile";
+import { loadFreshTitles, resolveTrailer } from "@/lib/api/trailers";
+import type { NormalizedShow } from "@/lib/api/types";
 import { deviceStorage } from "@/lib/auth/token-storage";
-import { watchedTitleKeys } from "@/lib/trailers/candidates";
-import { TrailerFeed, type TrailerCandidateSource, type TrailerFeedSnapshot } from "@/lib/trailers/feed";
+import { forYouFetchers } from "@/lib/recommendations/fetchers";
+import { createForYouSession } from "@/lib/recommendations/session";
+import { trackedTitleStates, watchedTitleKeys } from "@/lib/trailers/candidates";
+import { TrailerFeed, type TrailerFeedSnapshot } from "@/lib/trailers/feed";
+import { createPersonalTrailerSource } from "@/lib/trailers/personal";
+import { trailerTitleKey } from "@/lib/trailers/types";
 import {
   SEEN_TRAILERS_STORAGE_KEY,
   dayNumber,
@@ -21,13 +25,11 @@ const EMPTY: TrailerFeedSnapshot = { items: [], exhausted: false, failed: false 
 export type TrailerFeedStatus = "loading" | "ready" | "empty" | "error";
 
 /**
- * The trailer feed for this visit. Pass a different `source` to change where
- * candidate titles come from (see `TrailerCandidateSource`); everything after
- * that — skipping watched titles, finding trailers, holding back what was
- * shown recently — stays the same.
+ * The trailer feed for this visit: fresh titles ranked by this viewer's taste,
+ * mixed with the For You engine's picks (see `personal.ts`).
  */
-export function useTrailerFeed(source: TrailerCandidateSource = catalogueTrailerSource) {
-  const tracked = useQuery(api.shows.getTrackedIds, {});
+export function useTrailerFeed() {
+  const taste = useTasteProfile();
   const [seen, setSeen] = useState<Map<string, number> | null>(null);
   const [snapshot, setSnapshot] = useState(EMPTY);
   const feed = useRef<TrailerFeed | null>(null);
@@ -48,16 +50,32 @@ export function useTrailerFeed(source: TrailerCandidateSource = catalogueTrailer
 
   // The library and the seen list are read once, when the feed starts. A
   // title marked watched mid-visit must not pull a page out from under a swipe.
-  const trackedAtStart = useRef(tracked);
-  if (trackedAtStart.current === undefined) trackedAtStart.current = tracked;
-  const ready = tracked !== undefined && seen !== null;
+  const latest = useRef(taste);
+  latest.current = taste;
+  const ready = !taste.isLoading && seen !== null;
 
   useEffect(() => {
-    if (!ready || !seen) return;
+    const { profile, trackedIds } = latest.current;
+    if (!ready || !seen || !profile) return;
+    const library = trackedIds ?? [];
+    const tracked = trackedTitleStates(library);
+    const ranker = profile.seeds.length
+      ? createForYouSession({
+          profile,
+          tab: "all",
+          turn: 0,
+          now: Date.now(),
+          fetchers: forYouFetchers,
+          isTracked: (show: NormalizedShow) => tracked.has(trailerTitleKey(show) ?? ""),
+          // Its anime picks carry no TMDB id to find a trailer with. Anime
+          // tracked or listed on TMDB still counts and still comes through.
+          animeAllowed: () => false,
+        })
+      : undefined;
     const next = new TrailerFeed({
-      source,
+      source: createPersonalTrailerSource({ fresh: loadFreshTitles, ranker, tracked }),
       resolve: resolveTrailer,
-      exclude: watchedTitleKeys(trackedAtStart.current ?? []),
+      exclude: watchedTitleKeys(library),
       recentlySeen: new Set(seen.keys()),
       onChange: () => setSnapshot(next.snapshot()),
     });
@@ -71,7 +89,7 @@ export function useTrailerFeed(source: TrailerCandidateSource = catalogueTrailer
     };
     // `seen` is only the starting list: it grows as trailers are watched.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, source]);
+  }, [ready]);
 
   /** Call with the page on screen so the feed stays ahead of the viewer. */
   const reach = useCallback((index: number) => {

@@ -1,77 +1,108 @@
+import { fromTmdb } from "../recommendations/fetchers";
+import type { SourceCandidate } from "../recommendations/session";
+import { pickTrailerArt, type TrailerImageSource } from "../trailers/art";
 import { rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
-import { interleaveCandidates } from "../trailers/candidates";
-import type { TrailerCandidateSource } from "../trailers/feed";
 import { trailerTitleKey, type TrailerFeedItem, type TrailerMediaType, type TrailerVideo } from "../trailers/types";
 import { getCached, setCached } from "./cache";
-import { normalizeTmdbMedia, normalizeTmdbShowDetails } from "./normalize";
-import { getTmdbShowDetails, requestTmdb, type TmdbMedia, type TmdbSearchResult } from "./tmdb";
+import { normalizeTmdbShowDetails } from "./normalize";
+import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb } from "./tmdb";
 import type { NormalizedShow } from "./types";
 
-const LIST_TTL_MS = 30 * 60 * 1000;
 const TRAILER_TTL_MS = 6 * 60 * 60 * 1000;
-/** How far into each catalogue list the feed reads. */
-const CATALOGUE_PAGES = 8;
+/** How far into each list of fresh titles the feed reads. */
+const FRESH_PAGES = 4;
 /** How many of a title's videos are checked with YouTube before giving up on it. */
 const MAX_CHECKED_VIDEOS = 3;
 
 /** Stand-ins kept per title for when the first video cannot be embedded. */
 const MAX_VIDEOS_PER_TITLE = 5;
 
-// News, talk, reality and daily soaps fill TMDB's popular series lists. What
-// they file under "trailer" is an episode recap or a channel promo.
-const NEVER_A_TRAILER_GENRES = new Set([10763, 10764, 10766, 10767]);
+const DAY_MS = 86_400_000;
+const isoDay = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
 
-type CatalogueMedia = TmdbMedia & { adult?: boolean; original_language?: string };
-type CatalogueList = { path: string; mediaType?: TrailerMediaType };
+// News, talk, reality and daily soaps fill TMDB's series lists. What they file
+// under "trailer" is an episode recap or a channel promo.
+const NEVER_A_TRAILER_GENRES = [10763, 10764, 10766, 10767];
 
-// The order is the order titles are taken in, one from each list per round.
-const CATALOGUE_LISTS: CatalogueList[] = [
-  { path: "/trending/all/week" },
-  { path: "/movie/now_playing", mediaType: "movie" },
-  { path: "/tv/on_the_air", mediaType: "tv" },
-  { path: "/movie/upcoming", mediaType: "movie" },
-  { path: "/movie/popular", mediaType: "movie" },
-  { path: "/tv/popular", mediaType: "tv" },
+type FreshList = {
+  mediaType: TrailerMediaType;
+  path: string;
+  params?: () => Record<string, string | number>;
+  /** Released no longer ago than this. Trending lists carry decades-old series. */
+  maxAgeDays: number;
+};
+
+const FRESH_LISTS: FreshList[] = [
+  { mediaType: "movie", path: "/trending/movie/week", maxAgeDays: 200 },
+  { mediaType: "tv", path: "/trending/tv/week", maxAgeDays: 300 },
+  {
+    mediaType: "movie",
+    path: "/discover/movie",
+    params: () => ({
+      "primary_release_date.gte": isoDay(0),
+      "primary_release_date.lte": isoDay(400),
+      sort_by: "popularity.desc",
+      include_adult: "false",
+    }),
+    maxAgeDays: 0,
+  },
+  {
+    mediaType: "tv",
+    path: "/discover/tv",
+    params: () => ({
+      "first_air_date.gte": isoDay(-180),
+      "first_air_date.lte": isoDay(300),
+      sort_by: "popularity.desc",
+      without_genres: NEVER_A_TRAILER_GENRES.join(","),
+    }),
+    maxAgeDays: 180,
+  },
+  { mediaType: "movie", path: "/movie/now_playing", maxAgeDays: 200 },
+  {
+    mediaType: "tv",
+    path: "/discover/tv",
+    params: () => ({
+      "first_air_date.gte": isoDay(-120),
+      "first_air_date.lte": isoDay(300),
+      sort_by: "popularity.desc",
+      with_genres: 16,
+      with_original_language: "ja",
+    }),
+    maxAgeDays: 120,
+  },
 ];
 
-async function loadCatalogueList(list: CatalogueList, page: number): Promise<{ items: NormalizedShow[]; hasMore: boolean }> {
-  const cacheKey = `tmdb-trailer-list:${list.path}:${page}`;
-  const cached = getCached<{ items: NormalizedShow[]; hasMore: boolean }>(cacheKey);
-  if (cached) return cached;
-
-  const data = await requestTmdb<TmdbSearchResult>(list.path, { page, language: "en-US" });
-  const items = (data.results as CatalogueMedia[])
-    .map((media) => ({ ...media, media_type: list.mediaType ?? media.media_type }))
-    .filter((media) =>
-      (media.media_type === "movie" || media.media_type === "tv") &&
-      !media.adult &&
-      // The page is built around artwork. A title with none has no page.
-      !!media.poster_path &&
-      !!media.backdrop_path &&
-      !media.genre_ids?.some((genre) => NEVER_A_TRAILER_GENRES.has(genre))
-    )
-    .map((media) => normalizeTmdbMedia(media));
-  const result = { items, hasMore: page < Math.min(data.total_pages, CATALOGUE_PAGES) };
-  setCached(cacheKey, result, LIST_TTL_MS);
-  return result;
-}
-
 /**
- * The default candidate source: what is trending, in cinemas, on air, coming
- * soon and popular on TMDB, across movies and series. A list that fails is
+ * New, upcoming and trending movies, series and anime. A list that fails is
  * skipped for that page; the page only fails when every list does.
  */
-export const catalogueTrailerSource: TrailerCandidateSource = {
-  async loadPage(page) {
-    const settled = await Promise.allSettled(CATALOGUE_LISTS.map((list) => loadCatalogueList(list, page)));
-    const loaded = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-    if (!loaded.length) throw new Error("Could not load any trailer list.");
-    return {
-      items: interleaveCandidates(loaded.map((list) => list.items)),
-      hasMore: loaded.some((list) => list.hasMore),
-    };
-  },
-};
+export async function loadFreshTitles(page: number): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
+  const settled = await Promise.allSettled(
+    FRESH_LISTS.map(async ({ mediaType, path, params, maxAgeDays }) => {
+      const { candidates, hasMore } = await getTmdbCandidateList(mediaType, path, {
+        ...params?.(),
+        page,
+        language: "en-US",
+      });
+      const oldest = isoDay(-maxAgeDays - 1);
+      const fresh = candidates.filter(
+        ({ show, signals }) =>
+          // The page is built around artwork. A title with none has no page.
+          !!show.posterUrl &&
+          !!show.backdropUrl &&
+          (show.firstAired ?? "") >= oldest &&
+          !signals.genreIds.some((genre) => NEVER_A_TRAILER_GENRES.includes(genre))
+      );
+      return { fresh: fresh.map(fromTmdb), hasMore };
+    })
+  );
+  const loaded = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  if (!loaded.length) throw new Error("Could not load any list of fresh titles.");
+  return {
+    lists: loaded.map((list) => list.fresh),
+    hasMore: page < FRESH_PAGES && loaded.some((list) => list.hasMore),
+  };
+}
 
 type TmdbVideosPayload = { results?: TrailerVideoSource[] };
 type TmdbTrailerDetails = {
@@ -82,23 +113,34 @@ type TmdbTrailerDetails = {
   episode_run_time?: number[];
   genres?: { id: number; name: string }[];
   overview?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  vote_average?: number;
+  vote_count?: number;
   videos?: TmdbVideosPayload;
+  images?: { posters?: TrailerImageSource[]; logos?: TrailerImageSource[] };
 };
+
+/** A score from a handful of early votes says nothing yet. */
+const MIN_VOTES_SHOWN = 50;
 
 async function loadTrailerVideos(mediaType: TrailerMediaType, tmdbId: number) {
   const details = await requestTmdb<TmdbTrailerDetails>(`/${mediaType}/${tmdbId}`, {
-    append_to_response: "videos",
+    append_to_response: "videos,images",
     include_video_language: "en,null",
+    include_image_language: "en,null",
     language: "en-US",
   });
-  let videos = rankTrailerVideos(details.videos?.results);
+  // The feed only offers series the viewer has not started.
+  const audience = { newcomer: mediaType === "tv" };
+  let videos = rankTrailerVideos(details.videos?.results, ["en"], audience);
   const original = details.original_language;
   if (!videos.length && original && original !== "en") {
     // A film that was never cut in English still has a trailer in its own language.
     const local = await requestTmdb<TmdbVideosPayload>(`/${mediaType}/${tmdbId}/videos`, {
       include_video_language: original,
     });
-    videos = rankTrailerVideos(local.results, [original]);
+    videos = rankTrailerVideos(local.results, [original], audience);
   }
   return { details, videos };
 }
@@ -170,8 +212,10 @@ export async function resolveTrailer(show: NormalizedShow): Promise<TrailerFeedI
       ...show,
       overview: show.overview || details.overview,
       genres: details.genres?.map((genre) => genre.name) ?? show.genres,
+      rating: (details.vote_count ?? 0) >= MIN_VOTES_SHOWN ? details.vote_average : undefined,
     },
     videos,
+    art: pickTrailerArt(details.images, details.poster_path),
     tagline: details.tagline?.trim() || undefined,
     runtimeMinutes: typeof runtime === "number" && runtime > 0 ? runtime : undefined,
   };

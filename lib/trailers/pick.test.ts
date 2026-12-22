@@ -117,3 +117,27 @@ test("a video listed twice appears once, and a missing name gets a plain label",
 test("the YouTube link opens the same video", () => {
   assert.equal(youtubeWatchUrl("xe_5-NJqp_8"), "https://www.youtube.com/watch?v=xe_5-NJqp_8");
 });
+
+test("fan-made videos are never a title's trailer, even when nothing else is there", () => {
+  const named = (key: string, name: string, official = true) => ({ key, site: "YouTube", type: "Trailer", name, official, iso_639_1: "en" });
+  assert.deepEqual(
+    rankTrailerVideos([
+      named("aaaaaaaaaaa", "Official Fan Edit Trailer"),
+      named("bbbbbbbbbbb", "Concept Trailer", false),
+      named("ccccccccccc", "Teaser Trailer"),
+      named("ddddddddddd", "The Fan | Trailer"),
+    ]).map((video) => video.key),
+    ["ccccccccccc", "ddddddddddd"]
+  );
+  assert.deepEqual(rankTrailerVideos([named("aaaaaaaaaaa", "Fan-Made Trailer")]), []);
+});
+
+test("someone new to a series gets the trailer that does not start in a later season", () => {
+  const videos = [
+    { key: "aaaaaaaaaaa", site: "YouTube", type: "Trailer", name: "Season 4 Official Trailer", official: true, iso_639_1: "en", published_at: "2026-01-01" },
+    { key: "bbbbbbbbbbb", site: "YouTube", type: "Trailer", name: "Final Season Trailer", official: true, iso_639_1: "en", published_at: "2026-06-01" },
+    { key: "ccccccccccc", site: "YouTube", type: "Teaser", name: "Season 1 Teaser", official: true, iso_639_1: "en", published_at: "2019-01-01" },
+  ];
+  assert.equal(rankTrailerVideos(videos, ["en"], { newcomer: true })[0].key, "ccccccccccc");
+  assert.equal(rankTrailerVideos(videos)[0].key, "bbbbbbbbbbb");
+});

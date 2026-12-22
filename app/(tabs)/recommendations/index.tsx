@@ -3,6 +3,7 @@ import { Link } from "expo-router";
 import { deviceStorage } from "@/lib/auth/token-storage";
 import { readRecent, rememberBatch, type RecTab } from "@/lib/recommendation-rotation";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
+import { useTasteProfile } from "@/hooks/use-taste-profile";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
@@ -13,8 +14,6 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
-import { useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
 import {
@@ -32,7 +31,6 @@ import {
   type ForYouItem,
   type ForYouReason,
 } from "@/lib/recommendations/session";
-import { buildTasteProfile, withRecentActivity, type TasteProfile } from "@/lib/recommendations/taste-profile";
 import { createShowRouteId } from "@/lib/show-route";
 
 type TrackedDisplayState = {
@@ -49,8 +47,6 @@ const tabOptions = [
 ];
 
 const ANIME_RATE_LIMIT_COOLDOWN_MS = 90_000;
-const RECENT_SEEDS_PER_TYPE = 30;
-const FAVORITES_LIMIT = 60;
 const isRecommendationsDebugEnabled =
   __DEV__ && process.env.EXPO_PUBLIC_DEBUG_RECOMMENDATIONS === "1";
 
@@ -156,15 +152,7 @@ export function RecommendationsScreen() {
     };
   }, [isAnimeRateLimited]);
 
-  const trackedIds = useQuery(api.shows.getTrackedIds, {});
-  // Newest activity straight from the watch indexes. It keeps very large
-  // libraries current, where the tracked rows above stop at their limit.
-  const recentActivity = useQuery(api.shows.getRecommendationSeedsByMedia, {
-    limitPerType: RECENT_SEEDS_PER_TYPE,
-  });
-  const favorites = useQuery(api.stats.getUserFavorites, { limit: FAVORITES_LIMIT });
-  const isLibraryLoading =
-    trackedIds === undefined || recentActivity === undefined || favorites === undefined;
+  const { profile, trackedIds, isLoading: isLibraryLoading } = useTasteProfile();
 
   const trackedStateByKey = useMemo(() => {
     const entries = new Map<string, TrackedDisplayState>();
@@ -188,13 +176,6 @@ export function RecommendationsScreen() {
     }
   }, [isLibraryLoading, trackedStateByKey]);
 
-  const profile = useMemo<TasteProfile | undefined>(() => {
-    if (trackedIds === undefined || recentActivity === undefined || favorites === undefined) {
-      return undefined;
-    }
-    const recent = [...recentActivity.tv, ...recentActivity.anime, ...recentActivity.movie];
-    return buildTasteProfile(withRecentActivity(trackedIds, recent), favorites, Date.now());
-  }, [favorites, recentActivity, trackedIds]);
   const profileRef = useRef(profile);
   const hasTaste = profile ? profile.seeds.length > 0 : undefined;
 

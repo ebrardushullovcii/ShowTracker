@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NormalizedShow } from "@/lib/api/types";
-import { interleaveCandidates, trackedTitleStates, watchedTitleKeys, type TrackedTitle } from "@/lib/trailers/candidates";
+import { trackedTitleStates, watchedTitleKeys, type TrackedTitle } from "@/lib/trailers/candidates";
 import { TrailerFeed, type TrailerCandidateSource } from "@/lib/trailers/feed";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
 
@@ -27,24 +27,12 @@ function pages(...batches: NormalizedShow[][]): TrailerCandidateSource & { asked
     asked,
     async loadPage(page) {
       asked.push(page);
-      return { items: batches[page - 1] ?? [], hasMore: page < batches.length };
+      return { items: (batches[page - 1] ?? []).map((show) => ({ show })), hasMore: page < batches.length };
     },
   };
 }
 
 const keys = (feed: TrailerFeed) => feed.snapshot().items.map((item) => item.key);
-
-test("lists are interleaved one title at a time and repeats are dropped", () => {
-  const merged = interleaveCandidates([
-    [movie(1), movie(2), movie(3)],
-    [series(1), movie(1)],
-    [title("anime", 9), title("movie", undefined), series(2)],
-  ]);
-  assert.deepEqual(
-    merged.map((show) => `${show.mediaType}:${show.tmdbId}`),
-    ["movie:1", "tv:1", "movie:2", "movie:3", "tv:2"]
-  );
-});
 
 test("watched and dropped titles leave the feed, the watchlist and shows in progress stay", () => {
   const tracked: TrackedTitle[] = [
@@ -141,7 +129,7 @@ test("a failed list load is reported and can be retried", async () => {
   const source: TrailerCandidateSource = {
     async loadPage() {
       if (fail) throw new Error("offline");
-      return { items: [movie(1)], hasMore: false };
+      return { items: [{ show: movie(1) }], hasMore: false };
     },
   };
   let changes = 0;
@@ -190,4 +178,14 @@ test("a disposed feed stops reporting", async () => {
   await feed.ensure(2);
   assert.equal(changes, 0);
   assert.deepEqual(keys(feed), []);
+});
+
+test("a trailer keeps the reason its title was picked for", async () => {
+  const reason = { title: "Iron Man", relation: "watched" as const };
+  const feed = new TrailerFeed({
+    source: { loadPage: async () => ({ items: [{ show: movie(1), reason }, { show: movie(2) }], hasMore: false }) },
+    resolve: async (show) => playable(show),
+  });
+  await feed.ensure(2);
+  assert.deepEqual(feed.snapshot().items.map((item) => item.reason), [reason, undefined]);
 });

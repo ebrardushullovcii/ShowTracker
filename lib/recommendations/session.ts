@@ -432,6 +432,33 @@ export function createForYouSession(options: ForYouSessionOptions) {
     return { failedSources, animeRateLimited, fetched: picks.length };
   };
 
+  // Do the people who watch these titles also watch what is in this library?
+  // One request per title. Returns the keys that could not be asked about.
+  const askAudiences = async (candidates: readonly SourceCandidate[], signal?: AbortSignal) => {
+    const failed = new Set<string>();
+    await Promise.all(
+      candidates.map(async (candidate) => {
+        const { show } = candidate;
+        let audience: SeedFetch;
+        try {
+          audience = await fetchers.seedRecommendations({ mediaType: show.mediaType, tmdbId: show.tmdbId }, 1, signal);
+        } catch {
+          if (!signal?.aborted) failed.add(candidateKey(show));
+          return;
+        }
+        audience.candidates.forEach((watched, rank) => {
+          const key = noteSeedTitle(watched.show);
+          if (!key) return;
+          const state = seeds.get(key);
+          if (state) addCandidate(candidate, key, Math.sqrt(state.weight) * rankDecay(rank), false);
+          const dropped = avoided.get(key);
+          if (dropped) addCandidate(candidate, key, Math.sqrt(dropped.weight) * rankDecay(rank), true);
+        });
+      })
+    );
+    return failed;
+  };
+
   // The lists above only reach as far as the seeds sampled so far. This asks
   // the opposite question of the titles most people rate highly: do the
   // people who watch them also watch what is in this library? Every tracked
@@ -472,26 +499,7 @@ export function createForYouSession(options: ForYouSessionOptions) {
         return picked;
       })
     );
-    await Promise.all(
-      lists.flat().map(async (candidate) => {
-        const { show } = candidate;
-        let audience: SeedFetch;
-        try {
-          audience = await fetchers.seedRecommendations({ mediaType: show.mediaType, tmdbId: show.tmdbId }, 1, signal);
-        } catch {
-          if (!signal?.aborted) failedSources++;
-          return;
-        }
-        audience.candidates.forEach((watched, rank) => {
-          const key = noteSeedTitle(watched.show);
-          if (!key) return;
-          const state = seeds.get(key);
-          if (state) addCandidate(candidate, key, Math.sqrt(state.weight) * rankDecay(rank), false);
-          const dropped = avoided.get(key);
-          if (dropped) addCandidate(candidate, key, Math.sqrt(dropped.weight) * rankDecay(rank), true);
-        });
-      })
-    );
+    failedSources += (await askAudiences(lists.flat(), signal)).size;
     return signal?.aborted ? 0 : failedSources;
   };
 
@@ -539,7 +547,7 @@ export function createForYouSession(options: ForYouSessionOptions) {
   };
 
   const emit = (limit: number) => {
-    const scale = 1.5 * median(fetchedWeights);
+    const scale = evidenceScale();
     const ranked: { entry: PoolEntry; score: number; lead: string; reason: ForYouReason | null }[] = [];
     for (const entry of pool.values()) {
       if (entry.shown || !acceptsBucket(entry.bucket) || isTracked(entry.show)) continue;
@@ -612,7 +620,46 @@ export function createForYouSession(options: ForYouSessionOptions) {
     return items;
   };
 
+  // How much evidence counts as a lot. Before any seed has been asked, the
+  // seeds a first round would start with stand in for the ones it did.
+  const evidenceScale = () =>
+    1.5 * median(fetchedWeights.length ? fetchedWeights : profile.seeds.slice(0, 26).map((seed) => Math.sqrt(seed.weight)));
+
   return {
+    /**
+     * Ranks titles the caller found itself, best fit first, by the same
+     * measure as the picks. Works before the first round and gets sharper after
+     * it. Titles nobody could be asked about are left out and listed in
+     * `failed`; a title with no tie to the library scores 0. What is scored
+     * here is the caller's to show, so later rounds do not offer it again.
+     */
+    async scoreTitles(candidates: readonly SourceCandidate[], signal?: AbortSignal): Promise<{ items: ForYouItem[]; failed: string[] }> {
+      const asked = candidates.filter(({ show }) => show.mediaType !== "anime" && show.tmdbId && show.posterUrl);
+      const failed = await askAudiences(asked, signal);
+      if (signal?.aborted) return { items: [], failed: [] };
+      const scale = evidenceScale();
+      const items = asked.flatMap(({ show, signals }): ForYouItem[] => {
+        const key = candidateKey(show);
+        if (failed.has(key)) return [];
+        const bucket = bucketOf(show, signals.japaneseAnimation);
+        const shared = bucket === "anime" ? titleKey(show) : null;
+        const entry = pool.get(key) ?? (shared ? pool.get(titles.get(shared) ?? "") : undefined);
+        if (!entry) return [{ key, show, bucket, score: 0, sources: 0, reason: null }];
+        entry.shown = true;
+        return [
+          {
+            key,
+            show,
+            bucket,
+            score: scoreEntry(entry, scale),
+            sources: entry.support.size - (entry.support.has(TRENDING_KEY) ? 1 : 0),
+            reason: reasonFor(entry).reason,
+          },
+        ];
+      });
+      items.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+      return { items, failed: [...failed] };
+    },
     async nextRound(signal?: AbortSignal): Promise<ForYouRound> {
       const items: ForYouItem[] = [];
       let failedSources = 0;

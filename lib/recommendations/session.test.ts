@@ -323,3 +323,37 @@ test("dated activity leads each fetch and an imported back catalogue only fills 
   assert.equal(pickSeeds(imported, 10, random).length, 10);
   assert.equal(candidateKey(title("anilist", 7).show), "anilist:anime:7");
 });
+
+test("titles handed in are ranked by who else in the library their audience watches", async () => {
+  const calls: string[] = [];
+  const session = start(profileOf([seed("tv:1", 2), seed("movie:2", 1), seed("tv:3", 1)], [seed("tv:9", 1)]), {
+    lists: {
+      "movie:100": [title("movie", 77), title("tv", 1), title("movie", 2)],
+      "movie:101": [title("tv", 3)],
+      "movie:102": [title("movie", 88)],
+      "movie:103": [title("tv", 3), title("tv", 9)],
+      "movie:104": new Error("offline"),
+    },
+  }, { calls });
+  const fresh = { year: 2026, voteCount: 3 };
+  const { items, failed } = await session.scoreTitles([
+    title("movie", 102, fresh), title("movie", 103, fresh), title("movie", 101, fresh), title("movie", 100, fresh), title("movie", 104, fresh),
+  ]);
+
+  assert.deepEqual(items.map((item) => item.show.tmdbId), [100, 101, 103, 102]);
+  assert.equal(items[3].score, 0);
+  assert.deepEqual(items[0].reason, { kind: "seed", title: "Seed tv:1", relation: "watched" });
+  assert.deepEqual(failed, ["tmdb:movie:104"]);
+  // One request per title, and none for the library itself.
+  assert.deepEqual(calls.sort(), ["movie:100#1", "movie:101#1", "movie:102#1", "movie:103#1", "movie:104#1"]);
+});
+
+test("a title ranked for the caller is not offered again as a pick", async () => {
+  const shared = title("tv", 500);
+  const session = start(profileOf([seed("tv:1"), seed("tv:2")]), {
+    lists: { "tv:1": [shared, title("tv", 100)], "tv:2": [shared], "tv:500": [title("tv", 1)] },
+  });
+  const { items } = await session.scoreTitles([shared]);
+  assert.equal(items[0].show.tmdbId, 500);
+  assert.deepEqual(titles((await session.nextRound()).items), ["tv 100"]);
+});
