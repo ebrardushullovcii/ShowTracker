@@ -74,6 +74,20 @@ test("App screens and components use react-native Image (never expo-image) and n
   assert.deepEqual(badProvider, [], `Keep provider API calls behind lib/api/* or Convex actions: ${badProvider.join(", ")}`);
 });
 
+test("Card grids redraw a card that only changes position", () => {
+  // FlashList keeps what a stable renderItem drew until the item or extraData changes. Spacing and
+  // rank badges come from the index, so without extraData they go stale after a search, filter or tab switch.
+  const stale = [];
+  for (const file of [...walk(join(root, "app"), [".tsx"]), ...walk(join(root, "components"), [".tsx"])]) {
+    const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+    if (!/getPosterGridCellStyle\(index\b/.test(text)) continue;
+    for (const [list] of text.matchAll(/^( *)<FlashList\b[\s\S]*?^\1\/>/gm)) {
+      if (/\brenderItem=\{\w+\}/.test(list) && !/\bextraData=/.test(list)) stale.push(file.slice(root.length + 1));
+    }
+  }
+  assert.deepEqual(stale, [], `Pass the list's data as extraData: ${stale.join(", ")}`);
+});
+
 test("Exported public Convex queries, mutations, and actions declare explicit args validators", () => {
   const convexFiles = walk(join(root, "convex"), [".ts"]).filter((f) => !f.endsWith(".test.ts"));
   const missingArgs = [];
