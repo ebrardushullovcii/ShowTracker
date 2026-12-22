@@ -1,5 +1,6 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
+import { ACCOUNT_SEEN_LIMIT, decodeSeenTrailers, encodeSeenTrailers, mergeSeenTrailers } from "../lib/trailers/seen";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mutation, query } from "./lib/approvedFunctions";
@@ -8,6 +9,8 @@ import { mutation, query } from "./lib/approvedFunctions";
 const LIKES_SHOWN = 300;
 const YOUTUBE_KEY = /^[A-Za-z0-9_-]{11}$/;
 const ARTWORK_HOST = "https://image.tmdb.org/";
+/** A full device list, with room to spare. */
+const SEEN_TEXT_LIMIT = 4000;
 
 const mediaTypeValidator = v.union(v.literal("tv"), v.literal("movie"));
 
@@ -111,5 +114,37 @@ export const setLike = mutation({
       });
     }
     return { liked: true };
+  },
+});
+
+async function seenBy(ctx: QueryCtx, userId: Id<"users">) {
+  return await ctx.db.query("trailerMemory").withIndex("by_user", (q) => q.eq("userId", userId)).first();
+}
+
+/** The trailers this viewer has watched lately, on any of their devices. Read when they come to the tab, not subscribed to. */
+export const getSeen = query({
+  args: {},
+  returns: v.string(),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    return (userId ? await seenBy(ctx, userId as Id<"users">) : null)?.seen ?? "";
+  },
+});
+
+/** Adds trailers watched on one device. `seen` is packed like the list itself. */
+export const noteSeen = mutation({
+  args: { seen: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (args.seen.length > SEEN_TEXT_LIMIT) throw new ConvexError("Too many trailers at once.");
+    const now = Date.now();
+    const memory = await seenBy(ctx, userId);
+    const seen = decodeSeenTrailers(memory?.seen, now);
+    if (!mergeSeenTrailers(seen, decodeSeenTrailers(args.seen, now)).length) return null;
+    const text = encodeSeenTrailers(seen, ACCOUNT_SEEN_LIMIT);
+    if (memory) await ctx.db.patch(memory._id, { seen: text });
+    else await ctx.db.insert("trailerMemory", { userId, seen: text });
+    return null;
   },
 });

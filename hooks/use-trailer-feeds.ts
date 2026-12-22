@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSeenTrailers } from "@/hooks/use-seen-trailers";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
 import { loadFreshTitles, loadReturningSoon, loadReturningTrailer, resolveTrailer } from "@/lib/api/trailers";
 import type { NormalizedShow } from "@/lib/api/types";
@@ -16,12 +17,7 @@ import {
   encodeReturning,
   type ReturningMemo,
 } from "@/lib/trailers/returning";
-import {
-  SEEN_TRAILERS_STORAGE_KEY,
-  dayNumber,
-  decodeSeenTrailers,
-  encodeSeenTrailers,
-} from "@/lib/trailers/seen";
+import { dayNumber } from "@/lib/trailers/seen";
 import { trailerTitleKey, type TrailerScope } from "@/lib/trailers/types";
 import { WEAK_FITS_STORAGE_KEY, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 
@@ -35,11 +31,13 @@ export type TrailerFeedStatus = "loading" | "ready" | "empty" | "error";
 /**
  * The two trailer feeds for this visit, made from the viewer's taste (see
  * `feeds.ts`). What they like, save or watch while they are here counts from
- * the next swipes on. `scope` is the feed on screen.
+ * the next swipes on. `scope` is the feed on screen, `inFront` whether it is
+ * being looked at.
  */
-export function useTrailerFeeds(scope: TrailerScope | null) {
+export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
   const taste = useTasteProfile();
-  const [seen, setSeen] = useState<Map<string, number> | null>(null);
+  const { lists: seen, elsewhere, markSeen, markRefused } = useSeenTrailers(inFront);
+  const [notesRead, setNotesRead] = useState(false);
   const returningMemo = useRef<ReturningMemo>(new Map());
   const weakFits = useRef(new Map<string, number>());
   const [snapshots, setSnapshots] = useState(NOTHING);
@@ -48,15 +46,11 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
   useEffect(() => {
     let cancelled = false;
     const stored = (key: string) => Promise.resolve(deviceStorage.getItem(key)).catch(() => null);
-    void Promise.all([
-      stored(SEEN_TRAILERS_STORAGE_KEY),
-      stored(RETURNING_STORAGE_KEY),
-      stored(WEAK_FITS_STORAGE_KEY),
-    ]).then(([seenText, returningText, weakText]) => {
+    void Promise.all([stored(RETURNING_STORAGE_KEY), stored(WEAK_FITS_STORAGE_KEY)]).then(([returningText, weakText]) => {
       if (cancelled) return;
       weakFits.current = decodeWeakFits(weakText, Date.now());
       returningMemo.current = decodeReturning(returningText, dayNumber(Date.now()));
-      setSeen(decodeSeenTrailers(seenText, Date.now()));
+      setNotesRead(true);
     });
     return () => {
       cancelled = true;
@@ -67,7 +61,7 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
   // title marked watched mid-visit must not pull a page out from under a swipe.
   const latest = useRef(taste);
   latest.current = taste;
-  const ready = !taste.isLoading && seen !== null;
+  const ready = !taste.isLoading && seen !== null && notesRead;
 
   useEffect(() => {
     const { profile, trackedIds } = latest.current;
@@ -75,6 +69,7 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
     const library = trackedIds ?? [];
     const tracked = trackedTitleStates(library);
     const now = Date.now();
+    const recentlySeen = new Set([...seen.watched.keys(), ...seen.refused.keys()]);
     const ranker = profile.seeds.length
       ? createForYouSession({
           profile,
@@ -97,14 +92,14 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
       returning: createReturningShows({
         rows: library,
         memo: returningMemo.current,
-        seen: new Set(seen.keys()),
+        seen: recentlySeen,
         today: dayNumber(now),
         loadAhead: loadReturningSoon,
         load: loadReturningTrailer,
         remember: (memo) => void deviceStorage.setItem(RETURNING_STORAGE_KEY, encodeReturning(memo)),
       }),
       exclude: watchedTitleKeys(library),
-      recentlySeen: new Set(seen.keys()),
+      recentlySeen,
       weakFits: new Set(weakFits.current.keys()),
       onWeakFits: (keys) => {
         const today = dayNumber(Date.now());
@@ -127,6 +122,10 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
     if (feeds && scope) void feeds.open(scope);
   }, [feeds, scope]);
 
+  useEffect(() => {
+    if (feeds && elsewhere.size) feeds.hold(elsewhere);
+  }, [elsewhere, feeds]);
+
   const { profile } = taste;
   useEffect(() => {
     if (feeds && profile) void feeds.learn(profile);
@@ -145,28 +144,16 @@ export function useTrailerFeeds(scope: TrailerScope | null) {
   /** Has the other feed ready by the time they look at it. */
   const prepare = useCallback((other: TrailerScope) => void feeds?.open(other), [feeds]);
 
-  const persist = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const markSeen = useCallback((key: string) => {
-    if (!seen) return;
-    const today = dayNumber(Date.now());
-    if (seen.get(key) === today) return;
-    seen.set(key, today);
-    if (persist.current) clearTimeout(persist.current);
-    persist.current = setTimeout(() => {
-      void deviceStorage.setItem(SEEN_TRAILERS_STORAGE_KEY, encodeSeenTrailers(seen));
-    }, 1500);
-  }, [seen]);
-
   /**
    * A trailer the player refuses, found before the viewer reached it. It waits
-   * like a seen one, so the next visit does not run into it first again.
+   * like a watched one, so the next visit does not run into it first again.
    */
   const drop = useCallback(
     (key: string) => {
       if (scope) feeds?.remove(scope, key);
-      markSeen(key);
+      markRefused(key);
     },
-    [feeds, markSeen, scope]
+    [feeds, markRefused, scope]
   );
 
   const { items, exhausted, failed } = scope ? snapshots[scope] : EMPTY;

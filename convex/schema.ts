@@ -90,6 +90,11 @@ export default defineSchema({
   })
     .index("by_user_likedAt", ["userId", "likedAt"])
     .index("by_user_title", ["userId", "mediaType", "tmdbId"]),
+  // Trailers a viewer has watched lately, on any device, packed (lib/trailers/seen.ts).
+  trailerMemory: defineTable({
+    userId: v.id("users"),
+    seen: v.string(),
+  }).index("by_user", ["userId"]),
   // What a viewer has scrolled past in For You, packed (lib/recommendations/passed.ts).
   suggestionMemory: defineTable({
     userId: v.id("users"),

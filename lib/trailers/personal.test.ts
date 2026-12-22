@@ -420,3 +420,32 @@ test("a change that says nothing new leaves the feed alone", async () => {
   await feeds.learn(LIKED);
   assert.deepEqual(ids(), before);
 });
+
+test("what was watched on another device meanwhile is skipped here, except what is already in view", async () => {
+  const { feeds, ids } = feedsOf(Array.from({ length: 24 }, (_, index) => fresh(index + 1)), []);
+  await feeds.open("upcoming");
+  feeds.reach("upcoming", 1);
+  await feeds.open("upcoming");
+  const before = ids();
+  // The one on screen, the next one, two further down, and one that has not come up yet.
+  const watched = [before[1], before[2], before[4], before[5], 24];
+  feeds.hold(new Set(watched.map((id) => `movie:${id}`)));
+  await feeds.open("upcoming");
+  const after = ids();
+  assert.deepEqual(after.slice(0, 3), before.slice(0, 3));
+  assert.equal(after.length, before.length);
+  assert.equal(after.slice(3).some((id) => watched.includes(id)), false);
+  // They are still there once everything new has been offered.
+  feeds.reach("upcoming", 40);
+  await feeds.open("upcoming");
+  assert.deepEqual([...ids()].sort((a, b) => a - b), Array.from({ length: 24 }, (_, index) => index + 1));
+  assert.deepEqual(new Set(ids().slice(-3)), new Set([before[4], before[5], 24]));
+});
+
+test("a feed that is opened later knows it too", async () => {
+  const { feeds, ids } = feedsOf(Array.from({ length: 10 }, (_, index) => out(index + 1)), []);
+  await feeds.open("upcoming");
+  feeds.hold(new Set(["movie:1", "movie:2"]));
+  await feeds.open("out");
+  assert.equal(ids().slice(0, 6).some((id) => id <= 2), false);
+});
