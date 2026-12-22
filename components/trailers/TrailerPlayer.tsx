@@ -18,6 +18,8 @@ export type TrailerPlayerProps = PlayerRequest & {
   muted: boolean;
   /** Web only: the viewer may press YouTube's own buttons. */
   touchable?: boolean;
+  /** Apps only: the system ended this player to get its memory back. It is built again by itself. */
+  onEnded?: () => void;
 };
 
 /**
@@ -31,7 +33,7 @@ const FRAME_SCRIPTS = brokenPlayerScript + (PICTURE_IS_BARE ? barePlayerScript :
 // The web view never receives touches (the feed owns every swipe and tap) and
 // never navigates: it shows the player page and nothing else.
 export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerProps) {
-  const { attempt, onMessage } = props;
+  const { attempt, onMessage, onEnded } = props;
   const webView = useRef<WebView>(null);
   const missing = useRef(false);
   const order = useCallback((command: TrailerPlayerCommand) => {
@@ -50,6 +52,10 @@ export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerPro
   }, [build]);
   const rebuildRef = useRef(rebuild);
   rebuildRef.current = rebuild;
+  const handleEnded = useCallback(() => {
+    onEnded?.();
+    rebuild();
+  }, [onEnded, rebuild]);
   const attempted = useRef(attempt);
   useEffect(() => {
     if (attempt > attempted.current) rebuild();
@@ -80,8 +86,8 @@ export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerPro
         }}
         // The system can discard a web view's process to reclaim memory, which
         // leaves a blank view. Build the page again in the state wanted now.
-        onContentProcessDidTerminate={rebuild}
-        onRenderProcessGone={rebuild}
+        onContentProcessDidTerminate={handleEnded}
+        onRenderProcessGone={handleEnded}
         allowsInlineMediaPlayback
         mediaPlaybackRequiresUserAction={false}
         allowsFullscreenVideo={false}

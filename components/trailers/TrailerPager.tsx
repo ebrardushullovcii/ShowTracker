@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { totalMemory } from "expo-device";
 import {
   forwardRef,
   useCallback,
@@ -97,6 +98,8 @@ const CONFIRM_MS = 60;
  * is, and a player further ahead is worth more.
  */
 const SETTLED_MS = 1100;
+/** Below this the device is short of memory from the start: phones sold with 4 GB. */
+const PLENTY_OF_MEMORY = 5 * 1024 ** 3;
 /** Artwork is fetched for this many pages ahead. */
 const ART_AHEAD = 5;
 /**
@@ -333,13 +336,16 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   }, [feed, index]);
   const from = settledOn.feed === feed ? settledOn.index : index;
   const first = firstPlayerPage(index, from);
-  // The device says when memory runs short. A page and a player fewer from then on.
-  const [short, setShort] = useState(false);
+  // Some devices are short of memory from the start. The others say so when it runs
+  // out, or simply end a player, and building that one again takes seconds of work.
+  // A player and a few pages fewer from then on.
+  const [short, setShort] = useState(Platform.OS !== "web" && totalMemory !== null && totalMemory < PLENTY_OF_MEMORY);
+  const runShort = useCallback(() => setShort(true), []);
   useEffect(() => {
     if (Platform.OS === "web") return;
-    const subscription = AppState.addEventListener("memoryWarning", () => setShort(true));
+    const subscription = AppState.addEventListener("memoryWarning", runShort);
     return () => subscription.remove();
-  }, []);
+  }, [runShort]);
   const players = short ? FEW_PLAYERS : PLAYERS;
   const loaded = staged ? playerPages(first, players) : from === index ? [index, index + 1] : [from, index];
 
@@ -596,7 +602,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         // Ahead of the pages, so behind them: each page leaves its picture frame open.
         ListHeaderComponent={
           staged && visible ? (
-            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} full={full} muted={muted} />
+            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} full={full} muted={muted} onEnded={runShort} />
           ) : null
         }
         renderScrollComponent={renderScroller}

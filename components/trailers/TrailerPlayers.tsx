@@ -42,6 +42,7 @@ export function TrailerPlayers({
   layout,
   full,
   muted,
+  onEnded,
 }: {
   stage: TrailerStage;
   items: TrailerFeedItem[];
@@ -53,6 +54,8 @@ export function TrailerPlayers({
   layout: TrailerLayout;
   full: boolean;
   muted: boolean;
+  /** The system ended a player to get its memory back. */
+  onEnded: () => void;
 }) {
   // The trailer on screen has the device and the connection to itself until it
   // plays. Only then are the others given theirs to make ready.
@@ -94,6 +97,7 @@ export function TrailerPlayers({
         style={{ ...box, top: page * layout.height + box.top }}
         muted={muted}
         onHealth={report}
+        onEnded={onEnded}
         onPlaying={page === index ? settle : undefined}
       />
     );
@@ -109,6 +113,7 @@ const Player = memo(function Player({
   style,
   muted,
   onHealth,
+  onEnded,
   onPlaying,
 }: {
   player: number;
@@ -121,6 +126,7 @@ const Player = memo(function Player({
   style: ViewStyle;
   muted: boolean;
   onHealth: (player: number, state: PlayerHealth) => void;
+  onEnded: () => void;
   onPlaying?: () => void;
 }) {
   const request = useSyncExternalStore(stage.subscribe, () => (itemKey && !waits ? stage.get(itemKey) : null));
@@ -161,7 +167,7 @@ const Player = memo(function Player({
   if (!shown) return null;
   return (
     <View pointerEvents="none" style={[styles.frame, style]}>
-      <TrailerPlayer key={generation} {...shown} playing={!!request?.playing} muted={muted} onMessage={handleMessage} />
+      <TrailerPlayer key={generation} {...shown} playing={!!request?.playing} muted={muted} onMessage={handleMessage} onEnded={onEnded} />
     </View>
   );
 });
