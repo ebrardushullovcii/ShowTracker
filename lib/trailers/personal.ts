@@ -22,6 +22,10 @@ export type PersonalSourceOptions = {
   tracked: ReadonlyMap<string, TrackedTitleState>;
   /** New seasons of shows the viewer watches. */
   returning?: ReturningShows;
+  /** Seen lately, or a poor match on an earlier visit. Ranked only once everything else has been offered. */
+  canWait?: ReadonlySet<string>;
+  /** Told which titles turned out to be a poor match, keyed like feed items. */
+  onWeakFits?: (keys: string[]) => void;
   /**
    * How far the viewer has come, counted in swipes. Arriving loads only what
    * the first few trailers need; the rest starts as they show they are staying.
@@ -77,11 +81,20 @@ function withReason(item: ForYouItem, tracked: ReadonlyMap<string, TrackedTitleS
  * there: no page waits for them while there is anything else to show. Fresh titles nobody with this taste
  * watches are kept back until everything better has been shown.
  */
-export function createPersonalTrailerSource({ fresh, ranker, tracked, returning, swipes = () => Infinity }: PersonalSourceOptions): TrailerCandidateSource {
+export function createPersonalTrailerSource({
+  fresh,
+  ranker,
+  tracked,
+  returning,
+  canWait,
+  onWeakFits,
+  swipes = () => Infinity,
+}: PersonalSourceOptions): TrailerCandidateSource {
   const known = new Set<string>();
   let listPage = 1;
   let listsDone = false;
   let queue: SourceCandidate[] = [];
+  let waiting: SourceCandidate[] = [];
   let ranked: Scored[] = [];
   let leftovers: TrailerCandidate[] = [];
   let picks: Scored[] = [];
@@ -134,7 +147,8 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, returning,
         const candidate = list[row];
         if (!candidate || !claim(candidate.show)) continue;
         buzz.set(candidateKey(candidate.show), 1 - BUZZ * Math.min(1, listPage - 2 + row / Math.max(1, list.length)));
-        queue.push(candidate);
+        const later = ranker && canWait?.has(trailerTitleKey(candidate.show) ?? "");
+        (later ? waiting : queue).push(candidate);
       }
     }
   };
@@ -144,8 +158,10 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, returning,
     setSize = NEXT_SET;
     if (!batch.length) return;
     const { items, failed } = await taste.scoreTitles(batch);
+    const weak: string[] = [];
     for (const item of items) {
       const score = item.score * (buzz.get(item.key) ?? 1);
+      if (score < GOOD_FIT) weak.push(trailerTitleKey(item.show) ?? "");
       if (score > 0) ranked.push({ candidate: withReason(item, tracked), score, bucket: item.bucket });
       else leftovers.push({ show: item.show });
     }
@@ -154,9 +170,10 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, returning,
       leftovers = [...batch.map(({ show }) => ({ show })), ...leftovers];
     }
     ranked.sort((a, b) => b.score - a.score);
+    if (weak.length) onWeakFits?.(weak);
   };
 
-  const canRank = () => !listsDone || queue.length > 0;
+  const canRank = () => !listsDone || queue.length > 0 || waiting.length > 0;
 
   /** Ranks the next set of fresh titles. One set at a time, shared by whoever asks. */
   const rankMore = (taste: TasteRanker) => {
@@ -169,6 +186,7 @@ export function createPersonalTrailerSource({ fresh, ranker, tracked, returning,
           if (!queue.length) throw error;
         }
       }
+      if (!queue.length && listsDone) [queue, waiting] = [waiting, []];
       await scoreFresh(taste);
     })().finally(() => {
       ranking = null;

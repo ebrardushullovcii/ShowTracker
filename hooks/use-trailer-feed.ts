@@ -10,6 +10,7 @@ import { TrailerFeed, type TrailerFeedSnapshot } from "@/lib/trailers/feed";
 import { pace } from "@/lib/trailers/pace";
 import { createPersonalTrailerSource } from "@/lib/trailers/personal";
 import { trailerTitleKey } from "@/lib/trailers/types";
+import { WEAK_FITS_STORAGE_KEY, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 import {
   RETURNING_STORAGE_KEY,
   createReturningShows,
@@ -40,6 +41,7 @@ export function useTrailerFeed() {
   const taste = useTasteProfile();
   const [seen, setSeen] = useState<Map<string, number> | null>(null);
   const returningMemo = useRef<ReturningMemo>(new Map());
+  const weakFits = useRef(new Map<string, number>());
   const [snapshot, setSnapshot] = useState(EMPTY);
   const feed = useRef<TrailerFeed | null>(null);
   const wanted = useRef(FIRST_BATCH);
@@ -48,8 +50,13 @@ export function useTrailerFeed() {
   useEffect(() => {
     let cancelled = false;
     const stored = (key: string) => Promise.resolve(deviceStorage.getItem(key)).catch(() => null);
-    void Promise.all([stored(SEEN_TRAILERS_STORAGE_KEY), stored(RETURNING_STORAGE_KEY)]).then(([seenText, returningText]) => {
+    void Promise.all([
+      stored(SEEN_TRAILERS_STORAGE_KEY),
+      stored(RETURNING_STORAGE_KEY),
+      stored(WEAK_FITS_STORAGE_KEY),
+    ]).then(([seenText, returningText, weakText]) => {
       if (cancelled) return;
+      weakFits.current = decodeWeakFits(weakText, Date.now());
       returningMemo.current = decodeReturning(returningText, dayNumber(Date.now()));
       setSeen(decodeSeenTrailers(seenText, Date.now()));
     });
@@ -97,6 +104,12 @@ export function useTrailerFeed() {
         ranker,
         tracked,
         returning,
+        canWait: new Set([...seen.keys(), ...weakFits.current.keys()]),
+        onWeakFits: (keys) => {
+          const today = dayNumber(Date.now());
+          for (const key of keys) weakFits.current.set(key, today);
+          void deviceStorage.setItem(WEAK_FITS_STORAGE_KEY, encodeWeakFits(weakFits.current));
+        },
         swipes: () => reached.current,
       }),
       resolve: resolveTrailer,

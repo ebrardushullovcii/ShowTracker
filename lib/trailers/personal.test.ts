@@ -6,6 +6,8 @@ import { pickTrailerArt } from "@/lib/trailers/art";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { pace } from "@/lib/trailers/pace";
 import { createPersonalTrailerSource, type FreshTitles, type TasteRanker } from "@/lib/trailers/personal";
+import { dayNumber } from "@/lib/trailers/seen";
+import { WEAK_FIT_DAYS, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 
 function fresh(id: number, mediaType: "movie" | "tv" = "movie"): SourceCandidate {
   const show: NormalizedShow = { id: `tmdb:${id}`, mediaType, tmdbId: id, title: `${mediaType} ${id}`, posterUrl: "p" };
@@ -80,6 +82,52 @@ test("no page waits for the engine's picks; they join once they are there", asyn
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual([...(await ids(3)), ...(await ids(4))], [10, 11, 100, 12, 13, 101]);
+});
+
+test("titles that can wait cost nothing on arrival, and still come once everything else has been offered", async () => {
+  const titles = Array.from({ length: 60 }, (_, index) => fresh(index + 1));
+  const waitingIds = Array.from({ length: 20 }, (_, index) => index + 1);
+  const rankedIds: number[] = [];
+  const weak: string[] = [];
+  const ranker = rankerOf(Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, index % 3 ? 0.5 : 0.01])));
+  const score = ranker.scoreTitles;
+  ranker.scoreTitles = (candidates) => {
+    rankedIds.push(...candidates.map((entry) => entry.show.tmdbId!));
+    return score(candidates);
+  };
+  const source = createPersonalTrailerSource({
+    fresh: onePage(titles),
+    ranker,
+    tracked: none,
+    canWait: new Set(waitingIds.map((id) => `movie:${id}`)),
+    onWeakFits: (keys) => weak.push(...keys),
+  });
+  await source.loadPage(1);
+  assert.equal(rankedIds.length, 36);
+  assert.equal(rankedIds.some((id) => waitingIds.includes(id)), false);
+  assert.deepEqual(weak, rankedIds.filter((id) => (id - 1) % 3 === 0).map((id) => `movie:${id}`));
+
+  for (let page = 2, more = true; more; page += 1) {
+    assert.ok(page < 60, "The source never finished.");
+    more = (await source.loadPage(page)).hasMore;
+  }
+  assert.deepEqual([...rankedIds].sort((a, b) => a - b), titles.map((entry) => entry.show.tmdbId!));
+  assert.equal(rankedIds.findIndex((id) => waitingIds.includes(id)), 40);
+});
+
+test("poor matches are remembered for a week, in a text a keychain item can hold", () => {
+  const now = Date.UTC(2026, 11, 22);
+  const today = dayNumber(now);
+  const weak = new Map([["movie:1", today], ["tv:95479", today], ["movie:1290821", today - 3], ["tv:7", today - WEAK_FIT_DAYS]]);
+  assert.deepEqual(decodeWeakFits(encodeWeakFits(weak), now), new Map([["movie:1", today], ["tv:95479", today], ["movie:1290821", today - 3]]));
+  for (const text of [null, "", "nonsense", "mzz:,,", "x1:2;m:3", "t1:-5"]) assert.equal(decodeWeakFits(text, now).size, 0);
+  const many = new Map(Array.from({ length: 900 }, (_, index) => [`movie:${1_200_000 + index}`, today - (index % 5)] as const));
+  const text = encodeWeakFits(many);
+  assert.ok(text.length <= 2000);
+  const kept = decodeWeakFits(text, now);
+  assert.ok(kept.size > 280);
+  // When it is full the newest findings are the ones that stay.
+  assert.equal([...kept.values()].filter((day) => day === today).length, 180);
 });
 
 test("arriving ranks one set and nothing else; the heavier work follows the viewer", async () => {
