@@ -17,11 +17,13 @@ import {
   type TrailerPlayerMessage,
 } from "@/lib/trailers/player-document";
 import {
+  ACCOUNT_SEEN_LIMIT,
   SEEN_TRAILERS_LIMIT,
   SEEN_TRAILERS_MAX_AGE_DAYS,
   dayNumber,
   decodeSeenTrailers,
   encodeSeenTrailers,
+  mergeSeenTrailers,
 } from "@/lib/trailers/seen";
 
 const DAY = 86_400_000;
@@ -438,6 +440,24 @@ test("the seen list survives a round trip and forgets old entries", () => {
   assert.deepEqual([...decodeSeenTrailers(text, now)], [["movie:1003596", today], ["tv:456", today - 3]]);
   assert.deepEqual([...decodeSeenTrailers("garbage,,m12.zz!,t7", now)], []);
   assert.deepEqual([...decodeSeenTrailers(null, now)], []);
+});
+
+test("two devices end up with the same list, and each learns only what is new to it", () => {
+  const now = 20_000 * 86_400_000;
+  const phone = new Map([["movie:1", 19_990], ["movie:2", 20_000]]);
+  const website = new Map([["movie:1", 19_998], ["tv:3", 19_999]]);
+  const account = new Map(phone);
+  assert.deepEqual(mergeSeenTrailers(account, website), ["movie:1", "tv:3"]);
+  assert.deepEqual(mergeSeenTrailers(phone, account), ["movie:1", "tv:3"]);
+  assert.deepEqual(mergeSeenTrailers(website, account), ["movie:2"]);
+  assert.deepEqual([...phone].sort(), [...website].sort());
+  // Telling it again changes nothing.
+  assert.deepEqual(mergeSeenTrailers(account, website), []);
+
+  // The account has room for what several devices watch in three weeks. A device keeps the newest.
+  const many = new Map(Array.from({ length: 1000 }, (_, i) => [`movie:${i + 1}`, 20_000 - (i % 20)] as const));
+  assert.equal(decodeSeenTrailers(encodeSeenTrailers(many, ACCOUNT_SEEN_LIMIT), now).size, ACCOUNT_SEEN_LIMIT);
+  assert.equal(decodeSeenTrailers(encodeSeenTrailers(many), now).size, SEEN_TRAILERS_LIMIT);
 });
 
 test("the seen list keeps the newest entries and stays small enough to store", () => {

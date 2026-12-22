@@ -53,7 +53,7 @@ export class TrailerFeed {
   private readonly source: TrailerCandidateSource;
   private readonly resolve: TrailerResolver;
   private readonly exclude: ReadonlySet<string>;
-  private readonly recentlySeen: ReadonlySet<string>;
+  private readonly recentlySeen: Set<string>;
   private readonly concurrency: number;
   private readonly onChange?: () => void;
 
@@ -75,7 +75,7 @@ export class TrailerFeed {
     this.source = options.source;
     this.resolve = options.resolve;
     this.exclude = options.exclude ?? new Set();
-    this.recentlySeen = options.recentlySeen ?? new Set();
+    this.recentlySeen = new Set(options.recentlySeen);
     this.concurrency = Math.max(1, options.concurrency ?? 4);
     this.onChange = options.onChange;
   }
@@ -101,6 +101,28 @@ export class TrailerFeed {
     this.target = Math.max(kept.length, MIN_READY);
     this.emit();
     if (!this.exhausted && kept.length < MIN_READY) void this.ensure(MIN_READY);
+  }
+
+  /**
+   * The viewer has watched these on another device meanwhile. The ones they
+   * have not reached here wait until everything new has been offered, like any
+   * they had seen before.
+   */
+  hold(keys: ReadonlySet<string>, reached: number) {
+    keys.forEach((key) => this.recentlySeen.add(key));
+    const waits = ({ show }: Pick<TrailerCandidate, "show">) => keys.has(trailerTitleKey(show) ?? "");
+    this.heldBack.push(...this.queue.filter(waits));
+    this.queue = this.queue.filter((candidate) => !waits(candidate));
+    const from = reached + SETTLED_AHEAD;
+    const held = this.items.filter((item, at) => at >= from && keys.has(item.key));
+    if (!held.length) return;
+    this.heldBack.push(...held.map((item) => ({ show: item.show, reason: item.reason, ready: item })));
+    const before = this.items.length;
+    this.items = this.items.filter((item) => !held.includes(item));
+    this.emit();
+    // As many as there were, with others in their place.
+    this.exhausted = false;
+    void this.ensure(before);
   }
 
   /**

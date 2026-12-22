@@ -99,14 +99,14 @@ export function TrailersScreen() {
       cancelled = true;
     };
   }, []);
-  const feed = useTrailerFeeds(scope);
+  // A title page opened over the feed changes the path without unmounting the tab.
+  const inFront = focused && appActive && pathname === "/trailers";
+  const feed = useTrailerFeeds(scope, inFront);
   const { likes, likedKeys, like, unavailable: likesUnavailable } = useTrailerLikes();
   const sound = useTrailerSound();
   const library = useTrailerLibrary();
   const pager = useRef<TrailerPagerHandle>(null);
 
-  // A title page opened over the feed changes the path without unmounting the tab.
-  const inFront = focused && appActive && pathname === "/trailers";
   const chrome = useMemo(
     () => ({
       inset: insets.top,

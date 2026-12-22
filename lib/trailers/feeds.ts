@@ -39,6 +39,7 @@ export function createTrailerFeeds(options: {
 }) {
   const { ranker, fresh, resolve, tracked, returning, exclude, recentlySeen, weakFits, onWeakFits, onChange } = options;
   const lanes = new Map<TrailerScope, Lane>();
+  const seenLately = new Set(recentlySeen);
 
   const lane = (scope: TrailerScope): Lane => {
     const existing = lanes.get(scope);
@@ -49,7 +50,7 @@ export function createTrailerFeeds(options: {
       ranker,
       tracked,
       returning,
-      canWait: new Set([...(recentlySeen ?? []), ...(weakFits ?? [])]),
+      canWait: new Set([...seenLately, ...(weakFits ?? [])]),
       onWeakFits,
       swipes: () => made.reached,
     });
@@ -57,7 +58,7 @@ export function createTrailerFeeds(options: {
       source,
       resolve,
       exclude,
-      recentlySeen,
+      recentlySeen: seenLately,
       onChange: () => onChange?.(scope, feed.snapshot()),
     });
     const made: Lane = { feed, source, wanted: FIRST_BATCH, reached: 0 };
@@ -86,6 +87,11 @@ export function createTrailerFeeds(options: {
     },
     remove(scope: TrailerScope, key: string) {
       lanes.get(scope)?.feed.remove(key);
+    },
+    /** Watched on another device meanwhile: not shown here again before everything new. */
+    hold(keys: ReadonlySet<string>) {
+      keys.forEach((key) => seenLately.add(key));
+      for (const { feed, reached } of lanes.values()) feed.hold(keys, reached);
     },
     /**
      * Takes in the library and likes as they are now. Something new is looked
