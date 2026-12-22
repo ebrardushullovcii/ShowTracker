@@ -913,6 +913,7 @@ export function DiscoverScreen() {
         <FlashList
           {...pageListProps}
           data={activeState.items}
+          extraData={activeState.items}
           renderItem={renderItem}
           keyExtractor={getMediaItemKey}
           key={`discover-grid-${columns}`}

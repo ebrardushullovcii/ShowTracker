@@ -2246,6 +2246,7 @@ export function HomeScreen() {
                 key={`watchlist-${columns}`}
                 maintainVisibleContentPosition={{ disabled: true }}
                 data={shouldRenderFullWatchlistSkeleton ? watchlistSkeletonItems : displayWatchlistItems}
+                extraData={displayWatchlistItems}
                 keyExtractor={(item) => typeof item === "number" ? `loading-${item}` : `${item.mediaType}-${item.id}`}
                 renderItem={renderWatchlistItem}
                 numColumns={columns}

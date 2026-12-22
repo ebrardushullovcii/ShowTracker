@@ -1,6 +1,6 @@
 import { TrackedPosterCard } from "@/components/TrackedPosterCard";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -152,7 +152,7 @@ function parseMediaTab(value: string | string[] | undefined): LibraryMediaTab | 
 }
 
 
-function LibraryCard({
+const LibraryCard = memo(function LibraryCard({
   item,
   minHeight,
 }: {
@@ -182,7 +182,7 @@ function LibraryCard({
       tone={progressTone}
     />
   );
-}
+});
 
 const LIBRARY_YEAR_OPTIONS: FilterOption[] = Array.from({ length: 30 }, (_, index) => {
   const year = String(new Date().getFullYear() - index);
@@ -495,6 +495,7 @@ export default function LibraryScreen() {
             scrollToOverflowEnabled={Platform.OS === "ios"}
             maintainVisibleContentPosition={{ disabled: true }}
             data={visibleItems}
+            extraData={activeItems}
             keyExtractor={getItemKey}
             renderItem={renderLibraryItem}
             keyboardShouldPersistTaps="handled"

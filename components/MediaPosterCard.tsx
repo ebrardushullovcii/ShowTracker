@@ -1,3 +1,4 @@
+import { memo } from "react";
 import Animated from "react-native-reanimated";
 import { usePressMotion } from "@/hooks/use-press-motion";
 import { Image, Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
@@ -28,7 +29,7 @@ const mediaTypeLabel: Record<NormalizedShow["mediaType"], string> = {
   movie: "Movie",
 };
 
-export function MediaPosterCard({
+export const MediaPosterCard = memo(function MediaPosterCard({
   show,
   routeId,
   push,
@@ -129,4 +130,4 @@ export function MediaPosterCard({
       </Pressable>
     </PosterQuickActions>
   );
-}
+});
