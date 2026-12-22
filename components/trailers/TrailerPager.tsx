@@ -32,6 +32,8 @@ import type { TrailerFeedItem } from "@/lib/trailers/types";
 export type TrailerPagerHandle = { scrollToTop: () => void };
 
 type TrailerPagerProps = {
+  /** Which list this is. Another one takes over the same players, so its trailer starts at once. */
+  feed?: string;
   items: TrailerFeedItem[];
   size: { width: number; height: number };
   chrome: { top: number; bottom: number; inset: number };
@@ -40,6 +42,7 @@ type TrailerPagerProps = {
   /** The screen is in front and the app is active: the page on screen plays. */
   playing: boolean;
   muted: boolean;
+  /** Where to begin, here and whenever another list takes over. */
   startIndex?: number;
   likedKeys: ReadonlySet<string>;
   trackedStates: ReadonlyMap<string, TrackedTitleState>;
@@ -47,6 +50,8 @@ type TrailerPagerProps = {
   actions: TrailerPageActions;
   /** What follows the last trailer. */
   tail: "loading" | "end" | "error" | "none";
+  /** Where to go on from the end. */
+  onward?: { label: string; onPress: () => void };
   onRetry?: () => void;
   onIndexChange?: (index: number) => void;
   /**
@@ -74,6 +79,7 @@ function isTyping(target: EventTarget | null) {
 
 export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(function TrailerPager(
   {
+    feed = "",
     items,
     size,
     chrome,
@@ -86,6 +92,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     saving,
     actions,
     tail,
+    onward,
     onRetry,
     onIndexChange,
     onDrop,
@@ -96,12 +103,31 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   ref
 ) {
   const list = useRef<FlatList<TrailerFeedItem>>(null);
-  const [index, setIndex] = useState(startIndex);
+  const [place, setPlace] = useState({ feed, index: startIndex });
+  const index = place.feed === feed ? place.index : startIndex;
+  const setIndex = useCallback((next: number) => setPlace({ feed, index: next }), [feed]);
   const current = useRef(startIndex);
   const { width, height } = size;
+  const swiped = useRef(false);
+  const resting = useRef(true);
+  const refused = useRef<TrailerFeedItem[]>([]);
+  const count = useRef(items.length);
+  const shownFeed = useRef(feed);
+  useLayoutEffect(() => {
+    if (shownFeed.current === feed) return;
+    shownFeed.current = feed;
+    count.current = items.length;
+    current.current = startIndex;
+    swiped.current = false;
+    resting.current = true;
+    refused.current = [];
+    setIndex(startIndex);
+    list.current?.scrollToOffset({ offset: startIndex * height, animated: false });
+    // Only the moment another list takes over matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feed]);
   // New trailers go in above the "finding more" page. A browser resting on that
   // page moves down with it, past all of them: stay, and be on the first one.
-  const count = useRef(items.length);
   useLayoutEffect(() => {
     const before = count.current;
     count.current = items.length;
@@ -133,11 +159,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   );
   const step = useCallback((delta: number) => goTo(current.current + delta), [goTo]);
 
-  const swiped = useRef(false);
   const latestItems = useRef(items);
   latestItems.current = items;
-  const resting = useRef(true);
-  const refused = useRef<TrailerFeedItem[]>([]);
   const handleUnplayable = useCallback(
     (item: TrailerFeedItem) => {
       if (!resting.current) {
@@ -329,7 +352,9 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         {tail === "loading" ? (
           <>
             <BrandLoader />
-            <Text className="mt-4 text-[14px] font-label text-text-secondary">Finding more trailers</Text>
+            <Text className="mt-4 text-[14px] font-label text-text-secondary">
+              {items.length ? "Finding more trailers" : "Finding trailers for you"}
+            </Text>
           </>
         ) : (
           <>
@@ -339,13 +364,24 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
             <Text className="mt-2 text-center text-[14px] leading-[20px] text-text-secondary">
               {tail === "end" ? "New ones arrive as titles are announced, and as your library grows." : "Check your connection and try again."}
             </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={tail === "end" ? () => goTo(0) : onRetry}
-              className="mt-5 min-h-11 justify-center rounded-full bg-white/15 px-5"
-            >
-              <Text className="text-[14px] font-title text-white">{tail === "end" ? "Back to the start" : "Try again"}</Text>
-            </Pressable>
+            {tail === "end" && onward ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={onward.onPress}
+                className="mt-5 min-h-11 justify-center rounded-full bg-primary px-5 active:opacity-80"
+              >
+                <Text className="text-[14px] font-title text-white">{onward.label}</Text>
+              </Pressable>
+            ) : null}
+            {tail === "error" || items.length ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={tail === "end" ? () => goTo(0) : onRetry}
+                className={`min-h-11 justify-center rounded-full bg-white/15 px-5 active:opacity-80 ${tail === "end" && onward ? "mt-3" : "mt-5"}`}
+              >
+                <Text className="text-[14px] font-title text-white">{tail === "end" ? "Back to the start" : "Try again"}</Text>
+              </Pressable>
+            ) : null}
           </>
         )}
       </View>

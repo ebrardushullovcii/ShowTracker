@@ -7,6 +7,7 @@ import type { TrailerFeedItem, TrailerReason, TrailerReturn } from "@/lib/traile
 function reasonText({ title, relation }: TrailerReason) {
   if (relation === "favorite") return `Because ${title} is a favorite`;
   if (relation === "planned") return `Because ${title} is on your list`;
+  if (relation === "liked") return `Because you liked ${title}`;
   return `Because you watched ${title}`;
 }
 

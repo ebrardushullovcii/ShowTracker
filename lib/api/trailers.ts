@@ -3,7 +3,14 @@ import type { SourceCandidate } from "../recommendations/session";
 import { pickTrailerArt, type TrailerImageSource } from "../trailers/art";
 import { rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
 import { freshVideos, returningSeason, whatReturns, type ReturningRow, type SeasonFacts } from "../trailers/returning";
-import { trailerTitleKey, type TrailerFeedItem, type TrailerMediaType, type TrailerVideo } from "../trailers/types";
+import {
+  trailerScope,
+  trailerTitleKey,
+  type TrailerFeedItem,
+  type TrailerMediaType,
+  type TrailerScope,
+  type TrailerVideo,
+} from "../trailers/types";
 import { getCached, setCached } from "./cache";
 import { normalizeTmdbShowDetails } from "./normalize";
 import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb, type TmdbShowDetails } from "./tmdb";
@@ -30,68 +37,69 @@ type FreshList = {
   path: string;
   params?: () => Record<string, string | number>;
   /** Released no longer ago than this. Trending lists carry decades-old series. */
-  maxAgeDays: number;
+  maxAgeDays?: number;
 };
 
-const FRESH_LISTS: FreshList[] = [
+const series = (from: number, to: number, extra: Record<string, string | number> = {}) => () => ({
+  "first_air_date.gte": isoDay(from),
+  "first_air_date.lte": isoDay(to),
+  sort_by: "popularity.desc",
+  without_genres: NEVER_A_TRAILER_GENRES.join(","),
+  ...extra,
+});
+const ANIME = { with_genres: 16, with_original_language: "ja" };
+
+const TRENDING: FreshList[] = [
   { mediaType: "movie", path: "/trending/movie/week", maxAgeDays: 200 },
   { mediaType: "tv", path: "/trending/tv/week", maxAgeDays: 300 },
-  {
-    mediaType: "movie",
-    path: "/discover/movie",
-    params: () => ({
-      "primary_release_date.gte": isoDay(0),
-      "primary_release_date.lte": isoDay(400),
-      sort_by: "popularity.desc",
-      include_adult: "false",
-    }),
-    maxAgeDays: 0,
-  },
-  {
-    mediaType: "tv",
-    path: "/discover/tv",
-    params: () => ({
-      "first_air_date.gte": isoDay(-180),
-      "first_air_date.lte": isoDay(300),
-      sort_by: "popularity.desc",
-      without_genres: NEVER_A_TRAILER_GENRES.join(","),
-    }),
-    maxAgeDays: 180,
-  },
-  { mediaType: "movie", path: "/movie/now_playing", maxAgeDays: 200 },
-  {
-    mediaType: "tv",
-    path: "/discover/tv",
-    params: () => ({
-      "first_air_date.gte": isoDay(-120),
-      "first_air_date.lte": isoDay(300),
-      sort_by: "popularity.desc",
-      with_genres: 16,
-      with_original_language: "ja",
-    }),
-    maxAgeDays: 120,
-  },
 ];
 
+// What is announced, and what came out lately. Everything older that is out
+// comes from the For You engine, which looks at any year.
+const FRESH_LISTS: Record<TrailerScope, FreshList[]> = {
+  upcoming: [
+    {
+      mediaType: "movie",
+      path: "/discover/movie",
+      params: () => ({
+        "primary_release_date.gte": isoDay(1),
+        "primary_release_date.lte": isoDay(400),
+        sort_by: "popularity.desc",
+        include_adult: "false",
+      }),
+    },
+    { mediaType: "tv", path: "/discover/tv", params: series(1, 300) },
+    ...TRENDING,
+    { mediaType: "tv", path: "/discover/tv", params: series(1, 300, ANIME) },
+  ],
+  out: [
+    ...TRENDING,
+    { mediaType: "movie", path: "/movie/now_playing", maxAgeDays: 200 },
+    { mediaType: "tv", path: "/discover/tv", params: series(-180, 0), maxAgeDays: 180 },
+    { mediaType: "tv", path: "/discover/tv", params: series(-120, 0, ANIME), maxAgeDays: 120 },
+  ],
+};
+
 /**
- * New, upcoming and trending movies, series and anime. A list that fails is
- * skipped for that page; the page only fails when every list does.
+ * New or upcoming movies, series and anime people are talking about. A list
+ * that fails is skipped for that page; the page only fails when every list does.
  */
-export async function loadFreshTitles(page: number): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
+export async function loadFreshTitles(scope: TrailerScope, page: number): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
   const settled = await Promise.allSettled(
-    FRESH_LISTS.map(async ({ mediaType, path, params, maxAgeDays }) => {
+    FRESH_LISTS[scope].map(async ({ mediaType, path, params, maxAgeDays }) => {
       const { candidates, hasMore } = await getTmdbCandidateList(mediaType, path, {
         ...params?.(),
         page,
         language: "en-US",
       });
-      const oldest = isoDay(-maxAgeDays - 1);
+      const oldest = maxAgeDays === undefined ? "" : isoDay(-maxAgeDays - 1);
       const fresh = candidates.filter(
         ({ show, signals }) =>
           // The page is built around artwork. A title with none has no page.
           !!show.posterUrl &&
           !!show.backdropUrl &&
           (show.firstAired ?? "") >= oldest &&
+          trailerScope(show.firstAired, Date.now()) === scope &&
           !signals.genreIds.some((genre) => NEVER_A_TRAILER_GENRES.includes(genre))
       );
       return { fresh: fresh.map(fromTmdb), hasMore };

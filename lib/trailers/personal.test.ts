@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NormalizedShow } from "@/lib/api/types";
-import type { Bucket, ForYouItem, SourceCandidate } from "@/lib/recommendations/session";
+import type { Bucket, ForYouItem, SourceCandidate, Told } from "@/lib/recommendations/session";
+import type { TasteProfile } from "@/lib/recommendations/taste-profile";
 import { pickTrailerArt } from "@/lib/trailers/art";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { pace } from "@/lib/trailers/pace";
+import { createTrailerFeeds, type LearningRanker } from "@/lib/trailers/feeds";
 import { createPersonalTrailerSource, type FreshTitles, type TasteRanker } from "@/lib/trailers/personal";
 import { dayNumber } from "@/lib/trailers/seen";
+import { trailerScope, type TrailerFeedItem } from "@/lib/trailers/types";
 import { WEAK_FIT_DAYS, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 
-function fresh(id: number, mediaType: "movie" | "tv" = "movie"): SourceCandidate {
-  const show: NormalizedShow = { id: `tmdb:${id}`, mediaType, tmdbId: id, title: `${mediaType} ${id}`, posterUrl: "p" };
-  return { show, signals: { genres: [], voteAverage: 0, voteCount: 0, japaneseAnimation: false } };
+/** Without a date a title is still to come. */
+function fresh(id: number, mediaType: "movie" | "tv" = "movie", genres: string[] = [], firstAired?: string): SourceCandidate {
+  const show: NormalizedShow = { id: `tmdb:${id}`, mediaType, tmdbId: id, title: `${mediaType} ${id}`, posterUrl: "p", firstAired };
+  return { show, signals: { genres, voteAverage: 0, voteCount: 0, japaneseAnimation: false } };
 }
+
+const out = (id: number) => fresh(id, "movie", [], "2019-05-01");
 
 function scored(candidate: SourceCandidate, score: number, bucket: Bucket = candidate.show.mediaType === "tv" ? "tv" : "movie"): ForYouItem {
   return {
@@ -22,6 +28,7 @@ function scored(candidate: SourceCandidate, score: number, bucket: Bucket = cand
     score,
     sources: 1,
     reason: { kind: "seed", title: "Iron Man", relation: "watched" },
+    genres: candidate.signals.genres,
   };
 }
 
@@ -40,6 +47,9 @@ function rankerOf(scores: Record<number, number>, picks: ForYouItem[][] = [[]], 
       round += 1;
       return { items, failedSources: 0, animeRateLimited: false, done: round >= picks.length };
     },
+    askNews: async () => [],
+    take: () => [],
+    rescore: () => new Map(),
   };
 }
 
@@ -58,6 +68,7 @@ async function drain(source: ReturnType<typeof createPersonalTrailerSource>, lim
 
 test("fresh titles come in the order they fit, whatever order the lists had", async () => {
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage([fresh(1), fresh(2), fresh(3)]),
     ranker: rankerOf({ 1: 0.2, 2: 0.9, 3: 0.5 }),
     tracked: none,
@@ -67,21 +78,21 @@ test("fresh titles come in the order they fit, whatever order the lists had", as
   assert.deepEqual(items[0].reason, { title: "Iron Man", relation: "watched" });
 });
 
-test("no page waits for the engine's picks; they join once they are there", async () => {
-  const titles = Array.from({ length: 24 }, (_, index) => fresh(index + 1));
+test("no page waits for the engine's picks; once they are there they lead what is out", async () => {
+  const titles = Array.from({ length: 24 }, (_, index) => out(index + 1));
   const scores = Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]));
-  const ranker = rankerOf(scores, [[scored(fresh(100), 1), scored(fresh(101), 1), scored(fresh(102), 1)]]);
+  const picks = [100, 101, 102, 103, 104].map((id, index) => ({ ...scored(out(id), 1 - index / 100), reason: null }));
+  const ranker = rankerOf(scores, [picks]);
   const round = ranker.nextRound;
   let release = () => {};
   ranker.nextRound = () => new Promise((resolve) => (release = () => resolve(round())));
 
-  const source = createPersonalTrailerSource({ fresh: onePage(titles), ranker, tracked: none });
+  const source = createPersonalTrailerSource({ scope: "out", fresh: onePage(titles), ranker, tracked: none });
   const ids = async (page: number) => (await source.loadPage(page)).items.map((item) => item.show.tmdbId);
-  assert.deepEqual(await ids(1), [1, 2, 3, 4, 5, 6]);
-  assert.deepEqual(await ids(2), [7, 8, 9]);
+  assert.deepEqual(await ids(1), [1, 2, 3]);
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual([...(await ids(3)), ...(await ids(4))], [10, 11, 100, 12, 13, 101]);
+  assert.deepEqual([...(await ids(2)), ...(await ids(3)), ...(await ids(4))], [100, 101, 4, 102, 103, 5, 104, 6, 7]);
 });
 
 test("titles that can wait cost nothing on arrival, and still come once everything else has been offered", async () => {
@@ -96,6 +107,7 @@ test("titles that can wait cost nothing on arrival, and still come once everythi
     return score(candidates);
   };
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage(titles),
     ranker,
     tracked: none,
@@ -130,7 +142,7 @@ test("poor matches are remembered for a week, in a text a keychain item can hold
   assert.equal([...kept.values()].filter((day) => day === today).length, 180);
 });
 
-test("arriving ranks one set and nothing else; the heavier work follows the viewer", async () => {
+test("arriving at what is to come ranks one set and nothing else; more follows the viewer", async () => {
   const asked: number[] = [];
   let rounds = 0;
   let swipes = 0;
@@ -141,7 +153,7 @@ test("arriving ranks one set and nothing else; the heavier work follows the view
     rounds += 1;
     return round();
   };
-  const source = createPersonalTrailerSource({ fresh: onePage(many), ranker, tracked: none, swipes: () => swipes });
+  const source = createPersonalTrailerSource({ scope: "upcoming", fresh: onePage(many), ranker, tracked: none, swipes: () => swipes });
   await source.loadPage(1);
   assert.deepEqual([asked, rounds], [[36], 0]);
 
@@ -150,20 +162,23 @@ test("arriving ranks one set and nothing else; the heavier work follows the view
   assert.equal((await source.loadPage(2)).items.length, 3);
   assert.deepEqual([asked, rounds], [[36, 18], 0]);
 
-  // Only someone who keeps going is worth a round of the engine's picks.
+  // The engine finds what people have watched. That is no help with what nobody has seen yet.
   swipes = 3;
   await source.loadPage(3);
+  assert.equal(rounds, 0);
+  await createPersonalTrailerSource({ scope: "out", fresh: onePage(many), ranker, tracked: none }).loadPage(1);
   assert.equal(rounds, 1);
 });
 
 test("titles with no tie to the library only come once everything better is used up", async () => {
   const source = createPersonalTrailerSource({
-    fresh: onePage([fresh(1), fresh(2), fresh(3)]),
-    ranker: rankerOf({ 2: 0.6, 3: 0.02 }, [[scored(fresh(100), 1)]]),
+    scope: "out",
+    fresh: onePage([out(1), out(2), out(3)]),
+    ranker: rankerOf({ 2: 0.6, 3: 0.02 }, [[scored(out(100), 1)]]),
     tracked: none,
   });
   const order = (await drain(source)).flat();
-  assert.equal(order[0], 2);
+  assert.ok(order.indexOf(2) < order.indexOf(3));
   assert.ok(order.indexOf(3) < order.indexOf(1));
   assert.deepEqual([...order].sort((a, b) => a - b), [1, 2, 3, 100]);
 });
@@ -171,6 +186,7 @@ test("titles with no tie to the library only come once everything better is used
 test("nothing already started or dropped is asked about; the watchlist stays and needs no reason", async () => {
   const asked: number[] = [];
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage([fresh(1), fresh(2), fresh(3), fresh(4), fresh(5)]),
     ranker: rankerOf({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 }, [[]], asked),
     tracked: new Map([["movie:1", "watched"], ["movie:2", "watching"], ["movie:3", "dropped"], ["movie:4", "watchlist"]]),
@@ -183,6 +199,7 @@ test("nothing already started or dropped is asked about; the watchlist stays and
 
 test("one kind of title does not fill the page when others fit nearly as well", async () => {
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage([fresh(1), fresh(2), fresh(3), fresh(4)], [fresh(11, "tv"), fresh(12, "tv")]),
     ranker: rankerOf({ 1: 0.9, 2: 0.88, 3: 0.87, 4: 0.86, 11: 0.75, 12: 0.7 }),
     tracked: none,
@@ -196,13 +213,14 @@ test("one kind of title does not fill the page when others fit nearly as well", 
 test("a page asks about a bounded number of titles", async () => {
   const asked: number[] = [];
   const many = Array.from({ length: 100 }, (_, index) => fresh(index + 1));
-  const source = createPersonalTrailerSource({ fresh: onePage(many), ranker: rankerOf({}, [[]], asked), tracked: none });
+  const source = createPersonalTrailerSource({ scope: "upcoming", fresh: onePage(many), ranker: rankerOf({}, [[]], asked), tracked: none });
   await source.loadPage(1);
   assert.deepEqual(asked, [36]);
 });
 
 test("without a library the fresh titles come as listed, one from each list in turn", async () => {
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage([fresh(1), fresh(2)], [fresh(11, "tv"), fresh(1)]),
     tracked: none,
   });
@@ -212,13 +230,14 @@ test("without a library the fresh titles come as listed, one from each list in t
 test("when no title could be asked about, the feed falls back to the lists' order", async () => {
   const ranker = rankerOf({});
   ranker.scoreTitles = async (candidates) => ({ items: [], failed: candidates.map((entry) => entry.show.id) });
-  const source = createPersonalTrailerSource({ fresh: onePage([fresh(1), fresh(2)]), ranker, tracked: none });
+  const source = createPersonalTrailerSource({ scope: "upcoming", fresh: onePage([fresh(1), fresh(2)]), ranker, tracked: none });
   assert.deepEqual((await source.loadPage(1)).items.map((item) => item.show.tmdbId), [1, 2]);
 });
 
 test("a failed list load is reported and the same page can be asked for again", async () => {
   let fail = true;
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: async () => {
       if (fail) throw new Error("offline");
       return { lists: [[fresh(1)]], hasMore: false };
@@ -305,6 +324,7 @@ test("new seasons of watched shows come as soon as they are found, with others b
     },
   };
   const source = createPersonalTrailerSource({
+    scope: "upcoming",
     fresh: onePage(titles),
     ranker: rankerOf(Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01]))),
     tracked: new Map([["tv:900", "watching"], ["tv:901", "watched"]]),
@@ -317,4 +337,86 @@ test("new seasons of watched shows come as soon as they are found, with others b
   swipes = 2;
   assert.deepEqual([...(await ids(2)), ...(await ids(3)), ...(await ids(4))], [6, 901, 7, 8, 9, 10, 11, 12, 13]);
   assert.ok(searches > 0);
+});
+
+const LIKED: TasteProfile = { seeds: [], avoid: [], era: { tv: null, movie: null, anime: null } };
+const CARTOON = ["animation", "comedy", "family"];
+
+/** Two feeds over made-up titles. Each `learn` says the viewer has just liked the next of `likes`. */
+function feedsOf(titles: SourceCandidate[], likes: Told[], scores: Record<number, number> = {}) {
+  const ranker = rankerOf({ ...Object.fromEntries(titles.map((entry, index) => [entry.show.tmdbId!, 0.9 - index * 0.01])), ...scores }) as LearningRanker;
+  let next = 0;
+  ranker.learn = () => (likes[next] ? [likes[next++].key] : []);
+  ranker.askNews = async (limit, only) => likes.filter((like) => only?.includes(like.key)).slice(0, limit);
+  let shown: TrailerFeedItem[] = [];
+  const feeds = createTrailerFeeds({
+    ranker,
+    fresh: async (scope) => ({ lists: [titles.filter((entry) => trailerScope(entry.show.firstAired, Date.now()) === scope)], hasMore: false }),
+    resolve: async (show) => ({
+      key: `${show.mediaType}:${show.tmdbId}`,
+      routeId: `tmdb:${show.mediaType}:${show.tmdbId}`,
+      show,
+      videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+    }),
+    tracked: none,
+    onChange: (_, snapshot) => (shown = snapshot.items),
+  });
+  return { feeds, ids: () => shown.map((item) => item.show.tmdbId!), items: () => shown };
+}
+
+const told = (id: number, genres = CARTOON): Told => ({ key: `movie:${id}`, title: `Liked ${id}`, relation: "liked", mediaType: "movie", genres });
+
+test("each feed holds only its own titles, and starts when it is wanted", async () => {
+  assert.equal(trailerScope(new Date().toISOString().slice(0, 10), Date.now()), "out");
+  assert.equal(trailerScope("2999-01-01", Date.now()), "upcoming");
+  assert.equal(trailerScope(undefined, Date.now()), "upcoming");
+  const { feeds, ids } = feedsOf([fresh(1), out(2), fresh(3), out(4)], []);
+  await feeds.open("upcoming");
+  assert.deepEqual(ids(), [1, 3]);
+  await feeds.open("out");
+  assert.deepEqual(ids(), [2, 4]);
+});
+
+test("a like brings up titles of its sort within a few swipes, and says why", async () => {
+  // Three cartoons near the end of a long list of dramas.
+  const titles = [...Array.from({ length: 40 }, (_, index) => fresh(index + 1, "movie", ["drama"])), ...[91, 92, 93].map((id) => fresh(id, "movie", CARTOON))];
+  const { feeds, ids, items } = feedsOf(titles, [told(500)]);
+  await feeds.open("upcoming");
+  feeds.reach("upcoming", 1);
+  await feeds.open("upcoming");
+  const before = ids();
+  assert.equal(before.some((id) => id > 90), false);
+  await feeds.learn(LIKED);
+  const after = ids();
+  // The trailer on screen and the next one stay put.
+  assert.deepEqual(after.slice(0, 3), before.slice(0, 3));
+  assert.ok(after[3] > 90);
+  assert.deepEqual(items()[3].reason, { title: "Liked 500", relation: "liked" });
+  assert.deepEqual(after.filter((id) => id <= 90), before.slice(0, after.filter((id) => id <= 90).length));
+});
+
+test("however many cartoons are liked, two of any three trailers are something else", async () => {
+  const titles = [...Array.from({ length: 40 }, (_, index) => fresh(index + 1, "movie", ["drama"])), ...Array.from({ length: 20 }, (_, index) => fresh(index + 100, "movie", CARTOON))];
+  const { feeds, ids } = feedsOf(titles, [told(500), told(501), told(502), told(503)]);
+  await feeds.open("upcoming");
+  for (let index = 1; index <= 4; index += 1) {
+    feeds.reach("upcoming", index);
+    await feeds.open("upcoming");
+    await feeds.learn(LIKED);
+  }
+  feeds.reach("upcoming", 14);
+  await feeds.open("upcoming");
+  const shown = ids();
+  assert.equal(new Set(shown).size, shown.length);
+  const cartoons = shown.map((id) => id >= 100);
+  assert.ok(cartoons.filter(Boolean).length >= 4);
+  for (let at = 0; at + 3 <= cartoons.length; at += 1) assert.ok(cartoons.slice(at, at + 3).filter(Boolean).length <= 1, `at ${at}: ${shown}`);
+});
+
+test("a change that says nothing new leaves the feed alone", async () => {
+  const { feeds, ids } = feedsOf(Array.from({ length: 20 }, (_, index) => fresh(index + 1, "movie", CARTOON)), []);
+  await feeds.open("upcoming");
+  const before = ids();
+  await feeds.learn(LIKED);
+  assert.deepEqual(ids(), before);
 });

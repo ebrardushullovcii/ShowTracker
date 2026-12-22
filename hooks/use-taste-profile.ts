@@ -7,7 +7,7 @@ const RECENT_SEEDS_PER_TYPE = 30;
 const FAVORITES_LIMIT = 60;
 
 /**
- * What the library says about the viewer's taste, for every screen that ranks
+ * What the library and the liked trailers say about the viewer's taste, for every screen that ranks
  * titles by it (For You and Trailers). It follows the library live: a screen
  * that should not reshuffle under the viewer keeps the profile it started with.
  */
@@ -19,12 +19,13 @@ export function useTasteProfile() {
     limitPerType: RECENT_SEEDS_PER_TYPE,
   });
   const favorites = useQuery(api.stats.getUserFavorites, { limit: FAVORITES_LIMIT });
+  const likes = useQuery(api.trailers.listLikes, {});
 
   const profile = useMemo<TasteProfile | undefined>(() => {
-    if (trackedIds === undefined || recentActivity === undefined || favorites === undefined) return undefined;
+    if (trackedIds === undefined || recentActivity === undefined || favorites === undefined || likes === undefined) return undefined;
     const recent = [...recentActivity.tv, ...recentActivity.anime, ...recentActivity.movie];
-    return buildTasteProfile(withRecentActivity(trackedIds, recent), favorites, Date.now());
-  }, [favorites, recentActivity, trackedIds]);
+    return buildTasteProfile(withRecentActivity(trackedIds, recent), favorites, Date.now(), likes);
+  }, [favorites, likes, recentActivity, trackedIds]);
 
   return { profile, trackedIds, isLoading: profile === undefined };
 }

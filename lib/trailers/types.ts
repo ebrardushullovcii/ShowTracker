@@ -17,7 +17,10 @@ export type TrailerArt = {
 };
 
 /** Why a title is in this viewer's feed. */
-export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" };
+export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" | "liked" };
+
+/** The two feeds: what is still to come, and everything that can be watched today. */
+export type TrailerScope = "upcoming" | "out";
 
 /** A show the viewer watches is coming back. */
 export type TrailerReturn = {
@@ -27,7 +30,13 @@ export type TrailerReturn = {
 };
 
 /** A title on its way into the feed. `ready` is set when its trailer is already known. */
-export type TrailerCandidate = { show: NormalizedShow; reason?: TrailerReason; ready?: TrailerFeedItem };
+export type TrailerCandidate = {
+  show: NormalizedShow;
+  reason?: TrailerReason;
+  ready?: TrailerFeedItem;
+  /** Here because of something they just liked or added. The feed keeps these apart. */
+  follows?: boolean;
+};
 
 /** One page of the feed: a title and its playable videos, best first. */
 export type TrailerFeedItem = {
@@ -47,6 +56,11 @@ export type TrailerFeedItem = {
 };
 
 export type TrailerMediaType = "movie" | "tv";
+
+/** Which feed something with this release date belongs in. Without a date it has not been announced yet. */
+export function trailerScope(released: string | undefined, nowMs: number): TrailerScope {
+  return released && released <= new Date(nowMs).toISOString().slice(0, 10) ? "out" : "upcoming";
+}
 
 export function trailerTitleKey(show: Pick<NormalizedShow, "mediaType" | "tmdbId">): string | null {
   if ((show.mediaType !== "movie" && show.mediaType !== "tv") || typeof show.tmdbId !== "number") {

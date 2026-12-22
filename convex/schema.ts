@@ -90,6 +90,12 @@ export default defineSchema({
   })
     .index("by_user_likedAt", ["userId", "likedAt"])
     .index("by_user_title", ["userId", "mediaType", "tmdbId"]),
+  // What a viewer has scrolled past in For You, packed (lib/recommendations/passed.ts).
+  suggestionMemory: defineTable({
+    userId: v.id("users"),
+    passed: v.string(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
   userSocial: defineTable({
     userId: v.id("users"),
     followingCount: v.optional(v.number()),

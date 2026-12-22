@@ -32,6 +32,7 @@ import type * as sharedGameActions from "../sharedGameActions.js";
 import type * as sharedGames from "../sharedGames.js";
 import type * as shows from "../shows.js";
 import type * as stats from "../stats.js";
+import type * as suggestions from "../suggestions.js";
 import type * as trailers from "../trailers.js";
 import type * as watchedEpisodeRanges from "../watchedEpisodeRanges.js";
 import type * as watchlistPush from "../watchlistPush.js";
@@ -68,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   sharedGames: typeof sharedGames;
   shows: typeof shows;
   stats: typeof stats;
+  suggestions: typeof suggestions;
   trailers: typeof trailers;
   watchedEpisodeRanges: typeof watchedEpisodeRanges;
   watchlistPush: typeof watchlistPush;

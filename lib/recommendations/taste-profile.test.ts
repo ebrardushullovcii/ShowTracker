@@ -49,6 +49,36 @@ test("an import's timestamps are not treated as recent viewing, while dated acti
   assert.equal(buildTasteProfile([...imported, row(3)], [{ mediaType: "tv", tmdbId: 3 }], NOW).seeds[0].key, "tv:3");
 });
 
+test("working through a page of suggestions says what someone likes today; filling in a library does not", () => {
+  const sitting = (first: number, count: number, ago: number) =>
+    Array.from({ length: count }, (_, i) => row(first + i, { mediaType: "movie", totalEpisodes: 1, watchedEpisodesCount: 1, lastWatchedAt: NOW - ago + i * 12_000 }));
+  const seeds = weights([...sitting(1, 3, DAY), ...sitting(100, 17, 2 * DAY), ...sitting(1000, 90, 3 * DAY), row(9, { mediaType: "movie", lastWatchedAt: null })]);
+  const [few, page, library, undated] = ["movie:1", "movie:100", "movie:1000", "movie:9"].map((key) => seeds.get(key)!);
+  assert.deepEqual([few.confident, page.confident, library.confident, undated.confident], [true, true, false, false]);
+  assert.ok(few.weight > page.weight && page.weight > 1.5 * library.weight);
+  assert.ok(library.weight < 1.1 * undated.weight);
+  assert.equal(page.at, NOW - 2 * DAY);
+});
+
+test("a liked trailer counts whether or not the title was added, and more on top of a bookmark", () => {
+  const likes = [
+    { mediaType: "movie" as const, tmdbId: 1, title: "Only liked", likedAt: NOW - 60_000 },
+    { mediaType: "movie" as const, tmdbId: 2, title: "Liked and added", likedAt: NOW - 60_000 },
+    { mediaType: "tv" as const, tmdbId: 4, title: "Given up on", likedAt: NOW - 60_000 },
+  ];
+  const planned = { mediaType: "movie" as const, status: "plan_to_watch" as const, watchedEpisodesCount: 0, lastWatchedAt: NOW - 90_000 };
+  const profile = buildTasteProfile([row(2, planned), row(3, planned), row(4, { status: "dropped", watchedEpisodesCount: 1 })], [], NOW, likes);
+  const seeds = new Map(profile.seeds.map((seed) => [seed.key, seed]));
+  const [liked, both, added] = ["movie:1", "movie:2", "movie:3"].map((key) => seeds.get(key)!);
+  assert.deepEqual([liked.relation, liked.title, liked.confident, liked.at], ["liked", "Only liked", true, NOW - 60_000]);
+  assert.deepEqual([both.relation, both.at], ["planned", NOW - 60_000]);
+  assert.ok(both.weight > added.weight);
+  assert.ok(both.weight > liked.weight);
+  // Liking a trailer does not undo having given a show up.
+  assert.equal(seeds.has("tv:4"), false);
+  assert.deepEqual(profile.avoid.map((seed) => seed.key), ["tv:4"]);
+});
+
 test("commitment counts: a finished long series outweighs a finished short one and a sampled one", () => {
   const recent = { lastWatchedAt: NOW - 10 * DAY };
   const seeds = weights([

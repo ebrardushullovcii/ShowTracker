@@ -19,12 +19,20 @@ import {
   useTrailerSound,
   type LikedTrailer,
 } from "@/hooks/use-trailer-actions";
-import { useTrailerFeed } from "@/hooks/use-trailer-feed";
+import { useTrailerFeeds } from "@/hooks/use-trailer-feeds";
 import { checkYoutubeEmbed, resolveTrailer } from "@/lib/api/trailers";
+import { deviceStorage } from "@/lib/auth/token-storage";
+import { selectionFeedback } from "@/lib/feedback";
 import { youtubeSearchUrl, youtubeWatchUrl } from "@/lib/trailers/pick";
-import type { TrailerFeedItem } from "@/lib/trailers/types";
+import type { TrailerFeedItem, TrailerScope } from "@/lib/trailers/types";
 
 type Section = "feed" | "liked";
+
+const SCOPES: { value: TrailerScope; label: string }[] = [
+  { value: "upcoming", label: "Upcoming" },
+  { value: "out", label: "Out now" },
+];
+const SCOPE_STORAGE_KEY = "showtracker.trailers.tab.v1";
 
 /** Height of the title row, below the status bar. */
 const BAR = 52;
@@ -78,7 +86,20 @@ export function TrailersScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [full, setFull] = useState(false);
 
-  const feed = useTrailerFeed();
+  // The tab they used last opens first.
+  const [scope, setScope] = useState<TrailerScope | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve(deviceStorage.getItem(SCOPE_STORAGE_KEY))
+      .catch(() => null)
+      .then((stored) => {
+        if (!cancelled) setScope((current) => current ?? (stored === "out" ? "out" : "upcoming"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const feed = useTrailerFeeds(scope);
   const { likes, likedKeys, like, unavailable: likesUnavailable } = useTrailerLikes();
   const sound = useTrailerSound();
   const library = useTrailerLibrary();
@@ -141,15 +162,34 @@ export function TrailersScreen() {
     [like, openOutside, router, save, soundBlocked, toggleSound]
   );
 
-  const { reach, markSeen, items: feedItems } = feed;
-  const [feedIndex, setFeedIndex] = useState(0);
+  const { reach, prepare, markSeen, items: feedItems } = feed;
+  const [places, setPlaces] = useState<Record<TrailerScope, number>>({ upcoming: 0, out: 0 });
+  const feedIndex = scope ? places[scope] : 0;
   const handleFeedIndex = useCallback(
     (index: number) => {
-      setFeedIndex(index);
+      if (!scope) return;
+      setPlaces((current) => (current[scope] === index ? current : { ...current, [scope]: index }));
       reach(index);
+      // Someone who swipes is staying, and may look at the other one too.
+      if (index > 0) prepare(scope === "out" ? "upcoming" : "out");
     },
-    [reach]
+    [prepare, reach, scope]
   );
+  const chooseScope = useCallback(
+    (next: TrailerScope) => {
+      if (next === scope) {
+        pager.current?.scrollToTop();
+        return;
+      }
+      selectionFeedback();
+      setScope(next);
+      void deviceStorage.setItem(SCOPE_STORAGE_KEY, next);
+    },
+    [scope]
+  );
+  // Once there are players they stay, whatever the other tab is still loading.
+  const [hasPlayers, setHasPlayers] = useState(false);
+  if (feed.status === "ready" && !hasPlayers) setHasPlayers(true);
   const feedPlaying = inFront && view === "feed";
   const onScreenKey = feedItems[feedIndex]?.key;
   useEffect(() => {
@@ -175,6 +215,7 @@ export function TrailersScreen() {
 
   const playingLiked = view === "liked" && likedPlayback !== null;
   const picture = (view === "feed" && feed.status === "ready") || playingLiked;
+  const compact = (size?.width ?? windowWidth) < 480;
 
   return (
     <View
@@ -195,9 +236,11 @@ export function TrailersScreen() {
             accessibilityElementsHidden={view !== "feed"}
             importantForAccessibility={view === "feed" ? "auto" : "no-hide-descendants"}
           >
-            {feed.status === "ready" ? (
+            {hasPlayers && scope ? (
               <TrailerPager
                 ref={pager}
+                feed={scope}
+                startIndex={Math.min(feedIndex, Math.max(0, feedItems.length - 1))}
                 items={feedItems}
                 size={size}
                 chrome={chrome}
@@ -209,6 +252,7 @@ export function TrailersScreen() {
                 saving={library.saving}
                 actions={actions}
                 tail={feed.exhausted ? "end" : feed.loadFailed ? "error" : "loading"}
+                onward={scope === "upcoming" ? { label: "See what's out now", onPress: () => chooseScope("out") } : undefined}
                 onRetry={feed.retry}
                 onIndexChange={handleFeedIndex}
                 onDrop={feed.drop}
@@ -304,9 +348,33 @@ export function TrailersScreen() {
                     onPress={playingLiked ? showLiked : showFeed}
                   />
                 ) : null}
-                <Text accessibilityRole="header" className="flex-1 font-display text-[24px] text-white" numberOfLines={1}>
-                  {view === "liked" ? "Liked" : "Trailers"}
-                </Text>
+                {view === "liked" ? (
+                  <Text accessibilityRole="header" className="flex-1 font-display text-[24px] text-white" numberOfLines={1}>
+                    Liked
+                  </Text>
+                ) : (
+                  <View accessibilityRole="tablist" accessibilityLabel="Trailers" className="flex-1 flex-row items-center gap-5">
+                    {SCOPES.map(({ value, label }) => {
+                      const selected = value === scope;
+                      return (
+                        <Pressable
+                          key={value}
+                          accessibilityRole="tab"
+                          accessibilityState={{ selected }}
+                          aria-selected={selected}
+                          hitSlop={8}
+                          onPress={() => chooseScope(value)}
+                          className="h-11 justify-center active:opacity-60"
+                        >
+                          <Text numberOfLines={1} className={`font-display text-[20px] ${selected ? "text-white" : "text-white/55"}`}>
+                            {label}
+                          </Text>
+                          <View className={`absolute bottom-1.5 left-0 h-[2px] w-5 rounded-full ${selected ? "bg-primary" : "bg-transparent"}`} />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
                 {picture ? (
                   <ChromeButton
                     icon={sound.muted ? "volume-mute" : "volume-high"}
@@ -318,7 +386,7 @@ export function TrailersScreen() {
                   />
                 ) : null}
                 {view === "feed" ? (
-                  <ChromeButton icon="heart" text="Liked" label="Liked trailers" onPress={showLiked} />
+                  <ChromeButton icon="heart" text={compact ? undefined : "Liked"} label="Liked trailers" onPress={showLiked} />
                 ) : null}
               </View>
             </>

@@ -263,18 +263,18 @@ test("one failing source does not empty the page, and an anime rate limit is rep
   assert.equal(calls.some((call) => call.startsWith("anime:")), false);
 });
 
-test("the same day and turn give the same page; a refresh leads with something else", async () => {
+test("the same day and turn give the same page; a refresh holds back what was just on it", async () => {
   const library = Array.from({ length: 80 }, (_, i) => seed(`tv:${i + 1}`, 1 + (i % 7) / 10));
   const lists = Object.fromEntries(
     library.map((item, i) => [item.key, [title("tv", 1000 + i), title("tv", 2000 + (i % 9))]])
   );
-  const page = async (turn: number, recentlyShown: string[][] = []) =>
-    (await start(profileOf(library), { lists }, { tab: "tv", turn, recentlyShown }).nextRound()).items;
+  const page = async (turn: number, held?: ReadonlySet<string>) =>
+    (await start(profileOf(library), { lists }, { tab: "tv", turn, held }).nextRound()).items;
 
   const first = await page(0);
   assert.deepEqual(titles(await page(0)), titles(first));
   assert.ok(first.length >= 20);
-  const refreshed = await page(1, [first.map((item) => item.key)]);
+  const refreshed = await page(1, new Set(first.map((item) => item.key)));
   assert.notDeepEqual(titles(refreshed), titles(first));
   const seenBefore = new Set(first.map((item) => item.key));
   const firstRepeat = refreshed.findIndex((item) => seenBefore.has(item.key));
@@ -287,8 +287,104 @@ test("the same day and turn give the same page; a refresh leads with something e
   // With nothing new left, the earlier picks return rather than leaving the page empty.
   const small = profileOf([seed("tv:1")]);
   const only = { lists: { "tv:1": [title("tv", 10), title("tv", 11)] } };
-  const again = await start(small, only, { tab: "tv", turn: 1, recentlyShown: [["tmdb:tv:11"], ["tmdb:tv:10"]] }).nextRound();
+  const held = new Set(["tmdb:tv:10", "tmdb:tv:11"]);
+  const again = await start(small, only, { tab: "tv", turn: 1, held, passed: new Map([["tmdb:tv:10", 0.3]]) }).nextRound();
   assert.deepEqual(titles(again.items), ["tv 11", "tv 10"]);
+});
+
+test("a title scrolled past steps back behind good new ones, and keeps its place over weak ones", async () => {
+  const session = (passed?: ReadonlyMap<string, number>) =>
+    start(profileOf([seed("tv:1")]), {
+      lists: { "tv:1": [title("tv", 10), title("tv", 11), title("tv", 12, { voteAverage: 5.9, voteCount: 4000 })] },
+    }, { tab: "tv", passed }).nextRound();
+  assert.deepEqual(titles((await session()).items), ["tv 10", "tv 11", "tv 12"]);
+  assert.deepEqual(titles((await session(new Map([["tmdb:tv:10", 0.5]]))).items), ["tv 11", "tv 10", "tv 12"]);
+});
+
+test("a new page opens with titles the viewer has not seen, however strong the ones they passed over", async () => {
+  // Ten shows with two picks each. The first pick of three of them was passed over lately.
+  const library = Array.from({ length: 10 }, (_, i) => seed(`tv:${i + 1}`));
+  const list = Array.from({ length: 20 }, (_, i) => title("tv", 100 + i));
+  const passed = new Map([0, 1, 2].map((i) => [`tmdb:tv:${100 + i * 2}`, 0.95] as const));
+  const lists = Object.fromEntries(library.map((item, i) => [item.key, list.slice(i * 2, i * 2 + 2)]));
+  const { items } = await start(profileOf(library), { lists }, { tab: "tv", passed }).nextRound();
+  assert.equal(items.slice(0, 6).some((item) => passed.has(item.key)), false);
+  // Then they are back where their score puts them.
+  assert.ok(items.slice(6, 12).filter((item) => passed.has(item.key)).length === 3);
+  // With nothing else to open with, they are better than an empty page.
+  const again = await start(profileOf([seed("tv:1")]), { lists: { "tv:1": list.slice(0, 2) } }, { tab: "tv", passed }).nextRound();
+  assert.equal(again.items.length, 2);
+});
+
+test("an acclaimed title the viewer just passed over makes room for the next one down the list", async () => {
+  const calls: string[] = [];
+  const acclaimed = Array.from({ length: 30 }, (_, i) => title("tv", 900 + i));
+  await start(profileOf([seed("tv:1")]), { acclaimed: { tv: acclaimed }, lists: { "tv:1": [title("tv", 10)] } }, {
+    tab: "tv", calls, passed: new Map([["tmdb:tv:900", 0.3], ["tmdb:tv:901", 0.9]]),
+  }).nextRound();
+  assert.equal(calls.includes("tv:900#1"), false);
+  assert.equal(calls.includes("tv:901#1"), true);
+  assert.equal(calls.includes("tv:916#1"), true);
+});
+
+test("what the viewer adds on the way steers the next page, and is asked about first", async () => {
+  const calls: string[] = [];
+  const library = Array.from({ length: 60 }, (_, i) => seed(`tv:${i + 1}`, 2 - i / 100));
+  const lists: Record<string, SourceCandidate[]> = Object.fromEntries(library.map((item, i) => [item.key, [title("tv", 1000 + i), title("tv", 2000 + i)]]));
+  lists["tv:500"] = [title("tv", 5000), title("tv", 1059)];
+  const session = start(profileOf(library), { lists }, { tab: "tv", calls });
+  const first = await session.nextRound();
+  assert.ok(first.items.length > 0);
+  const before = calls.length;
+  // Weighs less than most of the library, and would wait its turn if it were not news.
+  session.learn(profileOf([...library, seed("tv:500", 1.5, { at: NOW })]));
+  const next = await session.nextRound();
+  assert.equal(calls.slice(before).includes("tv:500#1"), true);
+  const found = next.items.find((item) => item.show.tmdbId === 5000);
+  assert.deepEqual(found?.reason, { kind: "seed", title: "Seed tv:500", relation: "watched" });
+  // A title taken out of the library no longer speaks for anything.
+  session.learn(profileOf(library));
+  assert.equal(session.rescore(["tmdb:tv:5000"]).get("tmdb:tv:5000")?.score, 0);
+});
+
+test("what was added since the last visit gets a share of the first page, and no more", async () => {
+  const calls: string[] = [];
+  const library = [
+    ...Array.from({ length: 60 }, (_, i) => seed(`tv:${i + 1}`, 2, { at: NOW - 40 * 86400000 })),
+    ...Array.from({ length: 30 }, (_, i) => seed(`tv:${i + 101}`, 0.5, { at: NOW - i * 1000 })),
+  ];
+  await start(profileOf(library), { lists: {} }, { tab: "tv", calls, since: NOW - 86400000 }).nextRound();
+  const asked = calls.slice(0, 20);
+  assert.deepEqual(asked.slice(0, 5), ["tv:101#1", "tv:102#1", "tv:103#1", "tv:104#1", "tv:105#1"]);
+  assert.ok(asked.filter((call) => Number(call.slice(3, -2)) > 100).length <= 9);
+});
+
+test("a like is answered with one request, and lifts trailers that were already ranked", async () => {
+  const calls: string[] = [];
+  const session = start(profileOf([seed("movie:1", 1)]), {
+    lists: {
+      "movie:100": [title("movie", 1)],
+      "movie:101": [title("movie", 7), title("movie", 8)],
+      "movie:7": [title("movie", 70), title("movie", 71)],
+    },
+  }, { calls });
+  const ranked = await session.scoreTitles([title("movie", 100), title("movie", 101)]);
+  assert.deepEqual(ranked.items.map((item) => [item.show.tmdbId, item.score > 0]), [[100, true], [101, false]]);
+
+  session.learn(profileOf([seed("movie:1", 1), seed("movie:7", 1.2, { relation: "liked", at: NOW })]));
+  // Its audience was noted when it was first asked about, so nothing is asked again.
+  const now = session.rescore(["tmdb:movie:100", "tmdb:movie:101"]);
+  assert.ok(now.get("tmdb:movie:101")!.score > now.get("tmdb:movie:100")!.score);
+  assert.deepEqual(now.get("tmdb:movie:101")?.reason, { kind: "seed", title: "Seed movie:7", relation: "liked" });
+
+  const before = calls.length;
+  assert.deepEqual(await session.askNews(3), [{ key: "movie:7", title: "Seed movie:7", relation: "liked", mediaType: "movie", genres: ["drama"] }]);
+  assert.deepEqual(calls.slice(before), ["movie:7#1"]);
+  assert.deepEqual(titles(session.take(5, { newsOnly: true, wanted: (show) => show.tmdbId !== 71 })), ["movie 70"]);
+  // Once asked, it is known.
+  assert.deepEqual((await session.askNews(3)).map((one) => one.key), ["movie:7"]);
+  assert.deepEqual(await session.askNews(3, ["movie:1"]), []);
+  assert.equal(calls.length, before + 1);
 });
 
 test("more pages keep coming from the rest of the library without repeating", async () => {
