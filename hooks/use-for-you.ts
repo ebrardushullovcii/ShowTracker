@@ -263,8 +263,13 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
     }
   }, [away, cameBack, flush, inFront]);
   useEffect(() => {
+    // A glance at the notifications is "inactive". Only "background" is leaving.
+    let left = false;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active" && latest.current.inFront) cameBack();
+      if (state === "background") left = true;
+      if (state !== "active" || !left) return;
+      left = false;
+      if (latest.current.inFront) cameBack();
     });
     return () => subscription.remove();
   }, [cameBack]);
