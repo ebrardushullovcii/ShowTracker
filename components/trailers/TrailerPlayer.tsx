@@ -1,6 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { StyleSheet, View } from "react-native";
-import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { Platform, StyleSheet, View } from "react-native";
+import { WebView } from "react-native-webview";
+import { usePlayerOrders } from "@/components/trailers/use-player-orders";
+import { HIDE_PLAYER_BUTTONS, barePlayerScript } from "@/lib/trailers/bare-player";
+import { brokenPlayerScript } from "@/lib/trailers/broken-player";
 import {
   PLAYER_ERROR_UNREACHABLE,
   TRAILER_PLAYER_ORIGIN,
@@ -8,60 +11,46 @@ import {
   parseTrailerPlayerMessage,
   trailerPlayerCommandScript,
   type TrailerPlayerCommand,
-  type TrailerPlayerMessage,
 } from "@/lib/trailers/player-document";
+import type { PlayerRequest } from "@/lib/trailers/stage";
 
-export type TrailerPlayerProps = {
-  videoKey: string;
-  playing: boolean;
-  muted: boolean;
-  captionsWithSound?: boolean;
-  /** Moves the trailer to a point. A new object is a new request. */
-  seek?: { seconds: number } | null;
-  onMessage: (message: TrailerPlayerMessage) => void;
-};
+export type TrailerPlayerProps = PlayerRequest & { muted: boolean };
+
+/**
+ * Nothing of YouTube's lies on the picture, so a page may leave it uncovered while
+ * paused and draw on it. Only iOS can reach into the frame YouTube's player runs in.
+ */
+export const PICTURE_IS_BARE = HIDE_PLAYER_BUTTONS && Platform.OS === "ios";
+const FRAME_SCRIPTS = brokenPlayerScript + (PICTURE_IS_BARE ? barePlayerScript : "");
 
 // iOS and Android: YouTube's player in a web view that is part of the page.
 // The web view never receives touches (the feed owns every swipe and tap) and
 // never navigates: it shows the player page and nothing else.
-export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, captionsWithSound, seek, onMessage }: TrailerPlayerProps) {
+export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerProps) {
+  const { attempt, onMessage } = props;
   const webView = useRef<WebView>(null);
-  const wanted = useRef({ playing, muted });
-  wanted.current = { playing, muted };
-  const build = () =>
-    buildTrailerPlayerDocument({ videoKey, captionsWithSound, origin: TRAILER_PLAYER_ORIGIN, ...wanted.current });
-  // The page starts in the state wanted when it is built. Later changes are orders.
-  const [page, setPage] = useState(() => ({ html: build(), generation: 0 }));
-
+  const missing = useRef(false);
   const order = useCallback((command: TrailerPlayerCommand) => {
-    webView.current?.injectJavaScript(trailerPlayerCommandScript(command));
+    // The page itself did not load, so nobody is there to take the next video.
+    if (missing.current && typeof command === "object") rebuildRef.current();
+    else webView.current?.injectJavaScript(trailerPlayerCommandScript(command));
   }, []);
-  const sync = useCallback(() => {
-    order(wanted.current.muted ? "mute" : "unmute");
-    order(wanted.current.playing ? "play" : "pause");
-  }, [order]);
+  const { wanted, receive } = usePlayerOrders(props, order);
 
+  // The page starts in the state wanted when it is built. Later changes are orders.
+  const build = useCallback(() => buildTrailerPlayerDocument({ ...wanted(), origin: TRAILER_PLAYER_ORIGIN }), [wanted]);
+  const [page, setPage] = useState(() => ({ html: build(), generation: 0 }));
+  const rebuild = useCallback(() => {
+    missing.current = false;
+    setPage((current) => ({ html: build(), generation: current.generation + 1 }));
+  }, [build]);
+  const rebuildRef = useRef(rebuild);
+  rebuildRef.current = rebuild;
+  const attempted = useRef(attempt);
   useEffect(() => {
-    order(muted ? "mute" : "unmute");
-  }, [muted, order]);
-  useEffect(() => {
-    order(playing ? "play" : "pause");
-  }, [order, playing]);
-  useEffect(() => {
-    if (seek) order(`seek:${seek.seconds}`);
-  }, [order, seek]);
-
-  const handleMessage = (event: WebViewMessageEvent) => {
-    const message = parseTrailerPlayerMessage(event.nativeEvent.data);
-    if (!message) return;
-    // An order sent while the page was still loading had nowhere to land.
-    if (message.type === "boot" || message.type === "ready") sync();
-    onMessage(message);
-  };
-
-  // The system can discard a web view's process to reclaim memory, which
-  // leaves a blank view. Build the page again in the state wanted now.
-  const rebuild = () => setPage((current) => ({ html: build(), generation: current.generation + 1 }));
+    if (attempt > attempted.current) rebuild();
+    attempted.current = attempt;
+  }, [attempt, rebuild]);
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -70,7 +59,9 @@ export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, mu
         ref={webView}
         source={{ html: page.html, baseUrl: `${TRAILER_PLAYER_ORIGIN}/` }}
         originWhitelist={["*"]}
-        onMessage={handleMessage}
+        injectedJavaScriptBeforeContentLoaded={Platform.OS === "ios" ? FRAME_SCRIPTS : undefined}
+        injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
+        onMessage={(event) => receive(parseTrailerPlayerMessage(event.nativeEvent.data))}
         onShouldStartLoadWithRequest={(request) =>
           // The player frame inside the page loads freely. The page itself may not go anywhere else.
           request.isTopFrame === false ||
@@ -79,7 +70,12 @@ export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, mu
           request.url === "about:srcdoc" ||
           request.url === `${TRAILER_PLAYER_ORIGIN}/`
         }
-        onError={() => onMessage({ type: "error", code: PLAYER_ERROR_UNREACHABLE })}
+        onError={() => {
+          missing.current = true;
+          onMessage({ type: "error", code: PLAYER_ERROR_UNREACHABLE });
+        }}
+        // The system can discard a web view's process to reclaim memory, which
+        // leaves a blank view. Build the page again in the state wanted now.
         onContentProcessDidTerminate={rebuild}
         onRenderProcessGone={rebuild}
         allowsInlineMediaPlayback

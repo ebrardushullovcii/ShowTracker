@@ -22,9 +22,11 @@ import {
 } from "react-native";
 import { BrandLoader } from "@/components/BrandLoader";
 import { TrailerPage, type TrailerPageActions } from "@/components/trailers/TrailerPage";
+import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { getTrailerLayout } from "@/lib/trailers/layout";
+import { createTrailerStage, playerPages } from "@/lib/trailers/stage";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
 
 export type TrailerPagerHandle = { scrollToTop: () => void };
@@ -116,6 +118,11 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     [chrome, height, width]
   );
   const pages = items.length + (tail === "none" ? 0 : 1);
+  // In the apps a few players go from page to page. A browser starts one quickly
+  // enough for each page to have its own, and so do pages with artwork behind the picture.
+  const staged = Platform.OS !== "web" && !layout.wide && !layout.side;
+  const [stage] = useState(createTrailerStage);
+  const loaded = staged ? playerPages(index) : [index, index + 1];
 
   const goTo = useCallback(
     (next: number, animated = true) => {
@@ -181,6 +188,21 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     }
     resting.current = Math.abs(event.nativeEvent.contentOffset.y - next * height) < height * AT_REST;
     if (resting.current) refused.current.splice(0).forEach(handleUnplayable);
+  };
+
+  // iPhone's own paging wants a flick, or half a page, and springs back from
+  // anything gentler. A short, unhurried swipe was meant to turn the page too.
+  const dragFrom = useRef(0);
+  const handleDragStart = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    dragFrom.current = Math.round(event.nativeEvent.contentOffset.y / height);
+  };
+  const handleDragEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, targetContentOffset, velocity } = event.nativeEvent;
+    const moved = contentOffset.y - dragFrom.current * height;
+    const springsBack = Math.round((targetContentOffset ?? contentOffset).y / height) === dragFrom.current;
+    // Moving the other way as the finger lifts takes the swipe back.
+    if (!springsBack || Math.abs(moved) < SWIPE_MIN || (velocity?.y ?? 0) * moved < 0) return;
+    goTo(dragFrom.current + Math.sign(moved));
   };
 
   // A mouse wheel notch is far less than a page, so scroll snapping alone
@@ -264,6 +286,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     };
   }, [full, visible]);
 
+  const [held, setHeld] = useState(false);
   const [pauseSignal, setPauseSignal] = useState(0);
   useEffect(() => {
     if (Platform.OS !== "web" || !playing) return;
@@ -285,13 +308,15 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       layout={layout}
       landed={page === index}
       active={playing && page === index}
-      preload={visible && (page === index || page === index + 1)}
+      preload={visible && loaded.includes(page)}
+      stage={staged ? stage : undefined}
       muted={muted}
       liked={likedKeys.has(item.key)}
       tracked={trackedStates.get(item.key)}
       saving={saving.has(item.key)}
       full={full && page === index}
       onFullChange={onFullChange}
+      onHoldChange={setHeld}
       pauseSignal={pauseSignal}
       onUnplayable={onDrop ? handleUnplayable : undefined}
       actions={actions}
@@ -334,26 +359,35 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         renderItem={renderItem}
         keyExtractor={(item) => item.key}
         extraData={[index, playing, visible, muted, likedKeys, trackedStates, saving, layout, pauseSignal, full]}
+        // Ahead of the pages, so behind them: each page leaves its picture frame open.
+        ListHeaderComponent={
+          staged && visible ? (
+            <TrailerPlayers stage={stage} items={items} index={index} layout={layout} full={full} muted={muted} />
+          ) : null
+        }
         getItemLayout={(_, page) => ({ length: height, offset: height * page, index: page })}
         ListFooterComponent={tailPage}
         initialScrollIndex={startIndex > 0 ? startIndex : undefined}
         pagingEnabled
-        scrollEnabled={!full}
+        scrollEnabled={!full && !held}
         disableIntervalMomentum
         decelerationRate="fast"
         onScroll={handleScroll}
+        onScrollBeginDrag={Platform.OS === "ios" ? handleDragStart : undefined}
+        onScrollEndDrag={Platform.OS === "ios" ? handleDragEnd : undefined}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         scrollsToTop={false}
         overScrollMode="never"
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
-        // A page holds a web view: keep few alive, and never detach one mid-play.
-        windowSize={3}
+        // A page that holds a web view is heavy: keep few alive, and never detach one mid-play.
+        // Without one it is only artwork, and a second page ahead is there for a fast flick.
+        windowSize={staged ? 5 : 3}
         initialNumToRender={2}
         maxToRenderPerBatch={2}
         removeClippedSubviews={false}
-        style={{ flex: 1, backgroundColor: "#09090b" }}
+        style={{ flex: 1, backgroundColor: staged ? "#000" : "#09090b" }}
       />
       {desktop && pages > 1 && !full ? (
         <View pointerEvents="box-none" style={{ position: "absolute", right: 20, top: 0, bottom: 0, justifyContent: "center", gap: 10 }}>

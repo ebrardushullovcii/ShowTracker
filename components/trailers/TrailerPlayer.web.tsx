@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { usePlayerOrders } from "@/components/trailers/use-player-orders";
 import {
   buildTrailerPlayerDocument,
   parseTrailerPlayerMessage,
@@ -6,6 +7,9 @@ import {
   type TrailerPlayerCommand,
 } from "@/lib/trailers/player-document";
 import type { TrailerPlayerProps } from "./TrailerPlayer";
+
+/** A browser does not let a page change what is inside YouTube's frame. */
+export const PICTURE_IS_BARE = false;
 
 const frameStyle: CSSProperties = {
   position: "absolute",
@@ -19,46 +23,22 @@ const frameStyle: CSSProperties = {
 };
 
 // Web: the same player page the phones use, in a frame instead of a web view.
-export const TrailerPlayer = memo(function TrailerPlayer({ videoKey, playing, muted, captionsWithSound, seek, onMessage }: TrailerPlayerProps) {
+export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const wanted = useRef({ playing, muted });
-  wanted.current = { playing, muted };
-  const listener = useRef(onMessage);
-  listener.current = onMessage;
-  // The page starts in the state wanted when it is built. Later changes are orders.
-  const [html] = useState(() =>
-    buildTrailerPlayerDocument({ videoKey, captionsWithSound, origin: window.location.origin, ...wanted.current })
-  );
-
   const order = useCallback((command: TrailerPlayerCommand) => {
     frame.current?.contentWindow?.postMessage(trailerPlayerCommandMessage(command), window.location.origin);
   }, []);
+  const { wanted, receive } = usePlayerOrders(props, order);
+  // The page starts in the state wanted when it is built. Later changes are orders.
+  const [html] = useState(() => buildTrailerPlayerDocument({ ...wanted(), origin: window.location.origin }));
 
   useEffect(() => {
-    const receive = (event: MessageEvent) => {
-      if (!frame.current || event.source !== frame.current.contentWindow) return;
-      const message = parseTrailerPlayerMessage(event.data);
-      if (!message) return;
-      // An order sent while the page was still loading had nowhere to land.
-      if (message.type === "boot" || message.type === "ready") {
-        order(wanted.current.muted ? "mute" : "unmute");
-        order(wanted.current.playing ? "play" : "pause");
-      }
-      listener.current(message);
+    const listen = (event: MessageEvent) => {
+      if (frame.current && event.source === frame.current.contentWindow) receive(parseTrailerPlayerMessage(event.data));
     };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [order]);
-
-  useEffect(() => {
-    order(muted ? "mute" : "unmute");
-  }, [muted, order]);
-  useEffect(() => {
-    order(playing ? "play" : "pause");
-  }, [order, playing]);
-  useEffect(() => {
-    if (seek) order(`seek:${seek.seconds}`);
-  }, [order, seek]);
+    window.addEventListener("message", listen);
+    return () => window.removeEventListener("message", listen);
+  }, [receive]);
 
   return (
     <iframe

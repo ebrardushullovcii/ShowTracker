@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { StatusBar } from "expo-status-bar";
 import { usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Linking, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { AppState, Linking, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Animated, { FadeInDown, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BrandLoader } from "@/components/BrandLoader";
@@ -28,6 +28,9 @@ type Section = "feed" | "liked";
 
 /** Height of the title row, below the status bar. */
 const BAR = 52;
+
+/** In an app, taking a view out of the layout takes its web views down with it. */
+const HIDDEN = Platform.OS === "web" ? ({ display: "none" } as const) : ({ ...StyleSheet.absoluteFillObject, opacity: 0 } as const);
 
 /** A trailer counts as seen once it has been on screen this long. */
 const SEEN_AFTER_MS = 2500;
@@ -186,14 +189,19 @@ export function TrailersScreen() {
       {size ? (
         <>
           {/* The feed stays mounted behind the Liked view, so coming back resumes where it was. */}
-          <View style={view === "feed" ? { flex: 1 } : { display: "none" }}>
+          <View
+            style={view === "feed" ? { flex: 1 } : HIDDEN}
+            pointerEvents={view === "feed" ? "auto" : "none"}
+            accessibilityElementsHidden={view !== "feed"}
+            importantForAccessibility={view === "feed" ? "auto" : "no-hide-descendants"}
+          >
             {feed.status === "ready" ? (
               <TrailerPager
                 ref={pager}
                 items={feedItems}
                 size={size}
                 chrome={chrome}
-                visible={view === "feed"}
+                visible={!playingLiked}
                 playing={feedPlaying}
                 muted={sound.muted}
                 likedKeys={likedKeys}
@@ -359,8 +367,7 @@ function ChromeButton({
       accessibilityLabel={label}
       accessibilityState={role === "switch" ? { checked } : undefined}
       onPress={onPress}
-      className="h-11 min-w-[44px] flex-row items-center justify-center gap-1.5 px-2.5"
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      className="h-11 min-w-[44px] flex-row items-center justify-center gap-1.5 px-2.5 active:opacity-60"
     >
       <Ionicons name={icon} size={size} color="#fafafa" />
       {text ? <Text className="text-[14px] font-label text-white">{text}</Text> : null}

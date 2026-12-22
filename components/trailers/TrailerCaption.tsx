@@ -19,8 +19,25 @@ function runtimeLabel(minutes: number | undefined) {
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-/** Why this title, its own logo, what it is, and what it is about. Opens the title's page. */
-export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFeedItem; wide: boolean; width: number; onOpen: () => void }) {
+/**
+ * Why this title, its own logo, what it is, and what it is about. Opens the title's
+ * page. Under it, whose video this is on YouTube, where the picture does not say so.
+ */
+export function TrailerCaption({
+  item,
+  wide,
+  width,
+  credit,
+  onOpen,
+  onCredit,
+}: {
+  item: TrailerFeedItem;
+  wide: boolean;
+  width: number;
+  credit: { title: string; channel: string } | null;
+  onOpen: () => void;
+  onCredit?: () => void;
+}) {
   const { show, art, reason, returning } = item;
   const why = returning ? returningText(returning) : reason ? reasonText(reason) : null;
   const [logoFailed, setLogoFailed] = useState(false);
@@ -41,51 +58,67 @@ export function TrailerCaption({ item, wide, width, onOpen }: { item: TrailerFee
   const blurb = show.overview?.trim() || item.tagline;
 
   return (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={`${show.title}. ${why ? `${why}. ` : ""}Open details`}
-      onPress={onOpen}
-      style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}
-    >
-      {why ? (
-        <View className="mb-2.5 flex-row items-start gap-1.5">
-          <Ionicons name={returning ? "tv" : "sparkles"} size={13} color={returning ? "#ef4444" : "#fbbf24"} style={{ marginTop: 3 }} />
-          <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
-            {why}
+    <View style={{ width }}>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={`${show.title}. ${why ? `${why}. ` : ""}Open details`}
+        onPress={onOpen}
+        className="active:opacity-75"
+      >
+        {why ? (
+          <View className="mb-2.5 flex-row items-start gap-1.5">
+            <Ionicons name={returning ? "tv" : "sparkles"} size={13} color={returning ? "#ef4444" : "#fbbf24"} style={{ marginTop: 3 }} />
+            <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
+              {why}
+            </Text>
+          </View>
+        ) : null}
+        {logo ? (
+          <Image
+            accessible={false}
+            source={{ uri: logo.url }}
+            resizeMode="contain"
+            fadeDuration={0}
+            onError={() => setLogoFailed(true)}
+            style={{ width: logoWidth, height: logoWidth / logo.aspect }}
+          />
+        ) : (
+          <Text
+            accessibilityRole="header"
+            className={`font-display text-white ${wide ? "text-[32px] leading-[38px]" : "text-[26px] leading-[31px]"}`}
+            style={shadow}
+            numberOfLines={2}
+          >
+            {show.title}
           </Text>
+        )}
+        <View className="mt-3 flex-row items-center gap-1">
+          <Text className="shrink text-[13px] font-label text-white" style={shadow} numberOfLines={1}>
+            {meta.join("  ·  ")}
+          </Text>
+          <Ionicons name="chevron-forward" size={14} color="#ffffff" />
         </View>
-      ) : null}
-      {logo ? (
-        <Image
-          accessible={false}
-          source={{ uri: logo.url }}
-          resizeMode="contain"
-          fadeDuration={0}
-          onError={() => setLogoFailed(true)}
-          style={{ width: logoWidth, height: logoWidth / logo.aspect }}
-        />
-      ) : (
-        <Text
-          accessibilityRole="header"
-          className={`font-display text-white ${wide ? "text-[32px] leading-[38px]" : "text-[26px] leading-[31px]"}`}
-          style={shadow}
-          numberOfLines={2}
+        {blurb ? (
+          <Text className="mt-1.5 text-[14px] leading-[20px] text-white/75" style={shadow} numberOfLines={2}>
+            {blurb}
+          </Text>
+        ) : null}
+      </Pressable>
+      {credit ? (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`${credit.title}${credit.channel ? ` by ${credit.channel}` : ""}. Open on YouTube`}
+          onPress={onCredit}
+          hitSlop={{ top: 4, bottom: 10, right: 12 }}
+          className="mt-2 flex-row items-center gap-1.5 self-start active:opacity-75"
         >
-          {show.title}
-        </Text>
-      )}
-      <View className="mt-3 flex-row items-center gap-1">
-        <Text className="shrink text-[13px] font-label text-white" style={shadow} numberOfLines={1}>
-          {meta.join("  ·  ")}
-        </Text>
-        <Ionicons name="chevron-forward" size={14} color="#ffffff" />
-      </View>
-      {blurb ? (
-        <Text className="mt-1.5 text-[14px] leading-[20px] text-white/75" style={shadow} numberOfLines={2}>
-          {blurb}
-        </Text>
+          <Ionicons name="logo-youtube" size={13} color="#ffffffbf" />
+          <Text className="shrink text-[12px] leading-[16px] text-white/60" style={shadow} numberOfLines={1}>
+            {[credit.channel, credit.title].filter(Boolean).join("  ·  ")}
+          </Text>
+        </Pressable>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 

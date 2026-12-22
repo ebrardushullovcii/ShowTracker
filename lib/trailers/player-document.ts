@@ -7,7 +7,9 @@ import { isYoutubeKey } from "./pick";
  * trailer in the app" means hosting that player. The same page is used on
  * every platform: inside a WebView on iOS and Android, inside an iframe on the
  * web. It reports what the player is doing and takes orders: play, pause, mute,
- * unmute and seek.
+ * unmute, seek, change speed, and show another video. A new player takes seconds
+ * to come up. One that is already running shows the next video in a fraction of
+ * a second, so a host keeps its player and gives it the next video.
  *
  * YouTube rejects embeds that arrive without a web origin ("Error 153"), so the
  * host must load this page from a real https origin and pass the same value
@@ -23,19 +25,38 @@ export type TrailerPlayerConfig = {
   muted: boolean;
   /** Keep captions with the sound on: the trailer may not be in the viewer's language. */
   captionsWithSound?: boolean;
+  /** The second to begin at. A trailer that was interrupted goes on from there. */
+  start?: number;
 };
 
-/** `seek:12.5` moves to that second. */
-export type TrailerPlayerCommand = "play" | "pause" | "mute" | "unmute" | `seek:${number}`;
+/** Another video for a player that is already running. */
+export type TrailerPlayerLoad = Omit<TrailerPlayerConfig, "origin">;
 
-export type TrailerPlayerMessage =
+/** `seek:12.5` moves to that second. `rate:2` plays at double speed. */
+export type TrailerPlayerCommand =
+  | "play"
+  | "pause"
+  | "mute"
+  | "unmute"
+  | `seek:${number}`
+  | `rate:${number}`
+  | { load: TrailerPlayerLoad };
+
+/** `video` is the one the player was showing: it can still report on the last one after an order for the next. */
+export type TrailerPlayerMessage = { video?: string } & TrailerPlayerEvent;
+
+type TrailerPlayerEvent =
   | { type: "boot" }
   | { type: "ready" }
   /** YouTube player states: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued. */
   | { type: "state"; state: number }
   | { type: "progress"; time: number; duration: number }
+  /** What the video is called on YouTube and whose it is. */
+  | { type: "credit"; title: string; channel: string }
   /** The browser refused to start playback with sound. */
   | { type: "blocked" }
+  /** The player is broken (see `broken-player.ts`). Only a new one helps. */
+  | { type: "stalled" }
   | { type: "error"; code: number };
 
 /** The player script could not be fetched at all (offline, or blocked). */
@@ -43,7 +64,7 @@ export const PLAYER_ERROR_UNREACHABLE = -1;
 /** The player did not come up in time. It may still arrive. */
 export const PLAYER_ERROR_TIMEOUT = -2;
 
-const MESSAGE_TAG = "showtracker-trailer";
+export const MESSAGE_TAG = "showtracker-trailer";
 
 export function parseTrailerPlayerMessage(data: unknown): TrailerPlayerMessage | null {
   let value = data;
@@ -57,18 +78,24 @@ export function parseTrailerPlayerMessage(data: unknown): TrailerPlayerMessage |
   if (!value || typeof value !== "object") return null;
   const message = value as Record<string, unknown>;
   if (message.tag !== MESSAGE_TAG) return null;
+  const about = typeof message.video === "string" ? { video: message.video } : null;
   switch (message.type) {
     case "boot":
     case "ready":
     case "blocked":
-      return { type: message.type };
+    case "stalled":
+      return { type: message.type, ...about };
     case "state":
-      return typeof message.state === "number" ? { type: "state", state: message.state } : null;
+      return typeof message.state === "number" ? { type: "state", state: message.state, ...about } : null;
     case "error":
-      return typeof message.code === "number" ? { type: "error", code: message.code } : null;
+      return typeof message.code === "number" ? { type: "error", code: message.code, ...about } : null;
+    case "credit":
+      return typeof message.title === "string" && typeof message.channel === "string"
+        ? { type: "credit", title: message.title, channel: message.channel, ...about }
+        : null;
     case "progress":
       return typeof message.time === "number" && typeof message.duration === "number" && message.duration > 0
-        ? { type: "progress", time: message.time, duration: message.duration }
+        ? { type: "progress", time: message.time, duration: message.duration, ...about }
         : null;
     default:
       return null;
@@ -93,11 +120,14 @@ function playerScript(config: TrailerPlayerConfig) {
   var config = ${JSON.stringify(config).replace(/</g, "\\u003c")};
   var tag = ${JSON.stringify(MESSAGE_TAG)};
   var player = null, ready = false, failed = false;
-  var wantPlaying = !!config.playing, wantMuted = !!config.muted;
+  var wantPlaying = !!config.playing, wantMuted = !!config.muted, wantRate = 1;
   var state = -1, ticker = null, captionsOff = false;
+  var given = null, credited = null, patience = null;
+  var target = null, targetUntil = 0;
 
   function send(message) {
     message.tag = tag;
+    message.video = config.videoKey;
     var text = JSON.stringify(message);
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(text);
     else if (window.parent && window.parent !== window) window.parent.postMessage(text, "*");
@@ -120,25 +150,68 @@ function playerScript(config: TrailerPlayerConfig) {
     try {
       if (wantMuted) player.mute(); else player.unMute();
       captions();
+      if (player.getPlaybackRate() !== wantRate) player.setPlaybackRate(wantRate);
       if (wantPlaying) { if (state !== 1) player.playVideo(); }
       else if (state === 1 || state === 3) player.pauseVideo();
+    } catch (error) {}
+  }
+
+  // Hands the player the wanted video. One that should not play yet is only
+  // made ready, which is what lets it start at once when its turn comes.
+  function show(start) {
+    given = config.videoKey;
+    failed = false; captionsOff = false; state = -1; target = null;
+    try {
+      var video = { videoId: config.videoKey, startSeconds: start || 0 };
+      if (wantPlaying) player.loadVideoById(video); else player.cueVideoById(video);
+    } catch (error) {}
+  }
+
+  function load(next) {
+    config.videoKey = next.videoKey;
+    config.captionsWithSound = !!next.captionsWithSound;
+    config.start = next.start || 0;
+    wantPlaying = !!next.playing; wantMuted = !!next.muted; wantRate = 1;
+    credited = null;
+    if (ready) { show(config.start); apply(); }
+    // The player itself never arrived. The connection may be back by now.
+    else if (failed) { failed = false; boot(); }
+    else expectPlayer();
+  }
+
+  // YouTube knows the channel a moment later than the title.
+  function credit() {
+    try {
+      var data = player.getVideoData();
+      if (!data || !data.title || data.video_id !== config.videoKey) return;
+      var text = data.title + "\\n" + (data.author || "");
+      if (credited === text) return;
+      credited = text;
+      send({ type: "credit", title: data.title, channel: data.author || "" });
     } catch (error) {}
   }
 
   function report() {
     try {
       var duration = player.getDuration(), time = player.getCurrentTime();
+      // For a moment after a jump the player still gives the time it came from.
+      if (target !== null && Math.abs(time - target) > 1.5 && Date.now() < targetUntil) return;
+      target = null;
       if (duration > 0) send({ type: "progress", time: time, duration: duration });
     } catch (error) {}
   }
 
   window.__trailer = function (command) {
+    if (command && command.load) { load(command.load); return; }
     if (command === "play") wantPlaying = true;
     else if (command === "pause") wantPlaying = false;
     else if (command === "mute") wantMuted = true;
     else if (command === "unmute") wantMuted = false;
+    else if (/^rate:[0-9.]+$/.test(command)) wantRate = parseFloat(command.slice(5));
     else if (/^seek:[0-9.]+$/.test(command)) {
-      try { if (ready && !failed) { player.seekTo(parseFloat(command.slice(5)), true); report(); } } catch (error) {}
+      if (!ready || failed) return;
+      target = parseFloat(command.slice(5)); targetUntil = Date.now() + 1500;
+      try { player.seekTo(target, true); } catch (error) {}
       return;
     }
     else return;
@@ -149,10 +222,11 @@ function playerScript(config: TrailerPlayerConfig) {
     if (event.source !== window.parent) return;
     var data = event.data;
     if (typeof data === "string") { try { data = JSON.parse(data); } catch (error) { return; } }
-    if (data && data.tag === tag && typeof data.command === "string") window.__trailer(data.command);
+    if (data && data.tag === tag && data.command) window.__trailer(data.command);
   });
 
   window.onYouTubeIframeAPIReady = function () {
+    given = config.videoKey;
     player = new YT.Player("player", {
       width: "100%",
       height: "100%",
@@ -160,19 +234,31 @@ function playerScript(config: TrailerPlayerConfig) {
       host: "https://www.youtube.com",
       playerVars: {
         autoplay: 0, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0,
+        start: Math.floor(config.start || 0),
         mute: wantMuted ? 1 : 0, origin: config.origin, widget_referrer: config.origin
       },
       events: {
-        onReady: function () { ready = true; send({ type: "ready" }); apply(); },
+        onReady: function () {
+          ready = true;
+          send({ type: "ready" });
+          // Another video was asked for while the player was coming up.
+          if (given !== config.videoKey) show(config.start);
+          credit();
+          apply();
+        },
         onStateChange: function (event) {
           state = event.data;
           // A trailer that ends starts over, as the feed never leaves a page by itself.
           if (state === 0) { try { player.seekTo(0, true); if (wantPlaying) player.playVideo(); } catch (error) {} }
           if (state === 1) {
             captions(true);
-            if (!wantPlaying) { try { player.pauseVideo(); } catch (error) {} }
+            try {
+              if (player.getPlaybackRate() !== wantRate) player.setPlaybackRate(wantRate);
+              if (!wantPlaying) player.pauseVideo();
+            } catch (error) {}
             if (!ticker) ticker = setInterval(report, 500);
           } else if (ticker) { clearInterval(ticker); ticker = null; }
+          credit();
           send({ type: "state", state: state });
         },
         onAutoplayBlocked: function () { send({ type: "blocked" }); },
@@ -181,12 +267,21 @@ function playerScript(config: TrailerPlayerConfig) {
     });
   };
 
+  function expectPlayer() {
+    clearTimeout(patience);
+    patience = setTimeout(function () { if (!ready && !failed) send({ type: "error", code: ${PLAYER_ERROR_TIMEOUT} }); }, 15000);
+  }
+
+  function boot() {
+    var api = document.createElement("script");
+    api.src = "https://www.youtube.com/iframe_api";
+    api.onerror = function () { failed = true; send({ type: "error", code: ${PLAYER_ERROR_UNREACHABLE} }); };
+    document.head.appendChild(api);
+    expectPlayer();
+  }
+
   send({ type: "boot" });
-  var api = document.createElement("script");
-  api.src = "https://www.youtube.com/iframe_api";
-  api.onerror = function () { failed = true; send({ type: "error", code: ${PLAYER_ERROR_UNREACHABLE} }); };
-  document.head.appendChild(api);
-  setTimeout(function () { if (!ready && !failed) send({ type: "error", code: ${PLAYER_ERROR_TIMEOUT} }); }, 15000);
+  boot();
 })();`;
 }
 
