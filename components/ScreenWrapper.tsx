@@ -165,6 +165,9 @@ export const PageScrollView = forwardRef<ScrollView, ScrollViewProps>(function P
   return (
     <ScrollView
       contentInsetAdjustmentBehavior={ios ? "always" : "automatic"}
+      // The top is above zero, behind the toolbar. React Native only knows its
+      // own insets, not UIKit's, and would stop a jump to the top at zero.
+      scrollToOverflowEnabled={ios}
       scrollEventThrottle={16}
       {...props}
       contentContainerStyle={[page?.insetContent && { paddingHorizontal: gutter }, props.contentContainerStyle]}
