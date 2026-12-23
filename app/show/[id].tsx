@@ -42,7 +42,8 @@ import { showNotice } from "@/components/Notice";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
 import { useBroughtBackElsewhere, useLibraryChanges } from "@/hooks/use-library-changes";
-import { DEFAULTS, averageEpisodeRuntime } from "@/lib/metadata-utils";
+import { useAverageRuntime } from "@/hooks/use-average-runtime";
+import { DEFAULTS } from "@/lib/metadata-utils";
 import { confirmTrackingChange } from "@/lib/tracking-feedback";
 import { SeasonAccordion } from "@/components/SeasonAccordion";
 import {
@@ -1038,7 +1039,11 @@ export function ShowDetailScreen() {
     ...season,
     episodes: season.episodes?.map(episode => applyConfirmedRelease(episode, confirmedRelease)),
   })), [rawSeasons, confirmedRelease]);
-  const averageRuntime = useMemo(() => averageEpisodeRuntime(rawSeasons) ?? show?.episodeRuntime, [rawSeasons, show?.episodeRuntime]);
+  const averageRuntime = useAverageRuntime(
+    parsedId?.source === "tmdb" && parsedId.mediaType === "tv" ? parsedId.externalId : null,
+    rawSeasons,
+    show?.episodeRuntime
+  );
   const watchedSeasonProgress = useQuery(
     api.shows.getWatchedSeasonProgress,
     trackingArgs

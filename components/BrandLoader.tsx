@@ -17,26 +17,21 @@ export function BrandLoader({
   ]).current;
 
   useEffect(() => {
+    // On the web a list draws new rows only once every "interaction" is over. This
+    // one never ends, so it must not count as one: lists stayed empty beside it.
+    const pulse = { duration: 190, useNativeDriver: true, isInteraction: false };
     const animation = Animated.loop(
       Animated.sequence([
         Animated.stagger(
           140,
-          pulses.map((pulse) =>
+          pulses.map((value) =>
             Animated.sequence([
-              Animated.timing(pulse, {
-                toValue: 1,
-                duration: 190,
-                useNativeDriver: true,
-              }),
-              Animated.timing(pulse, {
-                toValue: 0,
-                duration: 190,
-                useNativeDriver: true,
-              }),
+              Animated.timing(value, { ...pulse, toValue: 1 }),
+              Animated.timing(value, { ...pulse, toValue: 0 }),
             ])
           )
         ),
-        Animated.delay(180),
+        Animated.timing(new Animated.Value(0), { ...pulse, toValue: 0, duration: 180 }),
       ])
     );
     animation.start();

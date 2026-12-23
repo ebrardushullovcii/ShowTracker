@@ -173,14 +173,14 @@ export async function searchJikan(query: string, page = 1, options?: { signal?: 
   return normalized;
 }
 
-export async function getJikanAnime(id: number): Promise<NormalizedShow> {
+export async function getJikanAnime(id: number, options?: { signal?: AbortSignal }): Promise<NormalizedShow> {
   const cacheKey = `jikan-anime:${id}`;
   const cached = getCached<NormalizedShow>(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const response = await request<{ data: JikanAnime }>(`/anime/${id}`);
+  const response = await request<{ data: JikanAnime }>(`/anime/${id}`, undefined, options?.signal);
   const normalized = normalizeJikanAnime(response.data);
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;

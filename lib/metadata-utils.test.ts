@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeTmdbShowDetails } from "./api/normalize";
-import { averageEpisodeRuntime } from "./metadata-utils";
+import { averageEpisodeRuntime, averageRuntimeToShow } from "./metadata-utils";
 
 const season = (seasonNumber: number, runtimes: (number | undefined)[]) => ({
   seasonNumber,
@@ -15,6 +15,18 @@ test("the average length comes from the episodes themselves, without specials an
   // Seasons that are not loaded, and too little to go by.
   assert.equal(averageEpisodeRuntime([{ seasonNumber: 1, episodes: undefined }]), undefined);
   assert.equal(averageEpisodeRuntime([season(1, [80, 78])]), undefined);
+});
+
+test("the figure on the page does not follow whichever season happens to be loaded", () => {
+  // The Gentlemen: 53 stated, 51 for the first season, 56 for the second, 54 over both.
+  assert.equal(averageRuntimeToShow({ stated: 53 }), 53);
+  assert.equal(averageRuntimeToShow({ stated: 53, partial: 51 }), 53);
+  assert.equal(averageRuntimeToShow({ stated: 53, partial: 56 }), 53);
+  assert.equal(averageRuntimeToShow({ stated: 53, partial: 51, exact: 54 }), 54);
+  // The Mentalist states its hour on television.
+  assert.equal(averageRuntimeToShow({ stated: 60, partial: 43 }), 43);
+  assert.equal(averageRuntimeToShow({ partial: 43 }), 43);
+  assert.equal(averageRuntimeToShow({}), undefined);
 });
 
 test("a length nobody knows is left out instead of made up", () => {
