@@ -106,6 +106,8 @@ export function ListDetailScreen() {
   const [editedDescription, setEditedDescription] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [localShows, setLocalShows] = useState<ShowItem[]>([]);
+  // What was on the list when editing began. Only what was taken off since then is removed.
+  const [idsBefore, setIdsBefore] = useState<string[]>([]);
   const [editError, setEditError] = useState("");
   const [actionError, setActionError] = useState("");
   const [isSearchModalVisible, setIsSearchModalVisible] = useState(false);
@@ -137,7 +139,9 @@ export function ListDetailScreen() {
       setEditError("");
       setEditedName(list.name);
       setEditedDescription(list.description || "");
-      setLocalShows(list.shows.filter(Boolean) as unknown as ShowItem[]);
+      const shows = list.shows.filter(Boolean) as unknown as ShowItem[];
+      setLocalShows(shows);
+      setIdsBefore(shows.map((show) => show.id));
       setIsEditing(true);
     }
   };
@@ -162,15 +166,20 @@ export function ListDetailScreen() {
         });
       }
 
-      const newOrderIds = localShows.map((s) => s.id);
-      const originalOrderIds = list.shows.filter(Boolean).map((s) => s!.id);
-      const isKept = (showId: string) => newOrderIds.includes(showId);
-      for (const showId of originalOrderIds) {
-        if (!isKept(showId)) await removeShow({ listId, showId });
+      const editedIds = localShows.map((s) => s.id as string);
+      const currentIds = list.shows.filter(Boolean).map((s) => s!.id);
+      const isTakenOff = (showId: string) => idsBefore.includes(showId) && !editedIds.includes(showId);
+      for (const showId of currentIds) {
+        if (isTakenOff(showId)) await removeShow({ listId, showId });
       }
 
-      // Update order if changed
-      const orderChanged = JSON.stringify(newOrderIds) !== JSON.stringify(originalOrderIds.filter(isKept));
+      // Update order if changed. A title that was added meanwhile stays, at the end.
+      const leftIds: string[] = currentIds.filter((showId) => !isTakenOff(showId));
+      const newOrderIds = [
+        ...editedIds.filter((showId) => leftIds.includes(showId)),
+        ...leftIds.filter((showId) => !editedIds.includes(showId)),
+      ];
+      const orderChanged = JSON.stringify(newOrderIds) !== JSON.stringify(leftIds);
 
       if (orderChanged) {
         await reorderItems({
