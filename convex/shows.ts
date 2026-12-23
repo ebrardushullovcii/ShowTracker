@@ -3441,7 +3441,8 @@ async function syncAnimeRelationRoot(
   ctx: ActionCtx,
   userId: Id<"users">,
   rootAnilistId: number,
-  includeAllRelations = false
+  includeAllRelations = false,
+  onlyWhileTracked = false
 ): Promise<AnimeRelationSyncResult> {
   const { shows, syncedAt, isPartial } = await buildAnimeRelationPayloads(
     rootAnilistId,
@@ -3465,6 +3466,7 @@ async function syncAnimeRelationRoot(
     rootAnilistId,
     syncedAt,
     shows,
+    onlyWhileTracked,
   });
 
   await ctx.runMutation(internal.shows.ensureNextMainlineAnimeEntryActive, {
@@ -3487,11 +3489,20 @@ export const applyAnimeRelationSync = internalMutation({
     rootAnilistId: v.number(),
     syncedAt: v.number(),
     shows: v.array(v.object(showInput)),
+    // For an anime that was just added: its other seasons only come along while it is still there.
+    onlyWhileTracked: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
     let insertedUserShows = 0;
     let autoTrackedInserted = 0;
+
+    // Looking up the seasons took a while, and the viewer can have removed them meanwhile.
+    const { rootShow, userShowsForRoot, tracksFranchise } = await getTrackedAnimeFranchise(ctx, args.userId, args.rootAnilistId);
+    const tracksRoot = userShowsForRoot.some((entry) => entry.showId === rootShow?._id);
+    if (!tracksFranchise || (args.onlyWhileTracked && !tracksRoot)) {
+      return { insertedUserShows, autoTrackedInserted };
+    }
 
     for (const showPayload of args.shows) {
       const { showId } = await ensureShowRecord(ctx, showPayload, "relationSync");
@@ -3696,30 +3707,40 @@ export const getAnimeRelationSyncCandidateForRoot = internalQuery({
     relationRootAnilistId: v.number(),
   },
   handler: async (ctx, args) => {
-    const rootShow = await ctx.db
-      .query("shows")
-      .withIndex("by_anilistId", (q) => q.eq("anilistId", args.relationRootAnilistId))
-      .unique();
-    const userShowsForRoot = await ctx.db
-      .query("userShows")
-      .withIndex("by_user_relation_root", (q) =>
-        q.eq("userId", args.userId).eq("relationRootAnilistId", args.relationRootAnilistId)
-      )
-      .collect();
+    const { rootShow, userShowsForRoot, tracksFranchise } = await getTrackedAnimeFranchise(
+      ctx,
+      args.userId,
+      args.relationRootAnilistId
+    );
     const lastSyncedAt = Math.max(
       rootShow?.lastRelationSyncAt ?? 0,
       ...userShowsForRoot.map((entry) => entry.lastRelationSyncAt ?? 0)
     );
 
-    return {
-      rootAnilistId: args.relationRootAnilistId,
-      lastSyncedAt,
-      tracksFranchise:
-        userShowsForRoot.length > 0 ||
-        (await userTracksAnyFranchiseShow(ctx, args.userId, args.relationRootAnilistId, rootShow)),
-    };
+    return { rootAnilistId: args.relationRootAnilistId, lastSyncedAt, tracksFranchise };
   },
 });
+
+/** What the user tracks of an anime and its other seasons. */
+async function getTrackedAnimeFranchise(ctx: QueryCtx, userId: Id<"users">, relationRootAnilistId: number) {
+  const rootShow = await ctx.db
+    .query("shows")
+    .withIndex("by_anilistId", (q) => q.eq("anilistId", relationRootAnilistId))
+    .unique();
+  const userShowsForRoot = await ctx.db
+    .query("userShows")
+    .withIndex("by_user_relation_root", (q) =>
+      q.eq("userId", userId).eq("relationRootAnilistId", relationRootAnilistId)
+    )
+    .collect();
+  return {
+    rootShow,
+    userShowsForRoot,
+    tracksFranchise:
+      userShowsForRoot.length > 0 ||
+      (await userTracksAnyFranchiseShow(ctx, userId, relationRootAnilistId, rootShow)),
+  };
+}
 
 const FRANCHISE_TRACKING_PROBE_LIMIT = 50;
 
@@ -3836,7 +3857,8 @@ export const addAnimeToWatchlistWithRelations = action({
         ctx,
         userId,
         rootAnilistId,
-        effectiveRelationMode === "all_relations"
+        effectiveRelationMode === "all_relations",
+        true
       );
       return {
         ...addResult,
@@ -6811,6 +6833,8 @@ export const toggleEpisodeWatched = mutation({
     episode: v.number(),
     runtime: v.optional(v.number()),
     action: v.union(v.literal("toggle"), v.literal("rewatch")),
+    // For "toggle": what the viewer asked for. Older apps leave it out, and the episode is flipped.
+    watched: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
@@ -6820,6 +6844,24 @@ export const toggleEpisodeWatched = mutation({
       .query("userShows")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
+
+    const watchedEpisodes = await ctx.db
+      .query("watchedEpisodes")
+      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
+      .collect();
+
+    const existingEpisode = watchedEpisodes.find(
+      (entry) => entry.season === args.season && entry.episode === args.episode
+    );
+
+    // Their screen can be behind. An episode that already is what they asked for stays as it is.
+    if (args.action === "toggle" && args.watched !== undefined && args.watched === (existingEpisode !== undefined)) {
+      return {
+        watched: args.watched,
+        watchedEpisodes: userShow?.watchedEpisodesCount ?? 0,
+        watchCount: existingEpisode?.watchCount ?? (args.watched ? 1 : 0),
+      };
+    }
 
     if (!userShow) {
       const userShowId = await ctx.db.insert("userShows", {
@@ -6835,15 +6877,6 @@ export const toggleEpisodeWatched = mutation({
       });
       userShow = await ctx.db.get(userShowId);
     }
-
-    const watchedEpisodes = await ctx.db
-      .query("watchedEpisodes")
-      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
-      .collect();
-
-    const existingEpisode = watchedEpisodes.find(
-      (entry) => entry.season === args.season && entry.episode === args.episode
-    );
 
     const now = Date.now();
 

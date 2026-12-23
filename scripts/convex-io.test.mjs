@@ -13,7 +13,7 @@ import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
-  removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress,
+  addToWatchlist, applyAnimeRelationSync, removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -445,6 +445,53 @@ test("a removed title comes back exactly as it was, once, and only while it is k
   await forgetRemovedTitle._handler(ctx, cleanUps[0].args);
   assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), false);
   assert.equal(state().library.length, 0);
+});
+
+test("a tap on an episode does what the viewer asked for, also when their screen is behind", async () => {
+  const { ctx } = profileFixture();
+  ctx.scheduler = { runAfter: async () => {} };
+  const show = { title: "Long running", mediaType: "tv", tmdbId: 1, totalEpisodes: 1201, releasedEpisodes: 1201, totalSeasons: 1, status: "returning" };
+  const { _id: showId } = ctx.tables.shows.find(row => row.tmdbId === 1);
+  const watches = () => ctx.tables.watchedEpisodes.filter(row => row.userId === "u" && row.showId === showId && row.season === 1 && row.episode === 1300);
+  const tap = (watched) => toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: 1300, action: "toggle", watched });
+  assert.equal((await tap(true)).watched, true);
+  const [first] = structuredClone(watches());
+  // It looks unwatched on another screen, or right after Undo, and is tapped there.
+  assert.equal((await tap(true)).watched, true);
+  assert.deepEqual(watches(), [first]);
+  assert.equal((await tap(false)).watched, false);
+  assert.equal((await tap(false)).watched, false);
+  assert.equal(watches().length, 0);
+  // Apps from before only say "toggle".
+  assert.equal((await tap(undefined)).watched, true);
+  assert.equal((await tap(undefined)).watched, false);
+  // Asking for what already is does not put a title into the library.
+  const library = ctx.tables.userShows.length;
+  await toggleEpisodeWatched._handler(ctx, { show: { ...show, title: "Never added", tmdbId: 4242 }, season: 1, episode: 1, action: "toggle", watched: false });
+  assert.equal(ctx.tables.userShows.length, library);
+});
+
+test("an anime that was removed while its other seasons were looked up stays removed", async () => {
+  const { ctx } = profileFixture();
+  ctx.scheduler = { runAfter: async () => {} };
+  const anime = (anilistId, title) => ({ title, mediaType: "anime", anilistId, rootAnilistId: 900, totalEpisodes: 12, status: "finished" });
+  const [root, second] = [anime(900, "First season"), anime(901, "Second season")];
+  const library = () => ctx.tables.userShows.map(row => ctx.tables.shows.find(show => show._id === row.showId)?.title).filter(title => /season/.test(title)).sort();
+  const sync = (onlyWhileTracked) => applyAnimeRelationSync._handler(ctx, { userId: "u", rootAnilistId: 900, syncedAt: 1, shows: [root, second], onlyWhileTracked });
+  await addToWatchlist._handler(ctx, root);
+  await removeFromWatchlist._handler(ctx, { show: root });
+  // Whoever asked for the seasons: nobody has any of them any more.
+  for (const added of [true, undefined]) {
+    assert.deepEqual(await sync(added), { insertedUserShows: 0, autoTrackedInserted: 0 });
+    assert.deepEqual(library(), []);
+  }
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show: root }), true);
+  await sync(true);
+  assert.deepEqual(library(), ["First season", "Second season"]);
+  // Another season stays, and the one they removed does not come back with it.
+  await removeFromWatchlist._handler(ctx, { show: root });
+  await sync(true);
+  assert.deepEqual(library(), ["Second season"]);
 });
 
 test("a change is shown the way the server then has it", async () => {
