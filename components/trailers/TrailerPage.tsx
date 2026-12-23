@@ -260,6 +260,8 @@ export const TrailerPage = memo(function TrailerPage({
   }, [attempt, videoIndex, waiting]);
 
   const waits = useRef(0);
+  // A player that has only just come up gets the whole time again.
+  const [boots, setBoots] = useState(0);
   const stuck = !web && wantPlaying && !started;
   useEffect(() => {
     if (!stuck) return;
@@ -269,7 +271,7 @@ export const TrailerPage = memo(function TrailerPage({
       else setFailure("player");
     }, STUCK_MS[Math.min(waits.current, STUCK_MS.length - 1)]);
     return () => clearTimeout(timer);
-  }, [attempt, stuck, videoIndex]);
+  }, [attempt, boots, stuck, videoIndex]);
 
   const rewind = useCallback(() => {
     setStarted(false);
@@ -344,6 +346,7 @@ export const TrailerPage = memo(function TrailerPage({
         // A player that starts from nothing has no picture yet.
         case "boot":
           rewind();
+          setBoots((count) => count + 1);
           break;
         case "ready":
           setFailure((current) => (current === "player" ? null : current));
