@@ -33,7 +33,7 @@ const FRAME_SCRIPTS = brokenPlayerScript + (PICTURE_IS_BARE ? barePlayerScript :
 // The web view never receives touches (the feed owns every swipe and tap) and
 // never navigates: it shows the player page and nothing else.
 export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerProps) {
-  const { attempt, onMessage, onEnded } = props;
+  const { attempt, videoKey, onMessage, onEnded } = props;
   const webView = useRef<WebView>(null);
   const missing = useRef(false);
   const order = useCallback((command: TrailerPlayerCommand) => {
@@ -58,11 +58,13 @@ export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerPro
     onEnded?.();
     rebuild();
   }, [onEnded, onMessage, rebuild]);
-  const attempted = useRef(attempt);
+  const attempted = useRef({ videoKey, attempt });
   useEffect(() => {
-    if (attempt > attempted.current) rebuild();
-    attempted.current = attempt;
-  }, [attempt, rebuild]);
+    // The players go from page to page. A number from another page says nothing about this one.
+    const before = attempted.current;
+    attempted.current = { videoKey, attempt };
+    if (before.videoKey === videoKey && attempt > before.attempt) rebuild();
+  }, [attempt, rebuild, videoKey]);
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>

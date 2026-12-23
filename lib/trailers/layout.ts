@@ -7,9 +7,9 @@
 export const TRAILER_INFO_ROOM = 250;
 /** The same on a wide window, where the actions sit beside the text instead of stacked. */
 export const TRAILER_INFO_ROOM_WIDE = 262;
-/** The row under the frame with the time and the full-screen button. */
+/** The row under the frame with the time, and on a desktop the full-screen button. */
 export const TRAILER_TIMELINE_HEIGHT = 44;
-/** Lower than this and wider than tall: a phone's browser held sideways. */
+/** Lower than this and wider than tall: a low browser window. */
 const SHORT_UNDER = 480;
 const SIDE_GAP = 20;
 const WIDE_FROM = 900;
@@ -21,9 +21,6 @@ const POSTER = 2 / 3;
 
 type Box = { left: number; top: number; width: number; height: number };
 
-/** Full screen keeps this much beside the picture for its buttons: nothing may lie on a playing video. */
-export const FULL_BAR = 48;
-
 export type TrailerLayout = {
   width: number;
   height: number;
@@ -34,10 +31,8 @@ export type TrailerLayout = {
   /** Width of the content column: the frame and the text under it. */
   column: number;
   frame: Box;
-  /** The frame turned on its side to fill a portrait screen. The box is before the turn. */
-  turned: Box;
-  /** Top of the row past the turned frame's end, where the full-screen buttons go. */
-  turnedBar: number;
+  /** A phone held sideways: the picture is all there is. */
+  sideways: boolean;
   /** Key art under the frame, and how much larger it is drawn when it covers the whole page. */
   poster: { top: number; height: number; coverScale: number };
   /** The column is narrower than the page, so it floats with rounded corners. */
@@ -53,10 +48,16 @@ export function getTrailerLayout(size: {
   height: number;
   top: number;
   bottom: number;
-  /** The status bar and camera, which full screen stays clear of. */
-  inset?: number;
+  sideways?: boolean;
 }): TrailerLayout {
-  const { width, height, top, bottom, inset = 0 } = size;
+  const { width, height, top, bottom, sideways = false } = size;
+  if (sideways) {
+    const column = Math.round(Math.min(width, height * FRAME));
+    const frameHeight = Math.round(column / FRAME);
+    const frame = { left: Math.round((width - column) / 2), top: Math.round((height - frameHeight) / 2), width: column, height: frameHeight };
+    const poster = { top: 0, height, coverScale: 1 };
+    return { width, height, top: 0, bottom: 0, column, frame, sideways, poster, floating: false, wide: false, side: null };
+  }
   // On a phone the screen width decides. On a wide window the height does:
   // the frame grows until the text under it would no longer fit.
   const fit = (infoRoom: number) => {
@@ -73,13 +74,6 @@ export function getTrailerLayout(size: {
   const frame = { left: short ? SIDE_GAP : Math.round((width - column) / 2), top, width: column, height: frameHeight };
   const sideLeft = frame.left + column + SIDE_GAP;
 
-  // On its side the frame's length runs down the screen, between the status bar
-  // and the tab bar, with a row for the buttons at its end.
-  const room = Math.max(0, height - inset - bottom - FULL_BAR);
-  const length = Math.round(Math.min(room, width * FRAME));
-  const across = Math.round(length / FRAME);
-  const turned = { left: (width - length) / 2, top: inset + (room - across) / 2, width: length, height: across };
-
   const posterTop = top + frameHeight;
   const posterHeight = Math.max(Math.round(width / POSTER), height - posterTop);
   return {
@@ -89,8 +83,7 @@ export function getTrailerLayout(size: {
     bottom,
     column,
     frame,
-    turned,
-    turnedBar: height - bottom - FULL_BAR,
+    sideways,
     poster: { top: posterTop, height: posterHeight, coverScale: Math.max(1, height / posterHeight) },
     floating: column < width - 1,
     wide,

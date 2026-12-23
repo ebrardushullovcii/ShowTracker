@@ -23,11 +23,6 @@ const HEAD_START_MS = 1500;
  */
 const FRESH_AFTER = 18;
 
-/** The picture turned on its side to fill an upright screen. */
-export function turnedFrame(layout: TrailerLayout) {
-  return { ...layout.turned, transform: [{ rotate: "90deg" as const }] };
-}
-
 /**
  * The players, standing behind the pages at the places of their picture frames.
  * They scroll with the pages and are never taken down between trailers: starting
@@ -40,7 +35,6 @@ export function TrailerPlayers({
   first,
   players = PLAYERS,
   layout,
-  full,
   muted,
   onEnded,
 }: {
@@ -52,7 +46,6 @@ export function TrailerPlayers({
   first: number;
   players?: number;
   layout: TrailerLayout;
-  full: boolean;
   muted: boolean;
   /** The system ended a player to get its memory back. */
   onEnded: () => void;
@@ -84,7 +77,6 @@ export function TrailerPlayers({
   return seats.map((seat, player) => {
     if (seat === null) return null;
     const page = pages[seat];
-    const box = full && page === index ? turnedFrame(layout) : layout.frame;
     return (
       <Player
         key={player}
@@ -94,7 +86,7 @@ export function TrailerPlayers({
         waits={page !== index && settledOn !== index}
         // As far away as there are players, with a trailer playing on screen: time enough to come up again.
         spare={page === index + seated - 1 && settledOn === index}
-        style={{ ...box, top: page * layout.height + box.top }}
+        style={{ ...layout.frame, top: page * layout.height + layout.frame.top }}
         muted={muted}
         onHealth={report}
         onEnded={onEnded}

@@ -110,3 +110,16 @@ test("Project does not reintroduce removed project skill packs or skill lockfile
     assert.equal(existsSync(join(root, forbidden)), false, `Forbidden guidance artifact present: ${forbidden}`);
   }
 });
+
+test("the iPhone tab bar can still be hidden: expo-router draws it with the module metro.config.js swaps in", async () => {
+  const file = fileURLToPath(new URL("../node_modules/expo-router/build/native-tabs/NativeBottomTabs/NativeTabsView.js", import.meta.url));
+  const source = readFileSync(file, "utf8");
+  assert.match(source, /require\("react-native-screens"\)/);
+  assert.match(source, /<react_native_screens_1\.BottomTabs[\s>]|react_native_screens_1\.BottomTabs,/);
+  const { default: metro } = await import("../metro.config.js");
+  const asked = (originModulePath, platform) =>
+    metro.resolver.resolveRequest({ originModulePath, resolveRequest: (_context, name) => ({ type: "sourceFile", filePath: name }) }, "react-native-screens", platform).filePath;
+  assert.match(asked(file, "ios"), /screens-for-tabs$/);
+  assert.equal(asked(file, "android"), "react-native-screens");
+  assert.equal(asked(fileURLToPath(new URL("../components/Notice.tsx", import.meta.url)), "ios"), "react-native-screens");
+});

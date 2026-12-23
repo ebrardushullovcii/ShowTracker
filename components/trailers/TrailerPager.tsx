@@ -3,6 +3,7 @@ import { totalMemory } from "expo-device";
 import {
   forwardRef,
   useCallback,
+  useDeferredValue,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -28,6 +29,7 @@ import {
   cancelAnimation,
   ReduceMotion,
   runOnJS,
+  runOnUI,
   scrollTo,
   useAnimatedReaction,
   useAnimatedRef,
@@ -43,6 +45,7 @@ import { TrailerPage, type TrailerPageActions } from "@/components/trailers/Trai
 import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { clearAwayDelay } from "@/lib/trailers/clear-away";
 import { landingPage } from "@/lib/trailers/landing";
 import { getTrailerLayout } from "@/lib/trailers/layout";
 import { FEW_PLAYERS, PLAYERS, createTrailerStage, firstPlayerPage, playerPages } from "@/lib/trailers/stage";
@@ -55,7 +58,9 @@ type TrailerPagerProps = {
   feed?: string;
   items: TrailerFeedItem[];
   size: { width: number; height: number };
-  chrome: { top: number; bottom: number; inset: number };
+  chrome: { top: number; bottom: number };
+  /** A phone held sideways: every page is only its picture. */
+  sideways: boolean;
   /** The pager is the view being looked at. Players stay loaded while it is. */
   visible: boolean;
   /** The screen is in front and the app is active: the page on screen plays. */
@@ -107,9 +112,29 @@ const ART_AHEAD = 5;
  * quick as the system's paging and never past its place. It is movement they
  * started themselves, so it stays with Reduce Motion on, as the system's does.
  */
-const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never };
+const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never, energyThreshold: 4e-7 };
 /** How what is on a page hangs on to it: softly, and with next to no bounce. It happens on every swipe. */
-const SOFT = { mass: 1, stiffness: 190, damping: 22 };
+const SOFT = { mass: 1, stiffness: 190, damping: 22, energyThreshold: 4e-4 };
+// Both end where nobody can see them move any more: half a point from their place.
+// Left alone they go on for another second, and an iPhone draws up to 120 frames in one.
+/** Points. What hangs on a page only gives a tenth of it, so this is no visible step. */
+const TOO_CLOSE_TO_SEE = 2;
+/** The system clears up while the app is away. That says nothing about how much room there is. */
+const BACK_FOR_MS = 5000;
+
+type Collecting = { gc?: () => void };
+/**
+ * A page that is gone keeps its unpacked pictures, about 2 MB, until the engine
+ * collects everything. It does not know their size, sees little to collect, and
+ * lets a hundred pages pile up. Both engines hold on to them.
+ */
+function clearAway() {
+  (globalThis as Collecting).gc?.();
+  runOnUI(() => {
+    "worklet";
+    (globalThis as Collecting).gc?.();
+  })();
+}
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -137,6 +162,11 @@ function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: nu
   const tell = useCallback((page: number) => told.current(page), []);
   const glide = useSharedValue(0);
   const gliding = useSharedValue(false);
+  // It aims at a place measured in the pages' old height.
+  useLayoutEffect(() => {
+    gliding.value = false;
+    cancelAnimation(glide);
+  }, [glide, gliding, height]);
   useAnimatedReaction(
     () => (gliding.value ? glide.value : null),
     (y) => {
@@ -217,6 +247,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     items,
     size,
     chrome,
+    sideways,
     visible,
     playing,
     muted,
@@ -278,7 +309,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     (now, before) => {
       // Another feed, or another window size, is not a movement.
       const jumped = before === null || Math.abs(now - before) > height / 2;
-      soft.value = jumped ? now : withSpring(now, SOFT);
+      const there = Math.abs(now - soft.value) < TOO_CLOSE_TO_SEE && Math.abs(now - (before ?? now)) < TOO_CLOSE_TO_SEE;
+      soft.value = jumped || there ? now : withSpring(now, SOFT);
     },
     [height]
   );
@@ -321,9 +353,11 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
   const layout = useMemo(
-    () => getTrailerLayout({ width, height, ...chrome }),
-    [chrome, height, width]
+    () => getTrailerLayout({ width, height, ...chrome, sideways }),
+    [chrome, height, sideways, width]
   );
+  // Turning the phone draws every page anew. The one on screen goes first.
+  const laterLayout = useDeferredValue(layout);
   const pages = items.length + (tail === "none" ? 0 : 1);
   // In the apps a few players go from page to page. A browser starts one quickly
   // enough for each page to have its own, and so do pages with artwork behind the picture.
@@ -340,11 +374,20 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // out, or simply end a player, and building that one again takes seconds of work.
   // A player and a few pages fewer from then on.
   const [short, setShort] = useState(Platform.OS !== "web" && totalMemory !== null && totalMemory < PLENTY_OF_MEMORY);
-  const runShort = useCallback(() => setShort(true), []);
+  const hereSince = useRef(Date.now());
+  const runShort = useCallback(() => {
+    if (AppState.currentState === "active" && Date.now() - hereSince.current > BACK_FOR_MS) setShort(true);
+  }, []);
   useEffect(() => {
     if (Platform.OS === "web") return;
-    const subscription = AppState.addEventListener("memoryWarning", runShort);
-    return () => subscription.remove();
+    const warned = AppState.addEventListener("memoryWarning", runShort);
+    const moved = AppState.addEventListener("change", (state) => {
+      if (state === "active") hereSince.current = Date.now();
+    });
+    return () => {
+      warned.remove();
+      moved.remove();
+    };
   }, [runShort]);
   const players = short ? FEW_PLAYERS : PLAYERS;
   const loaded = staged ? playerPages(first, players) : from === index ? [index, index + 1] : [from, index];
@@ -379,17 +422,37 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   );
   useImperativeHandle(ref, () => ({ scrollToTop: () => goTo(0) }), [goTo]);
 
-  // Start on the requested page, and stay on the same page when the window is resized.
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      list.current?.scrollToOffset({ offset: current.current * height, animated: false });
-    });
+  // Start on the requested page, and stay on the same page when the window is
+  // resized or the phone is turned. At once, so no other page flashes by, and again
+  // when the pages have their new size.
+  const decided = useRef(index);
+  decided.current = index;
+  useLayoutEffect(() => {
+    // Turned while the page is still arriving, it is the one they are going to.
+    current.current = decided.current;
+    const stay = () => list.current?.scrollToOffset({ offset: current.current * height, animated: false });
+    offset.value = current.current * height;
+    stay();
+    const frame = requestAnimationFrame(stay);
     return () => cancelAnimationFrame(frame);
-  }, [height]);
+  }, [height, offset]);
 
   useEffect(() => {
     onIndexChange?.(index);
   }, [index, onIndexChange]);
+
+  const cleared = useRef(startIndex);
+  useEffect(() => {
+    const delay = Platform.OS === "web" ? null : clearAwayDelay(index, cleared.current);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      // Not under a moving finger. The next page is soon enough.
+      if (dragging.current) return;
+      cleared.current = index;
+      clearAway();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [index]);
 
   // Artwork for the next pages is fetched ahead, so it is there before the swipe
   // ends. Once each: fetching it again would unpack every picture again.
@@ -527,27 +590,31 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   }, [playing, step]);
 
   const renderItem = ({ item, index: page }: ListRenderItemInfo<TrailerFeedItem>) => (
-    <TrailerPage
-      item={item}
-      layout={layout}
-      place={page}
-      offset={offset}
-      behind={behind}
-      opening={item.key === opening && !swiped.current}
-      landed={page === index}
-      active={playing && page === index}
-      preload={visible && loaded.includes(page)}
-      stage={staged ? stage : undefined}
-      muted={muted}
-      liked={likedKeys.has(item.key)}
-      tracked={trackedStates.get(item.key)}
-      full={full && page === index}
-      onFullChange={onFullChange}
-      onHoldChange={setHeld}
-      pauseSignal={pauseSignal}
-      onUnplayable={onDrop ? handleUnplayable : undefined}
-      actions={actions}
-    />
+    // Its place in the feed is right at once, whatever is drawn in it.
+    <View style={{ width, height, overflow: "hidden" }}>
+      <TrailerPage
+        item={item}
+        layout={page === index ? layout : laterLayout}
+        place={page}
+        offset={offset}
+        behind={behind}
+        opening={item.key === opening && !swiped.current}
+        landed={page === index}
+        active={playing && page === index}
+        preload={visible && loaded.includes(page)}
+        stage={staged ? stage : undefined}
+        muted={muted}
+        liked={likedKeys.has(item.key)}
+        tracked={trackedStates.get(item.key)}
+        canExpand={!!desktop}
+        full={full && page === index}
+        onFullChange={onFullChange}
+        onHoldChange={setHeld}
+        pauseSignal={pauseSignal}
+        onUnplayable={onDrop ? handleUnplayable : undefined}
+        actions={actions}
+      />
+    </View>
   );
 
   const tailPage =
@@ -598,11 +665,11 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         data={items}
         renderItem={renderItem}
         keyExtractor={(item) => item.key}
-        extraData={[index, playing, visible, muted, likedKeys, trackedStates, layout, pauseSignal, full]}
+        extraData={[index, playing, visible, muted, likedKeys, trackedStates, layout, laterLayout, pauseSignal, full]}
         // Ahead of the pages, so behind them: each page leaves its picture frame open.
         ListHeaderComponent={
           staged && visible ? (
-            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} full={full} muted={muted} onEnded={runShort} />
+            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} muted={muted} onEnded={runShort} />
           ) : null
         }
         renderScrollComponent={renderScroller}

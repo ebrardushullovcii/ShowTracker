@@ -55,7 +55,7 @@ export function LikedTrailers({ likes, unavailable, size, chrome, onPlay, onBrow
             <Ionicons name="heart-outline" size={40} color="#a1a1aa" />
             <Text className="mt-4 text-center font-display text-[22px] text-white">No liked trailers yet</Text>
             <Text className="mt-2 max-w-[320px] text-center text-[14px] leading-[20px] text-text-secondary">
-              Tap the heart on a trailer, or double-tap the video, and it is kept here.
+              Tap the heart on a trailer, or double-tap the artwork below it, and it is kept here.
             </Text>
             <Pressable
               accessibilityRole="button"

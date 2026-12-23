@@ -3,7 +3,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  BackHandler,
   Image,
   Platform,
   Pressable,
@@ -31,16 +30,16 @@ import Animated, {
 } from "react-native-reanimated";
 import { TrailerCaption } from "@/components/trailers/TrailerCaption";
 import { PICTURE_IS_BARE, TrailerPlayer } from "@/components/trailers/TrailerPlayer";
-import { turnedFrame } from "@/components/trailers/TrailerPlayers";
 import { PopIcon, TrailerRail } from "@/components/trailers/TrailerRail";
 import { TrailerTimeline } from "@/components/trailers/TrailerTimeline";
 import { selectionFeedback } from "@/lib/feedback";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { createTrailerClock } from "@/lib/trailers/clock";
-import { FULL_BAR, type TrailerLayout } from "@/lib/trailers/layout";
+import type { TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
+import { DOUBLE_TAP_MS, createTapReader, skipTo } from "@/lib/trailers/taps";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
 export type TrailerPageActions = {
@@ -80,7 +79,9 @@ type TrailerPageProps = {
   muted: boolean;
   liked: boolean;
   tracked?: TrackedTitleState;
-  /** The picture fills the screen. */
+  /** On a desktop there is a button for full screen. A phone is turned sideways instead. */
+  canExpand: boolean;
+  /** The picture fills a desktop's screen, or the whole window. */
   full: boolean;
   onFullChange: (full: boolean) => void;
   /** A finger is holding the trailer at double speed: the feed keeps still. */
@@ -92,7 +93,6 @@ type TrailerPageProps = {
   onUnplayable?: (item: TrailerFeedItem) => void;
 };
 
-const DOUBLE_TAP_MS = 280;
 /** A finger that rests this long plays the trailer at double speed until it lifts. */
 const HOLD_MS = 350;
 const HOLD_RATE = 2;
@@ -134,11 +134,15 @@ function give(behind: number, share: number) {
 /** A swipe has carried a page off the screen by then. A browser clears up on the same thread it moves things on, so there it waits for the next page to have opened. */
 const GONE_MS = Platform.OS === "web" ? 900 : 500;
 const BURST = 110;
-/** Room for the time line and buttons under a picture that fills a wide screen. */
-const WIDE_FULL_BAR = 64;
+/** Room for the time line and buttons under a picture that fills a desktop's screen. */
+const FULL_BAR = 64;
+/** The lower edge of an iPhone listens for the swipe that leaves the app. */
+const OFF_THE_EDGE = 16;
+/** On a phone held sideways the buttons go beside the picture, where this much is left there. */
+const BESIDE = 52;
 const web = Platform.OS === "web";
 
-function sized(url: string | undefined, width: "w780" | "w1280") {
+function sized(url: string | undefined, width: "w300" | "w780" | "w1280") {
   return toHttpsImageUrl(url).replace(/\/t\/p\/w\d+\//, `/t/p/${width}/`);
 }
 
@@ -156,6 +160,7 @@ export const TrailerPage = memo(function TrailerPage({
   muted,
   liked,
   tracked,
+  canExpand,
   full,
   onFullChange,
   onHoldChange,
@@ -163,7 +168,9 @@ export const TrailerPage = memo(function TrailerPage({
   actions,
   onUnplayable,
 }: TrailerPageProps) {
-  const { width, height, wide, frame, poster, side } = layout;
+  const { width, height, wide, frame, poster, side, sideways } = layout;
+  /** Nothing but the picture. */
+  const bare = full || sideways;
   // No room for a poster under the picture: wide artwork fills the page behind it.
   const theatre = wide || side !== null;
   const viewport = useWindowDimensions();
@@ -255,6 +262,8 @@ export const TrailerPage = memo(function TrailerPage({
   }, [attempt, videoIndex, waiting]);
 
   const waits = useRef(0);
+  // A player that has only just come up gets the whole time again.
+  const [boots, setBoots] = useState(0);
   const stuck = !web && wantPlaying && !started;
   useEffect(() => {
     if (!stuck) return;
@@ -264,7 +273,7 @@ export const TrailerPage = memo(function TrailerPage({
       else setFailure("player");
     }, STUCK_MS[Math.min(waits.current, STUCK_MS.length - 1)]);
     return () => clearTimeout(timer);
-  }, [attempt, stuck, videoIndex]);
+  }, [attempt, boots, stuck, videoIndex]);
 
   const rewind = useCallback(() => {
     setStarted(false);
@@ -339,6 +348,7 @@ export const TrailerPage = memo(function TrailerPage({
         // A player that starts from nothing has no picture yet.
         case "boot":
           rewind();
+          setBoots((count) => count + 1);
           break;
         case "ready":
           setFailure((current) => (current === "player" ? null : current));
@@ -426,9 +436,10 @@ export const TrailerPage = memo(function TrailerPage({
   // buttons give a little. The feed's first page has an opening (see OpeningArt).
   const away = useDerivedValue(() => Math.abs(offset.value / height - place), [height, place]);
   const loose = reduceMotion ? 0 : 1;
-  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.line) }] }), [loose]);
-  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
-  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
+  // Out of sight nothing has to move, and a page that stands still costs no frame.
+  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.line) : 0 }] }), [loose]);
+  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.words) : 0 }] }), [loose]);
+  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.buttons) : 0 }] }), [loose]);
 
   const cover = useSharedValue(1);
   useEffect(() => {
@@ -450,37 +461,49 @@ export const TrailerPage = memo(function TrailerPage({
   const [burst, setBurst] = useState<BurstAt | null>(null);
 
   // --- Touch --------------------------------------------------------------
-  const lastTap = useRef(0);
+  const [readTap] = useState(createTapReader);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toldEarly = useRef(false);
   useEffect(() => () => {
     if (singleTap.current) clearTimeout(singleTap.current);
   }, []);
 
   const handleTap = (event: GestureResponderEvent) => {
-    const now = Date.now();
-    if (now - lastTap.current < DOUBLE_TAP_MS) {
-      // Double tap: like. It never takes a like away.
-      lastTap.current = 0;
+    const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number; timestamp?: number; timeStamp?: number };
+    // When the finger did it, not when a busy app came round to it.
+    const at = point.timestamp ?? point.timeStamp ?? Date.now();
+    const x = point.locationX ?? point.offsetX ?? width / 2;
+    const y = point.locationY ?? point.offsetY ?? height / 2;
+    const { left, top, width: across, height: down } = frameBox;
+    const onPicture = x >= left && x <= left + across && y >= top && y <= top + down;
+    const meaning = readTap(at, onPicture ? (x < left + across / 2 ? -1 : 1) : null);
+    if (meaning.kind === "single") {
+      const pauseOrPlay = () => {
+        singleTap.current = null;
+        toldEarly.current = !failure;
+        if (!failure) setUserPaused((value) => !value);
+      };
+      toldEarly.current = false;
       if (singleTap.current) clearTimeout(singleTap.current);
-      const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number };
-      const x = point.locationX ?? point.offsetX ?? width / 2;
-      const y = point.locationY ?? point.offsetY ?? height / 2;
-      const onPicture = y < frame.top + frame.height && x >= frame.left && x <= frame.left + frame.width;
-      // The heart lands under the finger. Where nothing may lie on the picture it
-      // goes just below it, and full screen and wide pages, which have no room
-      // there, leave the answer to their button.
-      if (PICTURE_IS_BARE || (!full && !(theatre && onPicture))) {
-        const below = onPicture && !PICTURE_IS_BARE;
-        setBurst({ id: now, x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 + (full ? 90 : 0) });
-      }
-      selectionFeedback();
-      if (video) actions.like(item, video, true);
+      singleTap.current = setTimeout(pauseOrPlay, DOUBLE_TAP_MS);
       return;
     }
-    lastTap.current = now;
-    singleTap.current = setTimeout(() => {
-      if (!failure) setUserPaused((value) => !value);
-    }, DOUBLE_TAP_MS);
+    if (singleTap.current) clearTimeout(singleTap.current);
+    singleTap.current = null;
+    // The first tap had already been taken for a single one.
+    if (toldEarly.current) setUserPaused((value) => !value);
+    toldEarly.current = false;
+    if (meaning.kind === "skip") {
+      const { time, duration } = clock.get();
+      if (failure || !duration) return;
+      selectionFeedback();
+      seekTo(skipTo(time, duration, meaning.side));
+      return;
+    }
+    // Beside the picture a double tap likes. It never takes a like away.
+    setBurst({ id: at, x, y, tilt: Math.random() * 30 - 15 });
+    selectionFeedback();
+    if (video) actions.like(item, video, true);
   };
 
   const canHold = !web && wantPlaying && started;
@@ -539,42 +562,28 @@ export const TrailerPage = memo(function TrailerPage({
   }, [active, failure, retryPlayer]);
 
   // --- Full screen --------------------------------------------------------
-  // On a portrait screen the picture turns on its side. In a browser window
-  // that is already wide, the page itself goes full screen, or fills the space
-  // it has when the browser does not allow that.
+  // On a desktop the page itself goes full screen, or fills the window when the
+  // browser does not allow that. A phone only has to be turned (see TrailersScreen).
   const [browserFull, setBrowserFull] = useState(false);
-  const turnsOver = height > width;
   const page = useRef<View>(null);
   const enterFull = () => {
-    if (web && !turnsOver) {
-      const node = page.current as unknown as HTMLElement | null;
-      const asked = node?.requestFullscreen ? node.requestFullscreen() : Promise.reject(new Error("Unsupported"));
-      void asked.then(
-        () => {
-          setBrowserFull(true);
-          onFullChange(true);
-        },
-        () => {
-          setBrowserFull(false);
-          onFullChange(true);
-        }
-      );
-      return;
-    }
-    onFullChange(true);
+    const node = page.current as unknown as HTMLElement | null;
+    const asked = node?.requestFullscreen ? node.requestFullscreen() : Promise.reject(new Error("Unsupported"));
+    void asked.then(
+      () => {
+        setBrowserFull(true);
+        onFullChange(true);
+      },
+      () => {
+        setBrowserFull(false);
+        onFullChange(true);
+      }
+    );
   };
   const leaveFull = useCallback(() => {
     if (web && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     onFullChange(false);
   }, [onFullChange]);
-  useEffect(() => {
-    if (Platform.OS !== "android" || !full) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      leaveFull();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [full, leaveFull]);
   useEffect(() => {
     if (!web || !full) return;
     const wasNative = !!document.fullscreenElement;
@@ -594,45 +603,60 @@ export const TrailerPage = memo(function TrailerPage({
 
   const spaceWidth = browserFull ? viewport.width : width;
   const spaceHeight = browserFull ? viewport.height : height;
-  const wideFull = Math.min(spaceWidth, Math.max(0, spaceHeight - WIDE_FULL_BAR) * (16 / 9));
-  const fullBox = turnsOver
-    ? turnedFrame(layout)
-    : { left: (spaceWidth - wideFull) / 2, top: 0, width: wideFull, height: (wideFull * 9) / 16 };
+  const fullWidth = Math.min(spaceWidth, Math.max(0, spaceHeight - FULL_BAR) * (16 / 9));
+  const fullBox = { left: (spaceWidth - fullWidth) / 2, top: 0, width: fullWidth, height: (fullWidth * 9) / 16 };
   const frameBox = full ? fullBox : frame;
 
-  const sideways = turnsOver ? { transform: [{ rotate: "90deg" as const }] } : undefined;
-  const fullButtons = (
-    <>
-      <IconButton
-        icon={muted ? "volume-mute" : "volume-high"}
-        label={muted ? "Turn trailer sound on" : "Turn trailer sound off"}
-        style={sideways}
-        onPress={actions.toggleSound}
-      />
-      {video ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={liked ? `Remove like from ${show.title}` : `Like the ${show.title} trailer`}
-          accessibilityState={{ selected: liked }}
-          onPress={() => actions.like(item, video, !liked)}
-          style={[{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }, sideways]}
-        >
-          <PopIcon icon="heart" on={liked} size={26} />
-        </Pressable>
-      ) : null}
-      <IconButton icon="contract" label="Leave full screen" style={sideways} onPress={leaveFull} />
-    </>
+  const soundButton = (
+    <IconButton
+      icon={muted ? "volume-mute" : "volume-high"}
+      label={muted ? "Turn trailer sound on" : "Turn trailer sound off"}
+      onPress={actions.toggleSound}
+    />
   );
+  const likeButton = video ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={liked ? `Remove like from ${show.title}` : `Like the ${show.title} trailer`}
+      accessibilityState={{ selected: liked }}
+      onPress={() => actions.like(item, video, !liked)}
+      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+    >
+      <PopIcon icon="heart" on={liked} size={26} />
+    </Pressable>
+  ) : null;
+  const trouble = failure ? (
+    <View className="flex-row items-center gap-3 rounded-2xl bg-black/60 py-3 pl-4 pr-3">
+      <Text className="flex-1 text-[14px] leading-[19px] font-label text-white">
+        {failure === "player"
+          ? "The player didn't load. Check your connection."
+          : gone
+            ? "This trailer was taken down."
+            : "This one only plays on YouTube."}
+      </Text>
+      {failure === "player" ? (
+        <PillButton label="Try again" accessibilityLabel="Try loading the trailer again" onPress={retryPlayer} />
+      ) : video ? (
+        <PillButton
+          label={gone ? "Find another" : "Watch there"}
+          accessibilityLabel={gone ? `Search YouTube for the ${show.title} trailer` : `Watch the ${show.title} trailer on YouTube`}
+          onPress={() => openYoutube(video)}
+        />
+      ) : null}
+    </View>
+  ) : null;
 
   const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
   const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
+  // Blurred anyway, so the smallest one does. Unpacked it takes a seventh of the room.
+  const lidUrl = sized(show.backdropUrl ?? show.posterUrl, "w300");
   const gutter = layout.floating ? 0 : 16;
   const railWidth = wide ? 210 : 60;
   const blockWidth = wide || layout.floating ? Math.max(layout.column, Math.min(width - 32, 480)) : width;
 
   return (
     <View ref={page} style={{ width, height, backgroundColor: stage ? "transparent" : "#000", overflow: "hidden" }}>
-      {theatre && backdropUrl && !full ? (
+      {theatre && backdropUrl && !bare ? (
         <Image
           aria-hidden
           accessible={false}
@@ -644,16 +668,16 @@ export const TrailerPage = memo(function TrailerPage({
         />
       ) : null}
 
-      {!theatre && !full && backdropUrl ? (
+      {!theatre && !bare && backdropUrl ? (
         <Animated.View pointerEvents="none" style={[{ position: "absolute", left: 0, right: 0, top: 0, height: frame.top, overflow: "hidden" }, lidStyle]}>
-          <Image accessible={false} source={{ uri: backdropUrl }} blurRadius={24} resizeMode="cover" fadeDuration={0} style={styles.lid} />
+          <Image accessible={false} source={{ uri: lidUrl }} blurRadius={web ? 24 : 10} resizeMode="cover" fadeDuration={0} style={styles.lid} />
         </Animated.View>
       ) : null}
 
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
-        accessibilityHint={web ? "Double tap to like" : "Double tap to like. Touch and hold for double speed"}
+        accessibilityHint={`Double tap a side of the picture to skip 10 seconds, or below it to like.${web ? "" : " Touch and hold for double speed."}`}
         onPress={handleTap}
         delayLongPress={HOLD_MS}
         onLongPress={canHold ? hold : undefined}
@@ -664,7 +688,7 @@ export const TrailerPage = memo(function TrailerPage({
       {/* pointerEvents as props throughout: "box-none" is dropped from a style on the web. */}
       <View
         pointerEvents={handedOver ? "auto" : "none"}
-        style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !full ? 16 : 0 }, frameBox]}
+        style={[styles.frame, stage ? null : styles.black, { borderRadius: theatre && !bare ? 16 : 0 }, frameBox]}
       >
         {request && !stage ? <TrailerPlayer key={attempt} {...request} muted={muted || leaving} touchable={handedOver} /> : null}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.black, coverStyle]}>
@@ -674,7 +698,7 @@ export const TrailerPage = memo(function TrailerPage({
         </Animated.View>
         {active && userPaused ? (
           <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(160)} pointerEvents="none" style={[styles.center, styles.dim]}>
-            <Ionicons name="play" size={full ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
+            <Ionicons name="play" size={bare ? 64 : 54} color="#fafafa" style={styles.iconShadow} />
           </Animated.View>
         ) : null}
         {slow && !handedOver ? (
@@ -684,8 +708,8 @@ export const TrailerPage = memo(function TrailerPage({
         ) : null}
       </View>
 
-      {/* Hidden rather than removed in full screen: the art is still in place when the picture shrinks back. */}
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, full ? styles.hidden : null]}>
+      {/* Hidden rather than removed while the picture is all there is: the art is still in place when it shrinks back. */}
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, bare ? styles.hidden : null]}>
         {theatre ? (
           opens && backdropUrl ? <OpeningBackdrop url={backdropUrl} /> : null
         ) : (
@@ -703,7 +727,7 @@ export const TrailerPage = memo(function TrailerPage({
         )}
       </View>
 
-      {full ? null : (
+      {bare ? null : (
         <>
           {theatre ? null : (
             <LinearGradient
@@ -721,7 +745,7 @@ export const TrailerPage = memo(function TrailerPage({
             {/* It never lies across the art of the opening. */}
             <Animated.View pointerEvents="box-none" entering={opens ? FadeIn.delay(OPENED_MS).duration(LINE_MS) : undefined}>
               <TrailerTimeline clock={clock} width={frame.width} onSeek={seekTo}>
-                <IconButton icon="expand" label="Full screen" onPress={enterFull} />
+                {canExpand ? <IconButton icon="expand" label="Full screen" onPress={enterFull} /> : null}
               </TrailerTimeline>
             </Animated.View>
           </Animated.View>
@@ -740,26 +764,7 @@ export const TrailerPage = memo(function TrailerPage({
               wordsStyle,
             ]}
           >
-            {failure ? (
-              <View className="mb-4 flex-row items-center gap-3 rounded-2xl bg-black/60 py-3 pl-4 pr-3" style={{ marginRight: layout.floating ? 0 : 8 }}>
-                <Text className="flex-1 text-[14px] leading-[19px] font-label text-white">
-                  {failure === "player"
-                    ? "The player didn't load. Check your connection."
-                    : gone
-                      ? "This trailer was taken down."
-                      : "This one only plays on YouTube."}
-                </Text>
-                {failure === "player" ? (
-                  <PillButton label="Try again" accessibilityLabel="Try loading the trailer again" onPress={retryPlayer} />
-                ) : video ? (
-                  <PillButton
-                    label={gone ? "Find another" : "Watch there"}
-                    accessibilityLabel={gone ? `Search YouTube for the ${show.title} trailer` : `Watch the ${show.title} trailer on YouTube`}
-                    onPress={() => openYoutube(video)}
-                  />
-                ) : null}
-              </View>
-            ) : null}
+            {trouble ? <View className="mb-4" style={{ marginRight: layout.floating ? 0 : 8 }}>{trouble}</View> : null}
             <View pointerEvents="box-none" className={side ? "gap-3" : "flex-row items-end justify-between"}>
               <Animated.View pointerEvents="box-none" style={captionStyle}>
                 <TrailerCaption
@@ -787,30 +792,36 @@ export const TrailerPage = memo(function TrailerPage({
         </>
       )}
 
-      {full && turnsOver ? (
+      {sideways ? (
         <>
-          {/* Only over a paused picture. While it plays, the buttons are in the row past its end. */}
-          {userPaused ? (
-            <View pointerEvents="box-none" style={[{ position: "absolute" }, fullBox]}>
+          {/* Words and time only lie on a paused picture. */}
+          {userPaused || trouble ? (
+            <View pointerEvents="box-none" style={[{ position: "absolute" }, frame]}>
               <Text className="px-5 pt-4 text-[17px] font-title text-white" style={styles.iconShadow} numberOfLines={1}>
                 {show.title}
               </Text>
-              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: 0 }}>
-                <TrailerTimeline clock={clock} width={fullBox.width - 48} onSeek={seekTo} />
+              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: trouble ? 20 : OFF_THE_EDGE }}>
+                {trouble ?? <TrailerTimeline clock={clock} width={frame.width - 48} onSeek={seekTo} />}
               </View>
             </View>
           ) : null}
-          <View
-            className="flex-row items-center justify-between px-2"
-            style={{ position: "absolute", left: 0, right: 0, top: layout.turnedBar, height: FULL_BAR }}
-          >
-            {fullButtons}
-          </View>
+          {/* The corners, not the middle: a camera may be there. */}
+          {frame.left >= BESIDE || userPaused ? (
+            <View
+              pointerEvents="box-none"
+              style={{ position: "absolute", right: Math.max(4, (frame.left - 44) / 2), top: 10, bottom: frame.left >= BESIDE ? 10 : 48, justifyContent: "space-between" }}
+            >
+              {soundButton}
+              {likeButton}
+            </View>
+          ) : null}
         </>
       ) : full ? (
         <View style={{ position: "absolute", left: 24, width: spaceWidth - 48, top: fullBox.height }}>
           <TrailerTimeline clock={clock} width={spaceWidth - 48} onSeek={seekTo}>
-            {fullButtons}
+            {soundButton}
+            {likeButton}
+            <IconButton icon="contract" label="Leave full screen" onPress={leaveFull} />
           </TrailerTimeline>
         </View>
       ) : null}
@@ -821,7 +832,7 @@ export const TrailerPage = memo(function TrailerPage({
           pointerEvents="none"
           style={[
             { position: "absolute", alignItems: "center" },
-            full ? [fullBox, { paddingTop: 16 }] : { left: frame.left, width: frame.width, top: frame.top + frame.height + 18 },
+            bare ? [frameBox, { paddingTop: 16 }] : { left: frame.left, width: frame.width, top: frame.top + frame.height + 18 },
           ]}
         >
           <SpeedBadge />
@@ -911,7 +922,7 @@ function SpeedBadge() {
       entering={FadeIn.duration(120)}
       exiting={FadeOut.duration(120)}
       accessibilityLiveRegion="polite"
-      style={{ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 }}
+      style={styles.badge}
     >
       <Text className="text-[13px] font-title text-white">{HOLD_RATE}x</Text>
       <Ionicons name="play-forward" size={13} color="#fafafa" />
@@ -963,6 +974,8 @@ const styles = StyleSheet.create({
   lid: { position: "absolute", left: "-8%", top: "-30%", width: "116%", height: "160%", opacity: 0.7 },
   frame: { position: "absolute", overflow: "hidden" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
+  badge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 },
+
   black: { backgroundColor: "#000" },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   hidden: { opacity: 0 },

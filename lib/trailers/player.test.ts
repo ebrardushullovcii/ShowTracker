@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import vm from "node:vm";
 import { barePlayerScript } from "@/lib/trailers/bare-player";
 import { brokenPlayerScript } from "@/lib/trailers/broken-player";
-import { FULL_BAR, clockLabel, getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
+import { clockLabel, getTrailerLayout, releaseLabel, TRAILER_INFO_ROOM, TRAILER_INFO_ROOM_WIDE } from "@/lib/trailers/layout";
 import {
   PLAYER_ERROR_TIMEOUT,
   PLAYER_ERROR_UNREACHABLE,
@@ -380,16 +380,16 @@ test("on a phone the frame spans the screen and the key art fills everything und
   assert.ok(layout.poster.coverScale >= 1);
 });
 
-test("turned on its side the picture fills the screen between the camera and its buttons", () => {
-  const { turned, turnedBar, height, width } = getTrailerLayout({ width: 390, height: 844, top: 99, bottom: 84, inset: 47 });
-  // The box is given before the turn, which goes around its centre.
-  const middle = turned.top + turned.height / 2;
-  assert.ok(middle - turned.width / 2 >= 47);
-  assert.ok(middle + turned.width / 2 <= turnedBar);
-  assert.equal(turnedBar + FULL_BAR, height - 84);
-  assert.equal(turned.left + turned.width / 2, width / 2);
-  assert.ok(turned.height > 370 && turned.height <= width);
-  assert.ok(Math.abs(turned.width / turned.height - 16 / 9) < 0.01);
+test("a phone held sideways shows nothing but the picture, as large as it goes", () => {
+  // An iPhone with room beside the picture, one without, and a tall browser bar.
+  for (const [width, height] of [[874, 402], [667, 375], [844, 316]]) {
+    const { frame, sideways, wide, side, top, bottom } = getTrailerLayout({ width, height, top: 111, bottom: 84, sideways: true });
+    assert.deepEqual([sideways, wide, side, top, bottom], [true, false, null, 0, 0]);
+    assert.ok(Math.abs(frame.width / frame.height - 16 / 9) < 0.01);
+    assert.ok(frame.width === width || frame.height === height);
+    assert.ok(frame.left >= 0 && frame.top >= 0 && frame.width <= width && frame.height <= height);
+    assert.ok(Math.abs(frame.left * 2 + frame.width - width) <= 1);
+  }
 });
 
 test("on a wide window the frame grows with the height and leaves room for the text", () => {
@@ -401,7 +401,7 @@ test("on a wide window the frame grows with the height and leaves room for the t
   assert.equal(layout.side, null);
 });
 
-test("a phone held sideways puts the words beside the picture", () => {
+test("a low browser window puts the words beside the picture", () => {
   const { frame, side, wide, height } = getTrailerLayout({ width: 844, height: 316, top: 52, bottom: 4 });
   assert.equal(wide, false);
   assert.ok(frame.top + frame.height < height);
