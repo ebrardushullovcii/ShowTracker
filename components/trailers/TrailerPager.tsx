@@ -29,6 +29,7 @@ import {
   cancelAnimation,
   ReduceMotion,
   runOnJS,
+  runOnUI,
   scrollTo,
   useAnimatedReaction,
   useAnimatedRef,
@@ -44,6 +45,7 @@ import { TrailerPage, type TrailerPageActions } from "@/components/trailers/Trai
 import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { clearAwayDelay } from "@/lib/trailers/clear-away";
 import { landingPage } from "@/lib/trailers/landing";
 import { getTrailerLayout } from "@/lib/trailers/layout";
 import { FEW_PLAYERS, PLAYERS, createTrailerStage, firstPlayerPage, playerPages } from "@/lib/trailers/stage";
@@ -119,6 +121,20 @@ const SOFT = { mass: 1, stiffness: 190, damping: 22, energyThreshold: 4e-4 };
 const TOO_CLOSE_TO_SEE = 2;
 /** The system clears up while the app is away. That says nothing about how much room there is. */
 const BACK_FOR_MS = 5000;
+
+type Collecting = { gc?: () => void };
+/**
+ * A page that is gone keeps its unpacked pictures, about 2 MB, until the engine
+ * collects everything. It does not know their size, sees little to collect, and
+ * lets a hundred pages pile up. Both engines hold on to them.
+ */
+function clearAway() {
+  (globalThis as Collecting).gc?.();
+  runOnUI(() => {
+    "worklet";
+    (globalThis as Collecting).gc?.();
+  })();
+}
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -424,6 +440,19 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   useEffect(() => {
     onIndexChange?.(index);
   }, [index, onIndexChange]);
+
+  const cleared = useRef(startIndex);
+  useEffect(() => {
+    const delay = Platform.OS === "web" ? null : clearAwayDelay(index, cleared.current);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      // Not under a moving finger. The next page is soon enough.
+      if (dragging.current) return;
+      cleared.current = index;
+      clearAway();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [index]);
 
   // Artwork for the next pages is fetched ahead, so it is there before the swipe
   // ends. Once each: fetching it again would unpack every picture again.
