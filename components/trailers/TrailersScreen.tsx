@@ -31,7 +31,7 @@ type Section = "feed" | "liked";
 
 const SCOPES: { value: TrailerScope; label: string }[] = [
   { value: "upcoming", label: "Upcoming" },
-  { value: "out", label: "Released" },
+  { value: "out", label: "All time" },
 ];
 const SCOPE_STORAGE_KEY = "showtracker.trailers.tab.v1";
 

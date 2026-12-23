@@ -39,7 +39,7 @@ import { createTrailerClock } from "@/lib/trailers/clock";
 import type { TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
-import { DOUBLE_TAP_MS, SKIP_GOES_ON_MS, createTapReader, skipTo, type Side } from "@/lib/trailers/taps";
+import { DOUBLE_TAP_MS, createTapReader, skipTo } from "@/lib/trailers/taps";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
 export type TrailerPageActions = {
@@ -459,12 +459,6 @@ export const TrailerPage = memo(function TrailerPage({
 
   // --- Touch --------------------------------------------------------------
   const [readTap] = useState(createTapReader);
-  const [skip, setSkip] = useState<{ side: Side; seconds: number } | null>(null);
-  useEffect(() => {
-    if (!skip) return;
-    const timer = setTimeout(() => setSkip(null), SKIP_GOES_ON_MS);
-    return () => clearTimeout(timer);
-  }, [skip]);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toldEarly = useRef(false);
   useEffect(() => () => {
@@ -501,7 +495,6 @@ export const TrailerPage = memo(function TrailerPage({
       if (failure || !duration) return;
       selectionFeedback();
       seekTo(skipTo(time, duration, meaning.side));
-      setSkip({ side: meaning.side, seconds: meaning.seconds });
       return;
     }
     // Beside the picture a double tap likes. It never takes a like away.
@@ -708,7 +701,6 @@ export const TrailerPage = memo(function TrailerPage({
             <ActivityIndicator color="#fafafa" />
           </View>
         ) : null}
-        {skip && PICTURE_IS_BARE ? <SkipMark {...skip} pictureHeight={frameBox.height} /> : null}
       </View>
 
       {/* Hidden rather than removed while the picture is all there is: the art is still in place when it shrinks back. */}
@@ -840,18 +832,6 @@ export const TrailerPage = memo(function TrailerPage({
         >
           <SpeedBadge />
         </View>
-      ) : skip && !PICTURE_IS_BARE ? (
-        <View
-          pointerEvents="none"
-          style={[
-            { position: "absolute" },
-            bare
-              ? [frameBox, { justifyContent: "center", alignItems: skip.side < 0 ? "flex-start" : "flex-end", paddingHorizontal: "12%" }]
-              : { left: frame.left, width: frame.width, top: frame.top + frame.height + 18, alignItems: "center" },
-          ]}
-        >
-          <SkipMark {...skip} />
-        </View>
       ) : null}
 
       {burst ? <HeartBurst key={burst.id} at={burst} /> : null}
@@ -930,39 +910,6 @@ function HeartBurst({ at }: { at: BurstAt }) {
   );
 }
 
-/** The answer to a skip: which way, and how far in all. With `pictureHeight` it lies on the picture and rounds off the side that was tapped. */
-function SkipMark({ side, seconds, pictureHeight }: { side: Side; seconds: number; pictureHeight?: number }) {
-  const nudge = useSharedValue(0);
-  useEffect(() => {
-    nudge.value = withSequence(withTiming(side * 7, { duration: 90 }), withTiming(0, { duration: 200 }));
-  }, [nudge, seconds, side]);
-  const nudgeStyle = useAnimatedStyle(() => ({ transform: [{ translateX: nudge.value }] }));
-  const circle = (pictureHeight ?? 0) * 2;
-  return (
-    <Animated.View
-      entering={FadeIn.duration(100)}
-      exiting={FadeOut.duration(220)}
-      accessibilityLiveRegion="polite"
-      pointerEvents="none"
-      // The arrows are on the outside, and move away from the words.
-      style={circle ? [styles.skipSide, side < 0 ? { left: 0 } : { right: 0 }] : [styles.badge, { flexDirection: side < 0 ? "row" : "row-reverse" }]}
-    >
-      {circle ? (
-        <View
-          style={[
-            { position: "absolute", top: "50%", marginTop: -circle / 2, width: circle, height: circle, borderRadius: circle / 2, backgroundColor: "rgba(0,0,0,0.45)" },
-            side < 0 ? { right: 0 } : { left: 0 },
-          ]}
-        />
-      ) : null}
-      <Animated.View style={nudgeStyle}>
-        <Ionicons name={side < 0 ? "play-back" : "play-forward"} size={circle ? 26 : 13} color="#fafafa" />
-      </Animated.View>
-      <Text className="text-[13px] font-title text-white">{seconds} seconds</Text>
-    </Animated.View>
-  );
-}
-
 /** Double speed, while a finger holds the trailer. */
 function SpeedBadge() {
   return (
@@ -1023,7 +970,7 @@ const styles = StyleSheet.create({
   frame: { position: "absolute", overflow: "hidden" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
   badge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 },
-  skipSide: { position: "absolute", top: 0, bottom: 0, width: "38%", alignItems: "center", justifyContent: "center", gap: 6 },
+
   black: { backgroundColor: "#000" },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   hidden: { opacity: 0 },
