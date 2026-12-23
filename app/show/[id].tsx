@@ -2203,7 +2203,7 @@ export function ShowDetailScreen() {
     if (!isInWatchlist) return;
 
     const payload = buildShowPayload(show);
-    const before = tracking;
+    const before = { tracking, progress: watchedSeasonProgress };
     setTrackingError(null);
     setIsStatusMenuVisible(false);
     selectionFeedback();

@@ -53,9 +53,11 @@ export const TrailerPlayer = memo(function TrailerPlayer(props: TrailerPlayerPro
   const rebuildRef = useRef(rebuild);
   rebuildRef.current = rebuild;
   const handleEnded = useCallback(() => {
+    // The page covers its picture now, not only once the new player reports.
+    onMessage({ type: "boot" });
     onEnded?.();
     rebuild();
-  }, [onEnded, rebuild]);
+  }, [onEnded, onMessage, rebuild]);
   const attempted = useRef(attempt);
   useEffect(() => {
     if (attempt > attempted.current) rebuild();

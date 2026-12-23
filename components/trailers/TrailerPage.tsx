@@ -444,6 +444,9 @@ export const TrailerPage = memo(function TrailerPage({
     opacity: words.value * interpolate(away.value, WORDS_FADE.away, WORDS_FADE.left, "clamp"),
   }));
 
+  // Behind the bar at the top a page is black. On its way it brings its own art there instead.
+  const lidStyle = useAnimatedStyle(() => ({ opacity: interpolate(away.value, [0.02, 0.16], [0, 1], "clamp") }));
+
   const [burst, setBurst] = useState<BurstAt | null>(null);
 
   // --- Touch --------------------------------------------------------------
@@ -639,6 +642,12 @@ export const TrailerPage = memo(function TrailerPage({
           fadeDuration={0}
           style={styles.wash}
         />
+      ) : null}
+
+      {!theatre && !full && backdropUrl ? (
+        <Animated.View pointerEvents="none" style={[{ position: "absolute", left: 0, right: 0, top: 0, height: frame.top, overflow: "hidden" }, lidStyle]}>
+          <Image accessible={false} source={{ uri: backdropUrl }} blurRadius={24} resizeMode="cover" fadeDuration={0} style={styles.lid} />
+        </Animated.View>
       ) : null}
 
       <Pressable
@@ -950,6 +959,8 @@ function PillButton({ label, accessibilityLabel, onPress }: { label: string; acc
 const styles = StyleSheet.create({
   // Oversized so the blur's soft edge falls outside the page.
   wash: { position: "absolute", top: "-10%", left: "-10%", width: "120%", height: "120%", opacity: 0.4 },
+  // Its soft lower edge lies behind the picture, for a page that comes to rest.
+  lid: { position: "absolute", left: "-8%", top: "-30%", width: "116%", height: "160%", opacity: 0.7 },
   frame: { position: "absolute", overflow: "hidden" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
   black: { backgroundColor: "#000" },

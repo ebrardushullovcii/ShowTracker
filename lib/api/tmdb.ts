@@ -414,7 +414,8 @@ export async function searchTmdb(
   query: string,
   mediaType: "multi" | "tv" | "movie" = "multi",
   page = 1,
-  filters?: TmdbFilterParams
+  filters?: TmdbFilterParams,
+  options?: RequestOptions
 ) {
   const filterKey = filters
     ? Object.entries(filters)
@@ -442,7 +443,7 @@ export async function searchTmdb(
     }
   }
 
-  const data = await request<TmdbSearchResult>(`/search/${mediaType}`, params);
+  const data = await request<TmdbSearchResult>(`/search/${mediaType}`, params, options);
   const normalized = normalizeTmdbSearchResult(data);
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;
@@ -452,7 +453,8 @@ export async function searchTmdb(
 export async function discoverTmdb(
   mediaType: "tv" | "movie",
   page = 1,
-  filters?: TmdbFilterParams
+  filters?: TmdbFilterParams,
+  options?: RequestOptions
 ) {
   const filterKey = filters
     ? Object.entries(filters)
@@ -489,7 +491,7 @@ export async function discoverTmdb(
     }
   }
 
-  const data = await request<TmdbSearchResult>(`/discover/${mediaType}`, params);
+  const data = await request<TmdbSearchResult>(`/discover/${mediaType}`, params, options);
   const normalized = normalizeTmdbSearchResult(data);
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;

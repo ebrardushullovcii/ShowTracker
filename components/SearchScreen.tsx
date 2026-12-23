@@ -24,6 +24,7 @@ import { searchAniList, type AniListFilterParams } from "@/lib/api/anilist";
 import { searchJikan } from "@/lib/api/jikan";
 import { normalizeStatus } from "@/lib/metadata-utils";
 import { searchTmdb, discoverTmdb, type TmdbFilterParams } from "@/lib/api/tmdb";
+import { collectAnswers } from "@/lib/search/collect";
 import type { Person } from "@/lib/people";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
@@ -38,6 +39,9 @@ const filterOptions = [
   { value: "anime" as const, label: "Anime" },
   { value: "movie" as const, label: "Movies" },
 ];
+
+/** How long the first source waits for the others before it is shown alone. */
+const ANSWERS_GRACE_MS = 700;
 
 function mergeUniqueShows(shows: NormalizedShow[]) {
   const seen = new Set<string>();
@@ -220,7 +224,6 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
   const [results, setResults] = useState<NormalizedShow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const requestIdRef = useRef(0);
 
   // Get available filters
   const availableFilters = useMemo(() => getFiltersForMediaType(filter), [filter]);
@@ -256,7 +259,6 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
 
   useEffect(() => {
     const normalizedQuery = debouncedQuery;
-    const currentRequestId = ++requestIdRef.current;
     setPreview([]);
     if (people) return;
 
@@ -270,90 +272,80 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
     setIsLoading(true);
     setError(null);
 
-    const runSearch = async () => {
-      const requests: Promise<NormalizedShow[]>[] = [];
+    // The next search ends this one, along with everything it is still waiting for.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const requests: Promise<NormalizedShow[]>[] = [];
 
-      const tmdbFilters: TmdbFilterParams = {
-        with_genres: selectedGenres.join(","),
-        first_air_date_year:
-          selectedYear && (filter === "tv" || filter === "all") ? Number(selectedYear) : undefined,
-        primary_release_year:
-          selectedYear && (filter === "movie" || filter === "all") ? Number(selectedYear) : undefined,
-        vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-        with_status: filter === "tv" ? selectedStatus : undefined,
-      };
-
-      const anilistFilters: AniListFilterParams = {
-        genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-        seasonYear: selectedYear ? Number(selectedYear) : undefined,
-        minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
-        status: selectedStatus || undefined,
-      };
-
-      if (filter === "all" || filter === "tv" || filter === "movie") {
-        const tmdbType: "multi" | "tv" | "movie" = filter === "all" ? "multi" : filter;
-        const isFilterOnlySearch = !normalizedQuery && hasActiveFilters;
-
-        if (isFilterOnlySearch) {
-          if (tmdbType === "multi") {
-            requests.push(
-              Promise.all([discoverTmdb("tv", 1, tmdbFilters), discoverTmdb("movie", 1, tmdbFilters)]).then(
-                ([tvResults, movieResults]) => [...tvResults.items, ...movieResults.items]
-              )
-            );
-          } else {
-            requests.push(discoverTmdb(tmdbType, 1, tmdbFilters).then((r) => r.items));
-          }
-        } else if (hasActiveFilters && filter !== "all") {
-          requests.push(discoverTmdb(filter, 1, tmdbFilters).then((r) => r.items));
-        } else {
-          requests.push(
-            searchTmdb(normalizedQuery, tmdbType, 1, tmdbFilters).then((r) => {
-              if (currentRequestId === requestIdRef.current) setPreview(r.people ?? []);
-              return r.items;
-            })
-          );
-        }
-      }
-
-      if (filter === "all" || filter === "anime") {
-        requests.push(
-          searchAniList(normalizedQuery || "", 1, 20, anilistFilters)
-            .then((r) => r.items.filter((show) => matchesAnimeFilterSet(show, anilistFilters)))
-            .catch(async () => {
-              const fallback = await searchJikan(normalizedQuery || "", 1);
-              return fallback.filter((show) => matchesAnimeFilterSet(show, anilistFilters));
-            })
-        );
-      }
-
-      const settled = await Promise.allSettled(requests);
-      if (requestIdRef.current !== currentRequestId) return;
-
-      const fulfilled = settled.filter(
-        (e): e is PromiseFulfilledResult<NormalizedShow[]> => e.status === "fulfilled"
-      );
-      const flat = fulfilled.flatMap((e) => e.value);
-      const failedCount = settled.length - fulfilled.length;
-
-      if (!flat.length && failedCount > 0) {
-        setResults([]);
-        setError("Search is temporarily unavailable. Please try again.");
-      } else {
-        const deduped = mergeUniqueShows(flat);
-        setResults(rankSearchResults(deduped, normalizedQuery));
-        setError(failedCount > 0 ? "Some sources unavailable. Showing partial results." : null);
-      }
-      setIsLoading(false);
+    const tmdbFilters: TmdbFilterParams = {
+      with_genres: selectedGenres.join(","),
+      first_air_date_year:
+        selectedYear && (filter === "tv" || filter === "all") ? Number(selectedYear) : undefined,
+      primary_release_year:
+        selectedYear && (filter === "movie" || filter === "all") ? Number(selectedYear) : undefined,
+      vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
+      with_status: filter === "tv" ? selectedStatus : undefined,
     };
 
-    runSearch().catch((err) => {
-      if (requestIdRef.current !== currentRequestId) return;
-      console.error("Search failed", err);
-      setError("Search failed. Please try again.");
-      setResults([]);
-      setIsLoading(false);
+    const anilistFilters: AniListFilterParams = {
+      genres: selectedGenres.length > 0 ? selectedGenres : undefined,
+      seasonYear: selectedYear ? Number(selectedYear) : undefined,
+      minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
+      status: selectedStatus || undefined,
+    };
+
+    if (filter === "all" || filter === "tv" || filter === "movie") {
+      const tmdbType: "multi" | "tv" | "movie" = filter === "all" ? "multi" : filter;
+      const isFilterOnlySearch = !normalizedQuery && hasActiveFilters;
+
+      if (isFilterOnlySearch) {
+        if (tmdbType === "multi") {
+          requests.push(
+            Promise.all([discoverTmdb("tv", 1, tmdbFilters, { signal }), discoverTmdb("movie", 1, tmdbFilters, { signal })]).then(
+              ([tvResults, movieResults]) => [...tvResults.items, ...movieResults.items]
+            )
+          );
+        } else {
+          requests.push(discoverTmdb(tmdbType, 1, tmdbFilters, { signal }).then((r) => r.items));
+        }
+      } else if (hasActiveFilters && filter !== "all") {
+        requests.push(discoverTmdb(filter, 1, tmdbFilters, { signal }).then((r) => r.items));
+      } else {
+        requests.push(
+          searchTmdb(normalizedQuery, tmdbType, 1, tmdbFilters, { signal }).then((r) => {
+            if (!signal.aborted) setPreview(r.people ?? []);
+            return r.items;
+          })
+        );
+      }
+    }
+
+    if (filter === "all" || filter === "anime") {
+      requests.push(
+        searchAniList(normalizedQuery || "", 1, 20, anilistFilters, { signal, optional: true })
+          .then((r) => r.items.filter((show) => matchesAnimeFilterSet(show, anilistFilters)))
+          .catch(async () => {
+            const fallback = await searchJikan(normalizedQuery || "", 1, { signal });
+            return fallback.filter((show) => matchesAnimeFilterSet(show, anilistFilters));
+          })
+      );
+    }
+
+    let any = false;
+    collectAnswers(requests, {
+      graceMs: ANSWERS_GRACE_MS,
+      signal,
+      onAnswers: (found, { first, left, failed }) => {
+        const ranked = rankSearchResults(mergeUniqueShows(found.flat()), normalizedQuery);
+        any ||= ranked.length > 0;
+        // What comes later goes to the end, so nothing moves under a finger.
+        setResults((current) => (first ? ranked : mergeUniqueShows([...current, ...ranked])));
+        setIsLoading(left > 0);
+        if (left > 0 || !failed) return;
+        setError(any ? "Some sources unavailable. Showing partial results." : "Search is temporarily unavailable. Please try again.");
+      },
     });
+    return () => controller.abort();
   }, [
     debouncedQuery,
     people,

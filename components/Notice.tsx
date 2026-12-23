@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useKeyboardHeight } from "@/hooks/use-keyboard-height";
 import { FullWindowOverlay } from "react-native-screens";
 
 type Notice = {
@@ -54,6 +55,7 @@ export function NoticeBar() {
 
 function Bar({ current }: { current: Notice }) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const [state, setState] = useState<{ of: Notice; is: "offered" | "running" | "failed" }>({ of: current, is: "offered" });
   const is = state.of === current ? state.is : "offered";
   const { message, action } = current;
@@ -81,7 +83,7 @@ function Bar({ current }: { current: Notice }) {
   return (
     <View
       pointerEvents="box-none"
-      style={{ position: "absolute", left: 0, right: 0, bottom: insets.bottom + ABOVE_TABS, zIndex: 100, alignItems: "center", paddingHorizontal: 16 }}
+      style={{ position: "absolute", left: 0, right: 0, bottom: Math.max(insets.bottom + ABOVE_TABS, keyboard ? keyboard + 12 : 0), zIndex: 100, alignItems: "center", paddingHorizontal: 16 }}
     >
       <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(140)} style={{ maxWidth: 420, width: action ? "100%" : undefined }}>
         {/* The look goes on a plain view: an animated one drops class names. */}

@@ -10,6 +10,8 @@ import { resolveManualTrackingStatus } from "./initial-status";
 type StatusChange = FunctionArgs<typeof api.shows.setWatchlistStatus>;
 type Title = StatusChange["show"];
 export type Tracking = FunctionReturnType<typeof api.shows.getUserShowTracking>;
+/** Watched episodes by season. */
+export type Progress = FunctionReturnType<typeof api.shows.getWatchedSeasonProgress>;
 type TrackedRow = FunctionReturnType<typeof api.shows.getTrackedIds>[number];
 
 const IDS = ["tmdbId", "anilistId", "malId", "tvmazeId"] as const;
@@ -70,7 +72,14 @@ export function showStatus(store: OptimisticLocalStore, { show, status, watching
   );
 }
 
+function setProgress(store: OptimisticLocalStore, title: Title, progress: Progress) {
+  for (const { args, value } of store.getAllQueries(api.shows.getWatchedSeasonProgress)) {
+    if (value && isSameTitle(title, args)) store.setQuery(api.shows.getWatchedSeasonProgress, args, progress);
+  }
+}
+
 export function showRemoved(store: OptimisticLocalStore, show: Title) {
+  setProgress(store, show, []);
   change(
     store,
     show,
@@ -81,8 +90,10 @@ export function showRemoved(store: OptimisticLocalStore, show: Title) {
 }
 
 /** The other lists hear of it from the server. */
-export function showRestored(store: OptimisticLocalStore, show: Title, before: Tracking | undefined) {
-  if (before) change(store, show, () => before);
+export function showRestored(store: OptimisticLocalStore, show: Title, before: { tracking?: Tracking; progress?: Progress }) {
+  const { tracking, progress } = before;
+  if (tracking) change(store, show, () => tracking);
+  if (progress) setProgress(store, show, progress);
 }
 
 export function showFavorite(store: OptimisticLocalStore, show: Title, isFavorite: boolean) {

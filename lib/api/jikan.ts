@@ -1,4 +1,5 @@
 import { getCached, setCached } from "./cache";
+import { waitWithAbort } from "./cooldown";
 import type {
   JikanAnimeEpisodesPage,
   NormalizedEpisode,
@@ -103,7 +104,7 @@ function normalizeDateString(value?: string | null) {
   return parsed.toISOString().slice(0, 10);
 }
 
-async function request<T>(path: string, params?: Record<string, string>) {
+async function request<T>(path: string, params?: Record<string, string>, signal?: AbortSignal) {
   const normalizedPath = path.replace(/^\/+/, "");
   const url = new URL(normalizedPath, `${jikanBaseUrl}/`);
   if (params) {
@@ -127,7 +128,7 @@ async function request<T>(path: string, params?: Record<string, string>) {
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const response = await fetch(url.toString());
+    const response = await fetch(url.toString(), { signal });
     if (response.ok) {
       return (await response.json()) as T;
     }
@@ -147,7 +148,7 @@ async function request<T>(path: string, params?: Record<string, string>) {
       ? retryAfterMs
       : baseDelayMs * 2 ** (attempt - 1);
     const jitter = Math.random() * 250;
-    await new Promise((resolve) => setTimeout(resolve, delayMs + jitter));
+    await waitWithAbort(delayMs + jitter, signal);
   }
 
   const error: JikanError = {
@@ -157,7 +158,7 @@ async function request<T>(path: string, params?: Record<string, string>) {
   throw error;
 }
 
-export async function searchJikan(query: string, page = 1) {
+export async function searchJikan(query: string, page = 1, options?: { signal?: AbortSignal }) {
   const cacheKey = `jikan-search:${query}:${page}`;
   const cached = getCached<NormalizedShow[]>(cacheKey);
   if (cached) {
@@ -166,7 +167,7 @@ export async function searchJikan(query: string, page = 1) {
   const data = await request<JikanSearchResponse>("/anime", {
     q: query,
     page: String(page),
-  });
+  }, options?.signal);
   const normalized = data.data.map((anime) => normalizeJikanAnime(anime));
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;

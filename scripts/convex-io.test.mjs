@@ -13,7 +13,7 @@ import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
-  removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking,
+  removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -456,20 +456,23 @@ test("a change is shown the way the server then has it", async () => {
     known: await getUserShowTracking._handler(ctx, { tmdbId: 1 }),
     film: await getUserShowTracking._handler(ctx, { tmdbId: 77 }),
     tracked: await getTrackedIds._handler(ctx, {}),
+    progress: await getWatchedSeasonProgress._handler(ctx, { tmdbId: 1 }),
   });
   // Convex's store of what is on screen, as far as these functions use it.
   const onScreen = (state) => {
     const pages = [{ args: { tmdbId: 1 }, value: state.known }, { args: { tmdbId: 77 }, value: state.film }];
     const lists = [{ args: {}, value: state.tracked }];
-    const queries = (query) => (getFunctionName(query) === "shows:getTrackedIds" ? lists : pages);
+    const progress = [{ args: { tmdbId: 1 }, value: state.progress }];
+    const queries = (query) => ({ "shows:getTrackedIds": lists, "shows:getWatchedSeasonProgress": progress })[getFunctionName(query)] ?? pages;
     return {
       getAllQueries: (query) => queries(query).map((entry) => ({ ...entry })),
       setQuery: (query, args, value) => { queries(query).find((entry) => JSON.stringify(entry.args) === JSON.stringify(args)).value = value; },
-      state: () => ({ known: pages[0].value, film: pages[1].value, tracked: lists[0].value }),
+      state: () => ({ known: pages[0].value, film: pages[1].value, tracked: lists[0].value, progress: progress[0].value }),
     };
   };
   // Ids and times only the server knows, and where in the list a new title goes.
-  const seen = ({ known, film, tracked }) => ({
+  const seen = ({ known, film, tracked, progress }) => ({
+    progress,
     pages: [known, film].map(({ inWatchlist, status, isFavorite, watchedEpisodes, watchingWithOthers, watchingWithNames }) =>
       ({ inWatchlist, status, isFavorite, watchedEpisodes, watchingWithOthers, watchingWithNames })),
     tracked: tracked.map(({ lastWatchedAt, ...row }) => row).sort((a, b) => a.title.localeCompare(b.title)),
@@ -494,14 +497,16 @@ test("a change is shown the way the server then has it", async () => {
   assert.deepEqual(seen(store.state()), seen(await read()));
 
   const before = await read();
+  assert.ok(before.progress.length > 0);
   store = onScreen(before);
   showRemoved(store, known);
   await removeFromWatchlist._handler(ctx, { show: known });
   assert.deepEqual(seen(store.state()), seen(await read()));
   store = onScreen(await read());
-  showRestored(store, known, before.known);
+  showRestored(store, known, { tracking: before.known, progress: before.progress });
   await undoRemoveFromWatchlist._handler(ctx, { show: known });
   assert.deepEqual(seen(store.state()).pages, seen(await read()).pages);
+  assert.deepEqual(store.state().progress, (await read()).progress);
   assert.deepEqual(seen(await read()), seen(before));
   assert.equal(original.known.inWatchlist, true);
 });

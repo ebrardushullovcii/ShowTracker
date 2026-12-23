@@ -9,6 +9,7 @@ const anilistUrl =
   process.env.EXPO_PUBLIC_ANILIST_URL ?? "https://graphql.anilist.co";
 const anilistProxyBaseDelayMs = 750;
 const anilistProxyMaxAttempts = 4;
+const anilistProxyLongestWaitMs = 2000;
 const allowLocalhostOrigins = process.env.ALLOW_LOCALHOST_ORIGINS === "true";
 
 const configuredWebOrigins = [
@@ -22,6 +23,7 @@ const configuredWebOrigins = [
 const corsBaseHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Expose-Headers": "Retry-After",
   Vary: "Origin",
 };
 
@@ -167,14 +169,20 @@ http.route({
           signal: request.signal,
         });
 
-        if (upstream.status !== 429 || attempt === anilistProxyMaxAttempts) {
+        const retryAfter = upstream.headers.get("retry-after");
+        const retryAfterMs = retryAfter ? Number(retryAfter) * 1000 : NaN;
+        const delayMs = Number.isFinite(retryAfterMs)
+          ? retryAfterMs
+          : anilistProxyBaseDelayMs * 2 ** (attempt - 1);
+
+        // A long wait is the caller's to decide on. Holding the request would only keep them in the dark.
+        if (upstream.status !== 429 || attempt === anilistProxyMaxAttempts || delayMs > anilistProxyLongestWaitMs) {
           const headers = new Headers(corsHeaders);
           headers.set(
             "Content-Type",
             upstream.headers.get("content-type") ?? "application/json"
           );
 
-          const retryAfter = upstream.headers.get("retry-after");
           if (retryAfter) {
             headers.set("Retry-After", retryAfter);
           }
@@ -185,11 +193,6 @@ http.route({
           });
         }
 
-        const retryAfter = upstream.headers.get("retry-after");
-        const retryAfterMs = retryAfter ? Number(retryAfter) * 1000 : NaN;
-        const delayMs = Number.isFinite(retryAfterMs)
-          ? retryAfterMs
-          : anilistProxyBaseDelayMs * 2 ** (attempt - 1);
         await waitWithAbort(delayMs, request.signal);
       }
 

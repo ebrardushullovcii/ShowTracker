@@ -1,5 +1,6 @@
 import { getCached, setCached } from "./cache";
 import { getProviderAccessToken } from "./auth-token";
+import { createAbortError, createAllowance, createCooldown, waitWithAbort } from "./cooldown";
 import {
   EMPTY_SHOW_CREDITS,
   normalizeAniListCredits,
@@ -196,43 +197,30 @@ async function normalizeAniListMediaWithFallback(media: AniListMedia) {
   return patchAniListWithJikanFallback(normalized, media.idMal ?? undefined);
 }
 
-function createAbortError() {
-  const error = new Error("Aborted");
-  error.name = "AbortError";
-  return error;
+/** AniList allows 30 requests a minute. Searching leaves some of them for what has no other source. */
+const optionalAllowance = createAllowance(18, 60_000);
+const cooldowns = new Map<string, ReturnType<typeof createCooldown>>();
+function cooldownOf(url: string) {
+  const known = cooldowns.get(url);
+  if (known) return known;
+  const made = createCooldown();
+  cooldowns.set(url, made);
+  return made;
 }
 
-async function waitWithAbort(ms: number, signal?: AbortSignal) {
-  if (!signal) {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-    return;
-  }
-
-  if (signal.aborted) {
-    throw createAbortError();
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const timeoutId = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-
-    const onAbort = () => {
-      clearTimeout(timeoutId);
-      reject(createAbortError());
-    };
-
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
+export type AniListRequestOptions = {
+  signal?: AbortSignal;
+  /** There is something else to show. Fail at once rather than wait while AniList turns us away. */
+  optional?: boolean;
+};
 
 async function request<T>(
   query: string,
   variables: Record<string, unknown>,
-  options?: { signal?: AbortSignal }
+  options?: AniListRequestOptions
 ) {
   const baseDelayMs = 750;
+  const tooMany = { status: 429, body: "AniList is turning requests away for now." };
 
   const parseResponseBody = async (response: Response) => {
     try {
@@ -259,6 +247,17 @@ async function request<T>(
         throw createAbortError();
       }
 
+      const cooldown = cooldownOf(requestUrl);
+      if (cooldown.left() > 0) {
+        if (!isLastUrl) break;
+        if (options?.optional) throw tooMany;
+        await waitWithAbort(cooldown.left() + Math.random() * 250, options?.signal);
+      }
+      if (requestUrl === anilistUrl) {
+        if (options?.optional && optionalAllowance.isUsedUp()) throw tooMany;
+        optionalAllowance.note();
+      }
+
       let response: Response;
       try {
         response = await fetch(requestUrl, {
@@ -273,7 +272,7 @@ async function request<T>(
           signal: options?.signal,
         });
       } catch (error) {
-        if (!isLastUrl) {
+        if (!isLastUrl && !options?.signal?.aborted) {
           break;
         }
         throw error;
@@ -282,6 +281,13 @@ async function request<T>(
       if (response.ok) {
         return (await response.json()) as T;
       }
+
+      const retryAfter = response.headers.get("Retry-After");
+      const retryAfterMs = retryAfter ? Number(retryAfter) * 1000 : NaN;
+      const delayMs = Number.isFinite(retryAfterMs)
+        ? retryAfterMs
+        : baseDelayMs * 2 ** (attempt - 1);
+      if (response.status === 429) cooldown.begin(delayMs);
 
       if (response.status !== 429) {
         if (
@@ -297,7 +303,7 @@ async function request<T>(
         throw error;
       }
 
-      if (attempt === maxAttempts) {
+      if (attempt === maxAttempts || options?.optional) {
         if (!isLastUrl) {
           break;
         }
@@ -307,13 +313,7 @@ async function request<T>(
         throw error;
       }
 
-      const retryAfter = response.headers.get("Retry-After");
-      const retryAfterMs = retryAfter ? Number(retryAfter) * 1000 : NaN;
-      const delayMs = Number.isFinite(retryAfterMs)
-        ? retryAfterMs
-        : baseDelayMs * 2 ** (attempt - 1);
-      const jitter = Math.random() * 250;
-      await waitWithAbort(delayMs + jitter, options?.signal);
+      // The next attempt waits until the cooldown is over.
     }
   }
 
@@ -331,7 +331,8 @@ export async function searchAniList(
   query: string,
   page = 1,
   perPage = 20,
-  filters?: AniListFilterParams
+  filters?: AniListFilterParams,
+  options?: AniListRequestOptions
 ) {
   const normalizedQuery = query.trim();
   const hasSearch = normalizedQuery.length > 0;
@@ -388,7 +389,8 @@ export async function searchAniList(
         }
       }
     }`,
-    variables
+    variables,
+    options
   );
 
   const normalized: AniListNormalizedResult = {
@@ -403,7 +405,8 @@ export async function searchAniList(
 export async function getTrendingAniList(
   page = 1,
   perPage = 20,
-  filters?: AniListFilterParams
+  filters?: AniListFilterParams,
+  options?: AniListRequestOptions
 ) {
   const filterKey = filters
     ? Object.entries(filters)
@@ -453,7 +456,8 @@ export async function getTrendingAniList(
         }
       }
     }`,
-    variables
+    variables,
+    options
   );
 
   const normalized: AniListNormalizedResult = {
