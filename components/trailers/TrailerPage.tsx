@@ -136,11 +136,13 @@ const GONE_MS = Platform.OS === "web" ? 900 : 500;
 const BURST = 110;
 /** Room for the time line and buttons under a picture that fills a desktop's screen. */
 const FULL_BAR = 64;
+/** The lower edge of an iPhone listens for the swipe that leaves the app. */
+const OFF_THE_EDGE = 16;
 /** On a phone held sideways the buttons go beside the picture, where this much is left there. */
 const BESIDE = 52;
 const web = Platform.OS === "web";
 
-function sized(url: string | undefined, width: "w780" | "w1280") {
+function sized(url: string | undefined, width: "w300" | "w780" | "w1280") {
   return toHttpsImageUrl(url).replace(/\/t\/p\/w\d+\//, `/t/p/${width}/`);
 }
 
@@ -434,9 +436,10 @@ export const TrailerPage = memo(function TrailerPage({
   // buttons give a little. The feed's first page has an opening (see OpeningArt).
   const away = useDerivedValue(() => Math.abs(offset.value / height - place), [height, place]);
   const loose = reduceMotion ? 0 : 1;
-  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.line) }] }), [loose]);
-  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
-  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
+  // Out of sight nothing has to move, and a page that stands still costs no frame.
+  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.line) : 0 }] }), [loose]);
+  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.words) : 0 }] }), [loose]);
+  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.buttons) : 0 }] }), [loose]);
 
   const cover = useSharedValue(1);
   useEffect(() => {
@@ -645,6 +648,8 @@ export const TrailerPage = memo(function TrailerPage({
 
   const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
   const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
+  // Blurred anyway, so the smallest one does. Unpacked it takes a seventh of the room.
+  const lidUrl = sized(show.backdropUrl ?? show.posterUrl, "w300");
   const gutter = layout.floating ? 0 : 16;
   const railWidth = wide ? 210 : 60;
   const blockWidth = wide || layout.floating ? Math.max(layout.column, Math.min(width - 32, 480)) : width;
@@ -665,7 +670,7 @@ export const TrailerPage = memo(function TrailerPage({
 
       {!theatre && !bare && backdropUrl ? (
         <Animated.View pointerEvents="none" style={[{ position: "absolute", left: 0, right: 0, top: 0, height: frame.top, overflow: "hidden" }, lidStyle]}>
-          <Image accessible={false} source={{ uri: backdropUrl }} blurRadius={24} resizeMode="cover" fadeDuration={0} style={styles.lid} />
+          <Image accessible={false} source={{ uri: lidUrl }} blurRadius={web ? 24 : 10} resizeMode="cover" fadeDuration={0} style={styles.lid} />
         </Animated.View>
       ) : null}
 
@@ -795,7 +800,7 @@ export const TrailerPage = memo(function TrailerPage({
               <Text className="px-5 pt-4 text-[17px] font-title text-white" style={styles.iconShadow} numberOfLines={1}>
                 {show.title}
               </Text>
-              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: trouble ? 20 : 0 }}>
+              <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: trouble ? 20 : OFF_THE_EDGE }}>
                 {trouble ?? <TrailerTimeline clock={clock} width={frame.width - 48} onSeek={seekTo} />}
               </View>
             </View>
