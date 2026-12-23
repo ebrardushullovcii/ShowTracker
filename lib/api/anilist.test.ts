@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { searchAniList } from "./anilist";
+import { getAniListMediaById, searchAniList } from "./anilist";
 
 const found = { data: { Page: { pageInfo: { total: 0, currentPage: 1, lastPage: 1 }, media: [] } } };
 let asked = 0;
@@ -75,4 +75,28 @@ test("a search that was replaced stops waiting and is not repeated", async (t) =
   t.mock.timers.tick(300_000);
   await settle();
   assert.equal(asked, 1);
+});
+
+test("a title does not wait for the source that only fills its gaps", async (t) => {
+  time(t);
+  const media = { id: 21, idMal: 21, title: { english: "One Piece" }, episodes: null, duration: 24, status: "RELEASING", startDate: { year: 1999, month: 10, day: 20 } };
+  let gaveUp = false;
+  t.mock.method(globalThis, "fetch", (url: unknown, init?: RequestInit) => {
+    if (/anilist/.test(String(url))) return Promise.resolve(new Response(JSON.stringify({ data: { Media: media } }), { status: 200 }));
+    return new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        gaveUp = true;
+        reject(new Error("Aborted"));
+      });
+    });
+  });
+  let title: string | undefined;
+  const page = getAniListMediaById(21).then((show) => (title = show?.title));
+  await settle();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(title, undefined);
+  t.mock.timers.tick(600);
+  await page;
+  assert.deepEqual([title, gaveUp], ["One Piece", true]);
 });

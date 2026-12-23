@@ -83,12 +83,24 @@ const MIN_KNOWN_RUNTIMES = 3;
  * length is known, specials aside. Providers often give the length of the
  * broadcast slot for the whole series, or nothing at all.
  */
-export function averageEpisodeRuntime(seasons: readonly Pick<NormalizedSeason, "seasonNumber" | "episodes">[]): number | undefined {
+export function averageEpisodeRuntime(
+  seasons: readonly { seasonNumber: number; episodes?: readonly Pick<NormalizedEpisode, "runtime">[] }[]
+): number | undefined {
   const known = seasons.flatMap(({ seasonNumber, episodes }) =>
     seasonNumber > 0 ? (episodes ?? []).flatMap(({ runtime }) => (runtime && runtime > 0 ? [runtime] : [])) : []
   );
   if (known.length < MIN_KNOWN_RUNTIMES) return undefined;
   return Math.round(known.reduce((sum, runtime) => sum + runtime, 0) / known.length);
+}
+
+/** A provider's figure this close to the loaded episodes is the average it says it is. Further off, it is a broadcast slot. */
+const AGREES_WITHIN = 0.15;
+
+/** `partial` only knows some seasons. It is no reason to change a figure that agrees with it, and then again a moment later. */
+export function averageRuntimeToShow({ exact, partial, stated }: { exact?: number; partial?: number; stated?: number }) {
+  if (exact) return exact;
+  if (partial && stated && Math.abs(partial - stated) <= partial * AGREES_WITHIN) return stated;
+  return partial ?? stated;
 }
 
 /**
