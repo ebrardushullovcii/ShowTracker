@@ -7,13 +7,13 @@ const read = (...taps: [number, -1 | 1 | null][]) => {
   const reader = createTapReader();
   return taps.map(([at, side]) => {
     const meaning = reader(at, side);
-    return meaning.kind === "skip" ? (meaning.side < 0 ? "back" : "ahead") : meaning.kind;
+    return meaning.kind === "skip" ? meaning.side * meaning.seconds : meaning.kind;
   });
 };
 
 test("a double tap skips on the picture and likes beside it", () => {
-  assert.deepEqual(read([0, 1], [200, 1]), ["single", "ahead"]);
-  assert.deepEqual(read([0, -1], [200, -1]), ["single", "back"]);
+  assert.deepEqual(read([0, 1], [200, 1]), ["single", 10]);
+  assert.deepEqual(read([0, -1], [200, -1]), ["single", -10]);
   assert.deepEqual(read([0, null], [200, null]), ["single", "like"]);
   // The very first tap, whatever the clock says.
   assert.deepEqual(read([5, null]), ["single"]);
@@ -24,13 +24,13 @@ test("slow taps are single ones", () => {
 });
 
 test("after a skip every tap on that side goes on, until there is a pause", () => {
-  assert.deepEqual(read([0, 1], [200, 1], [700, 1], [1300, 1]), ["single", "ahead", "ahead", "ahead"]);
-  assert.deepEqual(read([0, 1], [200, 1], [1000, 1], [1100, 1]), ["single", "ahead", "single", "ahead"]);
+  assert.deepEqual(read([0, 1], [200, 1], [700, 1], [1300, 1]), ["single", 10, 20, 30]);
+  assert.deepEqual(read([0, 1], [200, 1], [1000, 1], [1100, 1]), ["single", 10, "single", 10]);
 });
 
 test("the other side, or a tap beside the picture, starts over", () => {
-  assert.deepEqual(read([0, 1], [200, 1], [400, -1], [600, -1]), ["single", "ahead", "single", "back"]);
-  assert.deepEqual(read([0, 1], [200, 1], [400, null], [600, null]), ["single", "ahead", "single", "like"]);
+  assert.deepEqual(read([0, 1], [200, 1], [400, -1], [600, -1]), ["single", 10, "single", -10]);
+  assert.deepEqual(read([0, 1], [200, 1], [400, null], [600, null]), ["single", 10, "single", "like"]);
 });
 
 test("a skip stays inside the trailer", () => {
