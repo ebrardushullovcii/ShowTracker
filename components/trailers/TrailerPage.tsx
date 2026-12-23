@@ -39,6 +39,7 @@ import { createTrailerClock } from "@/lib/trailers/clock";
 import type { TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
+import { DOUBLE_TAP_MS, SKIP_GOES_ON_MS, createTapReader, skipTo, type Side } from "@/lib/trailers/taps";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
 export type TrailerPageActions = {
@@ -92,7 +93,6 @@ type TrailerPageProps = {
   onUnplayable?: (item: TrailerFeedItem) => void;
 };
 
-const DOUBLE_TAP_MS = 280;
 /** A finger that rests this long plays the trailer at double speed until it lifts. */
 const HOLD_MS = 350;
 const HOLD_RATE = 2;
@@ -458,36 +458,56 @@ export const TrailerPage = memo(function TrailerPage({
   const [burst, setBurst] = useState<BurstAt | null>(null);
 
   // --- Touch --------------------------------------------------------------
-  const lastTap = useRef(0);
+  const [readTap] = useState(createTapReader);
+  const [skip, setSkip] = useState<{ side: Side; seconds: number } | null>(null);
+  useEffect(() => {
+    if (!skip) return;
+    const timer = setTimeout(() => setSkip(null), SKIP_GOES_ON_MS);
+    return () => clearTimeout(timer);
+  }, [skip]);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toldEarly = useRef(false);
   useEffect(() => () => {
     if (singleTap.current) clearTimeout(singleTap.current);
   }, []);
 
   const handleTap = (event: GestureResponderEvent) => {
-    const now = Date.now();
-    if (now - lastTap.current < DOUBLE_TAP_MS) {
-      // Double tap: like. It never takes a like away.
-      lastTap.current = 0;
+    const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number; timestamp?: number; timeStamp?: number };
+    // When the finger did it, not when a busy app came round to it.
+    const at = point.timestamp ?? point.timeStamp ?? Date.now();
+    const x = point.locationX ?? point.offsetX ?? width / 2;
+    const y = point.locationY ?? point.offsetY ?? height / 2;
+    const { left, top, width: across, height: down } = frameBox;
+    const onPicture = x >= left && x <= left + across && y >= top && y <= top + down;
+    const meaning = readTap(at, onPicture ? (x < left + across / 2 ? -1 : 1) : null);
+    if (meaning.kind === "single") {
+      const pauseOrPlay = () => {
+        singleTap.current = null;
+        toldEarly.current = !failure;
+        if (!failure) setUserPaused((value) => !value);
+      };
+      toldEarly.current = false;
       if (singleTap.current) clearTimeout(singleTap.current);
-      const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number };
-      const x = point.locationX ?? point.offsetX ?? width / 2;
-      const y = point.locationY ?? point.offsetY ?? height / 2;
-      const onPicture = y < frame.top + frame.height && x >= frame.left && x <= frame.left + frame.width;
-      // The heart lands under the finger. Where nothing may lie on the picture it
-      // goes just below it, and pages without room there leave the answer to their button.
-      if (PICTURE_IS_BARE || (!bare && !(theatre && onPicture))) {
-        const below = onPicture && !PICTURE_IS_BARE;
-        setBurst({ id: now, x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 });
-      }
-      selectionFeedback();
-      if (video) actions.like(item, video, true);
+      singleTap.current = setTimeout(pauseOrPlay, DOUBLE_TAP_MS);
       return;
     }
-    lastTap.current = now;
-    singleTap.current = setTimeout(() => {
-      if (!failure) setUserPaused((value) => !value);
-    }, DOUBLE_TAP_MS);
+    if (singleTap.current) clearTimeout(singleTap.current);
+    singleTap.current = null;
+    // The first tap had already been taken for a single one.
+    if (toldEarly.current) setUserPaused((value) => !value);
+    toldEarly.current = false;
+    if (meaning.kind === "skip") {
+      const { time, duration } = clock.get();
+      if (failure || !duration) return;
+      selectionFeedback();
+      seekTo(skipTo(time, duration, meaning.side));
+      setSkip({ side: meaning.side, seconds: meaning.seconds });
+      return;
+    }
+    // Beside the picture a double tap likes. It never takes a like away.
+    setBurst({ id: at, x, y, tilt: Math.random() * 30 - 15 });
+    selectionFeedback();
+    if (video) actions.like(item, video, true);
   };
 
   const canHold = !web && wantPlaying && started;
@@ -659,7 +679,7 @@ export const TrailerPage = memo(function TrailerPage({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
-        accessibilityHint={web ? "Double tap to like" : "Double tap to like. Touch and hold for double speed"}
+        accessibilityHint={`Double tap a side of the picture to skip 10 seconds, or below it to like.${web ? "" : " Touch and hold for double speed."}`}
         onPress={handleTap}
         delayLongPress={HOLD_MS}
         onLongPress={canHold ? hold : undefined}
@@ -688,6 +708,7 @@ export const TrailerPage = memo(function TrailerPage({
             <ActivityIndicator color="#fafafa" />
           </View>
         ) : null}
+        {skip && PICTURE_IS_BARE ? <SkipMark {...skip} pictureHeight={frameBox.height} /> : null}
       </View>
 
       {/* Hidden rather than removed while the picture is all there is: the art is still in place when it shrinks back. */}
@@ -819,6 +840,18 @@ export const TrailerPage = memo(function TrailerPage({
         >
           <SpeedBadge />
         </View>
+      ) : skip && !PICTURE_IS_BARE ? (
+        <View
+          pointerEvents="none"
+          style={[
+            { position: "absolute" },
+            bare
+              ? [frameBox, { justifyContent: "center", alignItems: skip.side < 0 ? "flex-start" : "flex-end", paddingHorizontal: "12%" }]
+              : { left: frame.left, width: frame.width, top: frame.top + frame.height + 18, alignItems: "center" },
+          ]}
+        >
+          <SkipMark {...skip} />
+        </View>
       ) : null}
 
       {burst ? <HeartBurst key={burst.id} at={burst} /> : null}
@@ -897,6 +930,39 @@ function HeartBurst({ at }: { at: BurstAt }) {
   );
 }
 
+/** The answer to a skip: which way, and how far in all. With `pictureHeight` it lies on the picture and rounds off the side that was tapped. */
+function SkipMark({ side, seconds, pictureHeight }: { side: Side; seconds: number; pictureHeight?: number }) {
+  const nudge = useSharedValue(0);
+  useEffect(() => {
+    nudge.value = withSequence(withTiming(side * 7, { duration: 90 }), withTiming(0, { duration: 200 }));
+  }, [nudge, seconds, side]);
+  const nudgeStyle = useAnimatedStyle(() => ({ transform: [{ translateX: nudge.value }] }));
+  const circle = (pictureHeight ?? 0) * 2;
+  return (
+    <Animated.View
+      entering={FadeIn.duration(100)}
+      exiting={FadeOut.duration(220)}
+      accessibilityLiveRegion="polite"
+      pointerEvents="none"
+      // The arrows are on the outside, and move away from the words.
+      style={circle ? [styles.skipSide, side < 0 ? { left: 0 } : { right: 0 }] : [styles.badge, { flexDirection: side < 0 ? "row" : "row-reverse" }]}
+    >
+      {circle ? (
+        <View
+          style={[
+            { position: "absolute", top: "50%", marginTop: -circle / 2, width: circle, height: circle, borderRadius: circle / 2, backgroundColor: "rgba(0,0,0,0.45)" },
+            side < 0 ? { right: 0 } : { left: 0 },
+          ]}
+        />
+      ) : null}
+      <Animated.View style={nudgeStyle}>
+        <Ionicons name={side < 0 ? "play-back" : "play-forward"} size={circle ? 26 : 13} color="#fafafa" />
+      </Animated.View>
+      <Text className="text-[13px] font-title text-white">{seconds} seconds</Text>
+    </Animated.View>
+  );
+}
+
 /** Double speed, while a finger holds the trailer. */
 function SpeedBadge() {
   return (
@@ -904,7 +970,7 @@ function SpeedBadge() {
       entering={FadeIn.duration(120)}
       exiting={FadeOut.duration(120)}
       accessibilityLiveRegion="polite"
-      style={{ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 }}
+      style={styles.badge}
     >
       <Text className="text-[13px] font-title text-white">{HOLD_RATE}x</Text>
       <Ionicons name="play-forward" size={13} color="#fafafa" />
@@ -956,6 +1022,8 @@ const styles = StyleSheet.create({
   lid: { position: "absolute", left: "-8%", top: "-30%", width: "116%", height: "160%", opacity: 0.7 },
   frame: { position: "absolute", overflow: "hidden" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
+  badge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 },
+  skipSide: { position: "absolute", top: 0, bottom: 0, width: "38%", alignItems: "center", justifyContent: "center", gap: 6 },
   black: { backgroundColor: "#000" },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   hidden: { opacity: 0 },
