@@ -41,6 +41,7 @@ import { createTrailerClock } from "@/lib/trailers/clock";
 import { FULL_BAR, type TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
+import { DOUBLE_TAP_MS, createTapReader, skipTo } from "@/lib/trailers/taps";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
 export type TrailerPageActions = {
@@ -92,7 +93,6 @@ type TrailerPageProps = {
   onUnplayable?: (item: TrailerFeedItem) => void;
 };
 
-const DOUBLE_TAP_MS = 280;
 /** A finger that rests this long plays the trailer at double speed until it lifts. */
 const HOLD_MS = 350;
 const HOLD_RATE = 2;
@@ -138,7 +138,7 @@ const BURST = 110;
 const WIDE_FULL_BAR = 64;
 const web = Platform.OS === "web";
 
-function sized(url: string | undefined, width: "w780" | "w1280") {
+function sized(url: string | undefined, width: "w300" | "w780" | "w1280") {
   return toHttpsImageUrl(url).replace(/\/t\/p\/w\d+\//, `/t/p/${width}/`);
 }
 
@@ -255,6 +255,8 @@ export const TrailerPage = memo(function TrailerPage({
   }, [attempt, videoIndex, waiting]);
 
   const waits = useRef(0);
+  // A player that has only just come up gets the whole time again.
+  const [boots, setBoots] = useState(0);
   const stuck = !web && wantPlaying && !started;
   useEffect(() => {
     if (!stuck) return;
@@ -264,7 +266,7 @@ export const TrailerPage = memo(function TrailerPage({
       else setFailure("player");
     }, STUCK_MS[Math.min(waits.current, STUCK_MS.length - 1)]);
     return () => clearTimeout(timer);
-  }, [attempt, stuck, videoIndex]);
+  }, [attempt, boots, stuck, videoIndex]);
 
   const rewind = useCallback(() => {
     setStarted(false);
@@ -339,6 +341,7 @@ export const TrailerPage = memo(function TrailerPage({
         // A player that starts from nothing has no picture yet.
         case "boot":
           rewind();
+          setBoots((count) => count + 1);
           break;
         case "ready":
           setFailure((current) => (current === "player" ? null : current));
@@ -426,9 +429,10 @@ export const TrailerPage = memo(function TrailerPage({
   // buttons give a little. The feed's first page has an opening (see OpeningArt).
   const away = useDerivedValue(() => Math.abs(offset.value / height - place), [height, place]);
   const loose = reduceMotion ? 0 : 1;
-  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.line) }] }), [loose]);
-  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.words) }] }), [loose]);
-  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: loose * give(behind.value, GIVE.buttons) }] }), [loose]);
+  // Out of sight nothing has to move, and a page that stands still costs no frame.
+  const lineStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.line) : 0 }] }), [loose]);
+  const captionStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.words) : 0 }] }), [loose]);
+  const railStyle = useAnimatedStyle(() => ({ transform: [{ translateY: away.value < 1 ? loose * give(behind.value, GIVE.buttons) : 0 }] }), [loose]);
 
   const cover = useSharedValue(1);
   useEffect(() => {
@@ -450,37 +454,54 @@ export const TrailerPage = memo(function TrailerPage({
   const [burst, setBurst] = useState<BurstAt | null>(null);
 
   // --- Touch --------------------------------------------------------------
-  const lastTap = useRef(0);
+  const [readTap] = useState(createTapReader);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toldEarly = useRef(false);
   useEffect(() => () => {
     if (singleTap.current) clearTimeout(singleTap.current);
   }, []);
 
   const handleTap = (event: GestureResponderEvent) => {
-    const now = Date.now();
-    if (now - lastTap.current < DOUBLE_TAP_MS) {
-      // Double tap: like. It never takes a like away.
-      lastTap.current = 0;
+    const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number; timestamp?: number; timeStamp?: number };
+    // When the finger did it, not when a busy app came round to it.
+    const at = point.timestamp ?? point.timeStamp ?? Date.now();
+    const x = point.locationX ?? point.offsetX ?? width / 2;
+    const y = point.locationY ?? point.offsetY ?? height / 2;
+    // On its side the picture runs down the screen: its right half is the lower one.
+    const onItsSide = full && turnsOver;
+    const fromMiddleX = x - (frameBox.left + frameBox.width / 2);
+    const fromMiddleY = y - (frameBox.top + frameBox.height / 2);
+    const along = onItsSide ? fromMiddleY : fromMiddleX;
+    const across = onItsSide ? fromMiddleX : fromMiddleY;
+    const onPicture = Math.abs(along) <= frameBox.width / 2 && Math.abs(across) <= frameBox.height / 2;
+    const meaning = readTap(at, onPicture ? (along < 0 ? -1 : 1) : null);
+    if (meaning.kind === "single") {
+      const pauseOrPlay = () => {
+        singleTap.current = null;
+        toldEarly.current = !failure;
+        if (!failure) setUserPaused((value) => !value);
+      };
+      toldEarly.current = false;
       if (singleTap.current) clearTimeout(singleTap.current);
-      const point = event.nativeEvent as { locationX?: number; locationY?: number; offsetX?: number; offsetY?: number };
-      const x = point.locationX ?? point.offsetX ?? width / 2;
-      const y = point.locationY ?? point.offsetY ?? height / 2;
-      const onPicture = y < frame.top + frame.height && x >= frame.left && x <= frame.left + frame.width;
-      // The heart lands under the finger. Where nothing may lie on the picture it
-      // goes just below it, and full screen and wide pages, which have no room
-      // there, leave the answer to their button.
-      if (PICTURE_IS_BARE || (!full && !(theatre && onPicture))) {
-        const below = onPicture && !PICTURE_IS_BARE;
-        setBurst({ id: now, x, y: below ? frame.top + frame.height + BURST / 2 + 16 : y, tilt: Math.random() * 30 - 15 + (full ? 90 : 0) });
-      }
-      selectionFeedback();
-      if (video) actions.like(item, video, true);
+      singleTap.current = setTimeout(pauseOrPlay, DOUBLE_TAP_MS);
       return;
     }
-    lastTap.current = now;
-    singleTap.current = setTimeout(() => {
-      if (!failure) setUserPaused((value) => !value);
-    }, DOUBLE_TAP_MS);
+    if (singleTap.current) clearTimeout(singleTap.current);
+    singleTap.current = null;
+    // The first tap had already been taken for a single one.
+    if (toldEarly.current) setUserPaused((value) => !value);
+    toldEarly.current = false;
+    if (meaning.kind === "skip") {
+      const { time, duration } = clock.get();
+      if (failure || !duration) return;
+      selectionFeedback();
+      seekTo(skipTo(time, duration, meaning.side));
+      return;
+    }
+    // Beside the picture a double tap likes. It never takes a like away.
+    setBurst({ id: at, x, y, tilt: Math.random() * 30 - 15 + (onItsSide ? 90 : 0) });
+    selectionFeedback();
+    if (video) actions.like(item, video, true);
   };
 
   const canHold = !web && wantPlaying && started;
@@ -626,6 +647,8 @@ export const TrailerPage = memo(function TrailerPage({
 
   const posterUrl = item.art?.poster ?? sized(show.posterUrl ?? show.backdropUrl, "w780");
   const backdropUrl = sized(show.backdropUrl ?? show.posterUrl, wide ? "w1280" : "w780");
+  // Blurred anyway, so the smallest one does. Unpacked it takes a seventh of the room.
+  const lidUrl = sized(show.backdropUrl ?? show.posterUrl, "w300");
   const gutter = layout.floating ? 0 : 16;
   const railWidth = wide ? 210 : 60;
   const blockWidth = wide || layout.floating ? Math.max(layout.column, Math.min(width - 32, 480)) : width;
@@ -646,14 +669,14 @@ export const TrailerPage = memo(function TrailerPage({
 
       {!theatre && !full && backdropUrl ? (
         <Animated.View pointerEvents="none" style={[{ position: "absolute", left: 0, right: 0, top: 0, height: frame.top, overflow: "hidden" }, lidStyle]}>
-          <Image accessible={false} source={{ uri: backdropUrl }} blurRadius={24} resizeMode="cover" fadeDuration={0} style={styles.lid} />
+          <Image accessible={false} source={{ uri: lidUrl }} blurRadius={web ? 24 : 10} resizeMode="cover" fadeDuration={0} style={styles.lid} />
         </Animated.View>
       ) : null}
 
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
-        accessibilityHint={web ? "Double tap to like" : "Double tap to like. Touch and hold for double speed"}
+        accessibilityHint={`Double tap a side of the picture to skip 10 seconds, or below it to like.${web ? "" : " Touch and hold for double speed."}`}
         onPress={handleTap}
         delayLongPress={HOLD_MS}
         onLongPress={canHold ? hold : undefined}
@@ -911,7 +934,7 @@ function SpeedBadge() {
       entering={FadeIn.duration(120)}
       exiting={FadeOut.duration(120)}
       accessibilityLiveRegion="polite"
-      style={{ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 }}
+      style={styles.badge}
     >
       <Text className="text-[13px] font-title text-white">{HOLD_RATE}x</Text>
       <Ionicons name="play-forward" size={13} color="#fafafa" />
@@ -963,6 +986,8 @@ const styles = StyleSheet.create({
   lid: { position: "absolute", left: "-8%", top: "-30%", width: "116%", height: "160%", opacity: 0.7 },
   frame: { position: "absolute", overflow: "hidden" },
   center: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
+  badge: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 16, backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 12, paddingVertical: 5 },
+
   black: { backgroundColor: "#000" },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
   hidden: { opacity: 0 },

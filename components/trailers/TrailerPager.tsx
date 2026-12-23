@@ -28,6 +28,7 @@ import {
   cancelAnimation,
   ReduceMotion,
   runOnJS,
+  runOnUI,
   scrollTo,
   useAnimatedReaction,
   useAnimatedRef,
@@ -43,6 +44,7 @@ import { TrailerPage, type TrailerPageActions } from "@/components/trailers/Trai
 import { TrailerPlayers } from "@/components/trailers/TrailerPlayers";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { clearAwayDelay } from "@/lib/trailers/clear-away";
 import { landingPage } from "@/lib/trailers/landing";
 import { getTrailerLayout } from "@/lib/trailers/layout";
 import { FEW_PLAYERS, PLAYERS, createTrailerStage, firstPlayerPage, playerPages } from "@/lib/trailers/stage";
@@ -107,9 +109,29 @@ const ART_AHEAD = 5;
  * quick as the system's paging and never past its place. It is movement they
  * started themselves, so it stays with Reduce Motion on, as the system's does.
  */
-const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never };
+const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never, energyThreshold: 4e-7 };
 /** How what is on a page hangs on to it: softly, and with next to no bounce. It happens on every swipe. */
-const SOFT = { mass: 1, stiffness: 190, damping: 22 };
+const SOFT = { mass: 1, stiffness: 190, damping: 22, energyThreshold: 4e-4 };
+// Both end where nobody can see them move any more: half a point from their place.
+// Left alone they go on for another second, and an iPhone draws up to 120 frames in one.
+/** Points. What hangs on a page only gives a tenth of it, so this is no visible step. */
+const TOO_CLOSE_TO_SEE = 2;
+/** The system clears up while the app is away. That says nothing about how much room there is. */
+const BACK_FOR_MS = 5000;
+
+type Collecting = { gc?: () => void };
+/**
+ * A page that is gone keeps its unpacked pictures, about 2 MB, until the engine
+ * collects everything. It does not know their size, sees little to collect, and
+ * lets a hundred pages pile up. Both engines hold on to them.
+ */
+function clearAway() {
+  (globalThis as Collecting).gc?.();
+  runOnUI(() => {
+    "worklet";
+    (globalThis as Collecting).gc?.();
+  })();
+}
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -137,6 +159,11 @@ function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: nu
   const tell = useCallback((page: number) => told.current(page), []);
   const glide = useSharedValue(0);
   const gliding = useSharedValue(false);
+  // It aims at a place measured in the pages' old height.
+  useLayoutEffect(() => {
+    gliding.value = false;
+    cancelAnimation(glide);
+  }, [glide, gliding, height]);
   useAnimatedReaction(
     () => (gliding.value ? glide.value : null),
     (y) => {
@@ -278,7 +305,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     (now, before) => {
       // Another feed, or another window size, is not a movement.
       const jumped = before === null || Math.abs(now - before) > height / 2;
-      soft.value = jumped ? now : withSpring(now, SOFT);
+      const there = Math.abs(now - soft.value) < TOO_CLOSE_TO_SEE && Math.abs(now - (before ?? now)) < TOO_CLOSE_TO_SEE;
+      soft.value = jumped || there ? now : withSpring(now, SOFT);
     },
     [height]
   );
@@ -340,11 +368,20 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   // out, or simply end a player, and building that one again takes seconds of work.
   // A player and a few pages fewer from then on.
   const [short, setShort] = useState(Platform.OS !== "web" && totalMemory !== null && totalMemory < PLENTY_OF_MEMORY);
-  const runShort = useCallback(() => setShort(true), []);
+  const hereSince = useRef(Date.now());
+  const runShort = useCallback(() => {
+    if (AppState.currentState === "active" && Date.now() - hereSince.current > BACK_FOR_MS) setShort(true);
+  }, []);
   useEffect(() => {
     if (Platform.OS === "web") return;
-    const subscription = AppState.addEventListener("memoryWarning", runShort);
-    return () => subscription.remove();
+    const warned = AppState.addEventListener("memoryWarning", runShort);
+    const moved = AppState.addEventListener("change", (state) => {
+      if (state === "active") hereSince.current = Date.now();
+    });
+    return () => {
+      warned.remove();
+      moved.remove();
+    };
   }, [runShort]);
   const players = short ? FEW_PLAYERS : PLAYERS;
   const loaded = staged ? playerPages(first, players) : from === index ? [index, index + 1] : [from, index];
@@ -390,6 +427,19 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   useEffect(() => {
     onIndexChange?.(index);
   }, [index, onIndexChange]);
+
+  const cleared = useRef(startIndex);
+  useEffect(() => {
+    const delay = Platform.OS === "web" ? null : clearAwayDelay(index, cleared.current);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      // Not under a moving finger. The next page is soon enough.
+      if (dragging.current) return;
+      cleared.current = index;
+      clearAway();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [index]);
 
   // Artwork for the next pages is fetched ahead, so it is there before the swipe
   // ends. Once each: fetching it again would unpack every picture again.
