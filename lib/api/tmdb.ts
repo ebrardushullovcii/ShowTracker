@@ -596,6 +596,17 @@ export async function getTmdbSeasonDetails(id: number, seasonNumber: number) {
   return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`);
 }
 
+/** Only how long a season's episodes are, 0 where nobody knows. Small enough to keep. */
+export async function getTmdbSeasonRuntimes(id: number, seasonNumber: number): Promise<number[]> {
+  const cacheKey = `tmdb-season-runtimes:${id}:${seasonNumber}`;
+  const cached = getCached<number[]>(cacheKey);
+  if (cached) return cached;
+  const season = await getTmdbSeasonDetails(id, seasonNumber);
+  const runtimes = (season.episodes ?? []).map((episode) => episode.runtime ?? 0);
+  setCached(cacheKey, runtimes, cacheTtlMs);
+  return runtimes;
+}
+
 export async function getTmdbEpisodeDetails(
   id: number,
   seasonNumber: number,

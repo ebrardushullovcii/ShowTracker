@@ -167,6 +167,9 @@ function hasRequiredAnimeFields(show: NormalizedShow) {
   );
 }
 
+/** Jikan only fills gaps here, and it can be slow. The title itself does not wait longer for it than this. */
+const GAPS_WAIT_MS = 1500;
+
 async function patchAniListWithJikanFallback(
   show: NormalizedShow,
   malId?: number
@@ -176,8 +179,10 @@ async function patchAniListWithJikanFallback(
     return show;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GAPS_WAIT_MS);
   try {
-    const jikanShow = await getJikanAnime(resolvedMalId);
+    const jikanShow = await getJikanAnime(resolvedMalId, { signal: controller.signal });
     return {
       ...show,
       malId: show.malId ?? jikanShow.malId,
@@ -189,6 +194,8 @@ async function patchAniListWithJikanFallback(
     };
   } catch {
     return show;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
