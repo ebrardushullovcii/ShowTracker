@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { totalMemory } from "expo-device";
 import {
   forwardRef,
   useCallback,
@@ -10,6 +11,7 @@ import {
   useState,
 } from "react";
 import {
+  AppState,
   FlatList,
   Image,
   Platform,
@@ -43,7 +45,7 @@ import { toHttpsImageUrl } from "@/lib/image-url";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
 import { landingPage } from "@/lib/trailers/landing";
 import { getTrailerLayout } from "@/lib/trailers/layout";
-import { createTrailerStage, playerPages } from "@/lib/trailers/stage";
+import { FEW_PLAYERS, PLAYERS, createTrailerStage, firstPlayerPage, playerPages } from "@/lib/trailers/stage";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
 
 export type TrailerPagerHandle = { scrollToTop: () => void };
@@ -63,7 +65,6 @@ type TrailerPagerProps = {
   startIndex?: number;
   likedKeys: ReadonlySet<string>;
   trackedStates: ReadonlyMap<string, TrackedTitleState>;
-  saving: ReadonlySet<string>;
   actions: TrailerPageActions;
   /** What follows the last trailer. */
   tail: "loading" | "end" | "error" | "none";
@@ -93,20 +94,22 @@ const LEAP = 0.25;
 /** A leap that is not taken back within this long was real. */
 const CONFIRM_MS = 60;
 /**
- * In a browser every page brings its own player. The one they came from keeps its
- * player until it is out of sight, and the next one's is loaded once this page has settled.
+ * The page they came from keeps its player until it is out of sight. By now it
+ * is, and a player further ahead is worth more.
  */
 const SETTLED_MS = 1100;
-/** This close, it is no longer moving fast enough for anything else to move against it. */
-const ARRIVING = 0.06;
+/** Below this the device is short of memory from the start: phones sold with 4 GB. */
+const PLENTY_OF_MEMORY = 5 * 1024 ** 3;
+/** Artwork is fetched for this many pages ahead. */
+const ART_AHEAD = 5;
 /**
  * How a page comes in once the finger has let go: at the finger's own speed, as
  * quick as the system's paging and never past its place. It is movement they
  * started themselves, so it stays with Reduce Motion on, as the system's does.
  */
 const GLIDE = { mass: 1, stiffness: 400, damping: 40, reduceMotion: ReduceMotion.Never };
-/** How what is on a page hangs on to it: softly, with a small bounce as it arrives. */
-const SOFT = { mass: 1, stiffness: 160, damping: 15 };
+/** How what is on a page hangs on to it: softly, and with next to no bounce. It happens on every swipe. */
+const SOFT = { mass: 1, stiffness: 190, damping: 22 };
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -220,7 +223,6 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     startIndex = 0,
     likedKeys,
     trackedStates,
-    saving,
     actions,
     tail,
     onward,
@@ -281,21 +283,14 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     [height]
   );
   const behind = useDerivedValue(() => offset.value - soft.value);
-  /** The page the feed is on. A new one counts from the moment it has all but arrived. */
-  const arrived = useSharedValue(startIndex);
-  useAnimatedReaction(
-    () => offset.value / height,
-    (at) => {
-      if (Math.abs(at - Math.round(at)) < ARRIVING) arrived.value = Math.round(at);
-    },
-    [height]
-  );
   const renderScroller = useCallback((props: ScrollViewProps) => <PagerScrollView {...props} scroller={scroller} />, [scroller]);
   /** A finger is moving the page. Until it lets go nothing is decided, and the trailer they are on goes on. */
   const dragging = useRef(false);
   const swiped = useRef(false);
   const resting = useRef(true);
   const refused = useRef<TrailerFeedItem[]>([]);
+  /** The trailer they start on is the only one with an opening. Swiping through a hundred, nobody wants a hundred. */
+  const [opening] = useState(items[startIndex]?.key);
   const count = useRef(items.length);
   const shownFeed = useRef(feed);
   useLayoutEffect(() => {
@@ -307,7 +302,6 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     resting.current = true;
     refused.current = [];
     setIndex(startIndex);
-    arrived.value = startIndex;
     offset.value = startIndex * height;
     list.current?.scrollToOffset({ offset: startIndex * height, animated: false });
     // Only the moment another list takes over matters.
@@ -341,7 +335,19 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     return () => clearTimeout(timer);
   }, [feed, index]);
   const from = settledOn.feed === feed ? settledOn.index : index;
-  const loaded = staged ? playerPages(index) : from === index ? [index, index + 1] : [from, index];
+  const first = firstPlayerPage(index, from);
+  // Some devices are short of memory from the start. The others say so when it runs
+  // out, or simply end a player, and building that one again takes seconds of work.
+  // A player and a few pages fewer from then on.
+  const [short, setShort] = useState(Platform.OS !== "web" && totalMemory !== null && totalMemory < PLENTY_OF_MEMORY);
+  const runShort = useCallback(() => setShort(true), []);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = AppState.addEventListener("memoryWarning", runShort);
+    return () => subscription.remove();
+  }, [runShort]);
+  const players = short ? FEW_PLAYERS : PLAYERS;
+  const loaded = staged ? playerPages(first, players) : from === index ? [index, index + 1] : [from, index];
 
   const goTo = useCallback(
     (next: number, animated = true) => {
@@ -385,12 +391,16 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     onIndexChange?.(index);
   }, [index, onIndexChange]);
 
-  // Artwork for the next pages is fetched ahead, so it is there before the swipe ends.
+  // Artwork for the next pages is fetched ahead, so it is there before the swipe
+  // ends. Once each: fetching it again would unpack every picture again.
+  const fetched = useRef(new Set<string>());
   useEffect(() => {
-    for (const item of items.slice(index + 1, index + 4)) {
+    for (const item of items.slice(index + 1, index + 1 + ART_AHEAD)) {
       for (const url of [item.art?.poster ?? item.show.posterUrl, item.art?.logo?.url, item.show.backdropUrl]) {
         const https = toHttpsImageUrl(url);
-        if (https) void Image.prefetch(https).catch(() => {});
+        if (!https || fetched.current.has(https)) continue;
+        fetched.current.add(https);
+        void Image.prefetch(https).catch(() => fetched.current.delete(https));
       }
     }
   }, [index, items]);
@@ -522,8 +532,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       layout={layout}
       place={page}
       offset={offset}
-      arrived={arrived}
       behind={behind}
+      opening={item.key === opening && !swiped.current}
       landed={page === index}
       active={playing && page === index}
       preload={visible && loaded.includes(page)}
@@ -531,7 +541,6 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       muted={muted}
       liked={likedKeys.has(item.key)}
       tracked={trackedStates.get(item.key)}
-      saving={saving.has(item.key)}
       full={full && page === index}
       onFullChange={onFullChange}
       onHoldChange={setHeld}
@@ -589,11 +598,11 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         data={items}
         renderItem={renderItem}
         keyExtractor={(item) => item.key}
-        extraData={[index, playing, visible, muted, likedKeys, trackedStates, saving, layout, pauseSignal, full]}
+        extraData={[index, playing, visible, muted, likedKeys, trackedStates, layout, pauseSignal, full]}
         // Ahead of the pages, so behind them: each page leaves its picture frame open.
         ListHeaderComponent={
           staged && visible ? (
-            <TrailerPlayers stage={stage} items={items} index={index} layout={layout} full={full} muted={muted} />
+            <TrailerPlayers stage={stage} items={items} index={index} first={first} players={players} layout={layout} full={full} muted={muted} onEnded={runShort} />
           ) : null
         }
         renderScrollComponent={renderScroller}
@@ -616,7 +625,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
         automaticallyAdjustContentInsets={false}
         // A page that holds a web view is heavy: keep few alive, and never detach one mid-play.
         // Without one it is only artwork, and a second page ahead is there for a fast flick.
-        windowSize={staged ? 5 : 3}
+        windowSize={staged && !short ? 5 : 3}
         initialNumToRender={2}
         maxToRenderPerBatch={2}
         removeClippedSubviews={false}

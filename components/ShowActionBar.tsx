@@ -11,7 +11,6 @@ type ShowActionBarProps = {
   isFavorite: boolean;
   canAddToList: boolean;
   isBusy: boolean;
-  isTogglingFavorite?: boolean;
   isRepairingTracking?: boolean;
   onToggleWatchlist: () => void;
   onToggleFavorite: () => void;
@@ -75,7 +74,6 @@ export function ShowActionBar({
   isFavorite,
   canAddToList,
   isBusy,
-  isTogglingFavorite = false,
   isRepairingTracking = false,
   onToggleWatchlist,
   onToggleFavorite,
@@ -192,9 +190,8 @@ export function ShowActionBar({
                     closeMore();
                     onToggleFavorite();
                   }}
-                  disabled={isBusy || isTogglingFavorite}
+                  disabled={isBusy}
                   active={isFavorite}
-                  loading={isTogglingFavorite}
                 />
               </View>
 

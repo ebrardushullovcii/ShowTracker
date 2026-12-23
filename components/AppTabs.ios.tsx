@@ -23,13 +23,13 @@ export default function IosTabsLayout() {
         <Label>Discover</Label>
         <Icon sf={{ default: "safari", selected: "safari.fill" }} />
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="trailers">
-        <Label>Trailers</Label>
-        <Icon sf={{ default: "film", selected: "film.fill" }} />
-      </NativeTabs.Trigger>
       <NativeTabs.Trigger name="recommendations">
         <Label>For You</Label>
         <Icon sf="sparkles" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="trailers">
+        <Label>Trailers</Label>
+        <Icon sf={{ default: "film", selected: "film.fill" }} />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="library">
         <Label>Library</Label>

@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useRef } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
 import { usePressMotion } from "@/hooks/use-press-motion";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
@@ -37,7 +37,6 @@ function RailButton({
   icon,
   label,
   on = false,
-  busy = false,
   role = "button",
   accessibilityLabel,
   onPress,
@@ -45,7 +44,6 @@ function RailButton({
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   on?: boolean;
-  busy?: boolean;
   role?: "button" | "link";
   accessibilityLabel: string;
   onPress: () => void;
@@ -56,8 +54,7 @@ function RailButton({
     <Pressable
       accessibilityRole={role}
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ selected: on, busy }}
-      disabled={busy}
+      accessibilityState={{ selected: on }}
       hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
       onPress={onPress}
       {...press.handlers}
@@ -65,7 +62,7 @@ function RailButton({
     >
       <Animated.View style={press.style}>
         <View style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
-          {busy ? <ActivityIndicator color="#fafafa" /> : <PopIcon icon={icon} on={on} size={33} />}
+          <PopIcon icon={icon} on={on} size={33} />
         </View>
       </Animated.View>
       <Text className="mt-0.5 text-[12px] font-label text-white" style={shadow} numberOfLines={1}>
@@ -81,7 +78,6 @@ export function TrailerRail({
   row,
   liked,
   tracked,
-  saving,
   onLike,
   onSave,
   onYoutube,
@@ -91,7 +87,6 @@ export function TrailerRail({
   row: boolean;
   liked: boolean;
   tracked?: TrackedTitleState;
-  saving: boolean;
   onLike?: () => void;
   onSave: () => void;
   onYoutube?: () => void;
@@ -111,7 +106,6 @@ export function TrailerRail({
         icon={tracked === "watched" ? "checkmark-circle" : "bookmark"}
         label={tracked ? TRACKED_LABEL[tracked] : "Watchlist"}
         on={!!tracked}
-        busy={saving}
         accessibilityLabel={tracked ? `${title} is in your library. Edit tracking` : `Add ${title} to your watchlist`}
         onPress={onSave}
       />

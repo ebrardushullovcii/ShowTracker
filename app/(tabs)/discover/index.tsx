@@ -1,5 +1,5 @@
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Feather } from "@expo/vector-icons";
 import {
   Platform,
@@ -29,11 +29,15 @@ import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { getTrendingAniList, searchAniList } from "@/lib/api/anilist";
 import { discoverTmdb, getTrendingTmdb, type TmdbFilterParams } from "@/lib/api/tmdb";
+import { collectAnswers } from "@/lib/search/collect";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
 import { getFiltersForMediaType } from "@/lib/filters";
 
 type DiscoverTab = "all" | "tv" | "anime" | "movie";
+
+/** In All, how long the first category waits for the others before it is shown without them. */
+const CATEGORIES_GRACE_MS = 1200;
 
 type TabState = {
   items: NormalizedShow[];
@@ -236,7 +240,8 @@ export function DiscoverScreen() {
 
   const activeState = useMemo(() => {
     if (activeTab === "all") {
-      const isLoading = tvState.isLoading || animeState.isLoading || movieState.isLoading;
+      // A category that is still on its way joins the others when it is there.
+      const isLoading = !allItems.length && (tvState.isLoading || animeState.isLoading || movieState.isLoading);
       const isLoadingMore = tvState.isLoadingMore || animeState.isLoadingMore || movieState.isLoadingMore;
       const error = tvState.error || animeState.error || movieState.error;
       return {
@@ -316,162 +321,65 @@ export function DiscoverScreen() {
       return;
     }
 
-    let isCancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const hiddenTrackedItems = trackedStateByKeyRef.current;
+    const genres = selectedGenres.join(",");
+    const year = selectedYear ? Number(selectedYear) : undefined;
+    const rating = selectedRating ? Number(selectedRating) : undefined;
+    setAllItems([]);
 
-    const loadInitialData = async () => {
-      const hiddenTrackedItems = trackedStateByKeyRef.current;
-      setTvState((prev) => ({ ...prev, items: [], isLoading: true, isLoadingMore: false, error: null }));
-      setAnimeState((prev) => ({ ...prev, items: [], isLoading: true, isLoadingMore: false, error: null }));
-      setMovieState((prev) => ({ ...prev, items: [], isLoading: true, isLoadingMore: false, error: null }));
-      setAllItems([]);
-      let loadedTvItems: NormalizedShow[] = [];
-      let loadedAnimeItems: NormalizedShow[] = [];
-      let loadedMovieItems: NormalizedShow[] = [];
-
-      // TV Shows
+    // Each category loads on its own. One that is slow, or whose provider is
+    // turning us away for a while, does not hold up the others.
+    const load = async (
+      setState: Dispatch<SetStateAction<TabState>>,
+      fallback: string,
+      firstPage: () => Promise<{ items: NormalizedShow[]; hasMore: boolean }>
+    ) => {
+      setState((prev) => ({ ...prev, items: [], isLoading: true, isLoadingMore: false, error: null }));
       try {
-        let tvItems: NormalizedShow[] = [];
-        let tvHasMore = true;
-        let tvPage = 1;
-
-        if (hasActiveFilters) {
-          const filters: TmdbFilterParams = {
-            with_genres: selectedGenres.join(","),
-            first_air_date_year: selectedYear ? Number(selectedYear) : undefined,
-            vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-          };
-          const result = await discoverTmdb("tv", 1, filters);
-          tvItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          tvHasMore = result.page < result.totalPages;
-        } else {
-          const result = await getTrendingTmdb("tv", "week", 1);
-          tvItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          tvHasMore = result.page < result.totalPages;
+        const page = await firstPage();
+        const items = filterTrackedItems(page.items, hiddenTrackedItems);
+        if (!signal.aborted) {
+          setState({ items, isLoading: false, isLoadingMore: false, error: null, currentPage: 1, hasMore: page.hasMore });
         }
-
-        if (!isCancelled) {
-          loadedTvItems = tvItems;
-          setTvState({
-            items: tvItems,
-            isLoading: false,
-            isLoadingMore: false,
-            error: null,
-            currentPage: tvPage,
-            hasMore: tvHasMore,
-          });
-        }
+        return items;
       } catch (error) {
-        if (!isCancelled) {
-          setTvState({
-            items: [],
-            isLoading: false,
-            isLoadingMore: false,
-            error: getSectionError(error, "Could not load TV shows."),
-            currentPage: 0,
-            hasMore: true,
-          });
+        if (!signal.aborted) {
+          setState({ items: [], isLoading: false, isLoadingMore: false, error: getSectionError(error, fallback), currentPage: 0, hasMore: true });
         }
+        throw error;
       }
-
-      // Anime
-      try {
-        let animeItems: NormalizedShow[] = [];
-        let animeHasMore = true;
-        let animePage = 1;
-
-        if (hasActiveFilters) {
-          const filters = {
+    };
+    const tv = load(setTvState, "Could not load TV shows.", async () => {
+      const result = hasActiveFilters
+        ? await discoverTmdb("tv", 1, { with_genres: genres, first_air_date_year: year, vote_average_gte: rating }, { signal })
+        : await getTrendingTmdb("tv", "week", 1);
+      return { items: result.items, hasMore: result.page < result.totalPages };
+    });
+    const anime = load(setAnimeState, "Could not load anime.", async () => {
+      const result = hasActiveFilters
+        ? await searchAniList("", 1, INITIAL_ITEMS_PER_PAGE, {
             genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-            seasonYear: selectedYear ? Number(selectedYear) : undefined,
-            minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
-          };
-          const result = await searchAniList("", 1, INITIAL_ITEMS_PER_PAGE, filters);
-          animeItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          animeHasMore = result.pageInfo.currentPage < result.pageInfo.lastPage;
-        } else {
-          const result = await getTrendingAniList(1, INITIAL_ITEMS_PER_PAGE);
-          animeItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          animeHasMore = result.pageInfo.currentPage < result.pageInfo.lastPage;
-        }
-
-        if (!isCancelled) {
-          loadedAnimeItems = animeItems;
-          setAnimeState({
-            items: animeItems,
-            isLoading: false,
-            isLoadingMore: false,
-            error: null,
-            currentPage: animePage,
-            hasMore: animeHasMore,
-          });
-        }
-      } catch (error) {
-        if (!isCancelled) {
-          setAnimeState({
-            items: [],
-            isLoading: false,
-            isLoadingMore: false,
-            error: getSectionError(error, "Could not load anime."),
-            currentPage: 0,
-            hasMore: true,
-          });
-        }
-      }
-
-      // Movies
-      try {
-        let movieItems: NormalizedShow[] = [];
-        let movieHasMore = true;
-        let moviePage = 1;
-
-        if (hasActiveFilters) {
-          const filters: TmdbFilterParams = {
-            with_genres: selectedGenres.join(","),
-            primary_release_year: selectedYear ? Number(selectedYear) : undefined,
-            vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-          };
-          const result = await discoverTmdb("movie", 1, filters);
-          movieItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          movieHasMore = result.page < result.totalPages;
-        } else {
-          const result = await getTrendingTmdb("movie", "week", 1);
-          movieItems = filterTrackedItems(result.items, hiddenTrackedItems);
-          movieHasMore = result.page < result.totalPages;
-        }
-
-        if (!isCancelled) {
-          loadedMovieItems = movieItems;
-          setMovieState({
-            items: movieItems,
-            isLoading: false,
-            isLoadingMore: false,
-            error: null,
-            currentPage: moviePage,
-            hasMore: movieHasMore,
-          });
-        }
-      } catch (error) {
-        if (!isCancelled) {
-          setMovieState({
-            items: [],
-            isLoading: false,
-            isLoadingMore: false,
-            error: getSectionError(error, "Could not load movies."),
-            currentPage: 0,
-            hasMore: true,
-          });
-        }
-      }
-
-      if (!isCancelled) {
-        setAllItems(interleaveDiscoverItems(loadedTvItems, loadedAnimeItems, loadedMovieItems));
-      }
-    };
-
-    void loadInitialData();
-    return () => {
-      isCancelled = true;
-    };
+            seasonYear: year,
+            minScore: rating ? rating * 10 : undefined,
+          }, { signal })
+        : await getTrendingAniList(1, INITIAL_ITEMS_PER_PAGE, undefined, { signal });
+      return { items: result.items, hasMore: result.pageInfo.currentPage < result.pageInfo.lastPage };
+    });
+    const movies = load(setMovieState, "Could not load movies.", async () => {
+      const result = hasActiveFilters
+        ? await discoverTmdb("movie", 1, { with_genres: genres, primary_release_year: year, vote_average_gte: rating }, { signal })
+        : await getTrendingTmdb("movie", "week", 1);
+      return { items: result.items, hasMore: result.page < result.totalPages };
+    });
+    collectAnswers([tv, anime, movies], {
+      graceMs: CATEGORIES_GRACE_MS,
+      signal,
+      onAnswers: ([tvItems, animeItems, movieItems]) =>
+        setAllItems((prev) => appendUniqueItems(prev, interleaveDiscoverItems(tvItems, animeItems, movieItems))),
+    });
+    return () => controller.abort();
   }, [hasActiveFilters, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
 
   useEffect(() => {
@@ -518,7 +426,7 @@ export function DiscoverScreen() {
           }
         }
 
-        // Only fetch Anime if hasMore is true
+        // Only fetch Anime if hasMore is true. The rest does not wait for it when AniList turns us away.
         if (animeState.hasMore) {
           try {
             animeResult = hasActiveFilters
@@ -526,8 +434,8 @@ export function DiscoverScreen() {
                   genres: selectedGenres.length > 0 ? selectedGenres : undefined,
                   seasonYear: selectedYear ? Number(selectedYear) : undefined,
                   minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
-                })
-              : await getTrendingAniList(animeNextPage, INITIAL_ITEMS_PER_PAGE);
+                }, { optional: true })
+              : await getTrendingAniList(animeNextPage, INITIAL_ITEMS_PER_PAGE, undefined, { optional: true });
           } catch (err) {
             console.warn("Failed to fetch anime:", err);
           }

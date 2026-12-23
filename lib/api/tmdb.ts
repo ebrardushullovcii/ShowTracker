@@ -6,6 +6,7 @@ import type { NormalizedEpisode, NormalizedShow } from "./types";
 import {
   lookupTvMazeShowByImdb,
   searchTvMazeShows,
+  type TvMazeShow,
 } from "./tvmaze";
 
 function normalizeTmdbBaseUrl(input?: string) {
@@ -334,6 +335,10 @@ function pickPositiveRuntime(value?: number | null) {
   return typeof value === "number" && value > 0 ? value : undefined;
 }
 
+function tvMazeRuntime(show: TvMazeShow) {
+  return pickPositiveRuntime(show.averageRuntime) ?? pickPositiveRuntime(show.runtime);
+}
+
 async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   const directRuntime =
     details.episode_run_time?.find((value) => pickPositiveRuntime(value)) ??
@@ -346,7 +351,7 @@ async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   if (imdbId) {
     try {
       const tvMazeShow = await lookupTvMazeShowByImdb(imdbId);
-      const runtime = pickPositiveRuntime(tvMazeShow.runtime);
+      const runtime = tvMazeRuntime(tvMazeShow);
       if (typeof runtime === "number") {
         return runtime;
       }
@@ -367,7 +372,7 @@ async function resolveTmdbTvRuntimeFallback(details: TmdbShowDetails) {
   try {
     const results = await searchTvMazeShows(title);
     for (const result of results) {
-      const runtime = pickPositiveRuntime(result.show.runtime);
+      const runtime = tvMazeRuntime(result.show);
       if (typeof runtime !== "number") {
         continue;
       }
@@ -409,7 +414,8 @@ export async function searchTmdb(
   query: string,
   mediaType: "multi" | "tv" | "movie" = "multi",
   page = 1,
-  filters?: TmdbFilterParams
+  filters?: TmdbFilterParams,
+  options?: RequestOptions
 ) {
   const filterKey = filters
     ? Object.entries(filters)
@@ -437,7 +443,7 @@ export async function searchTmdb(
     }
   }
 
-  const data = await request<TmdbSearchResult>(`/search/${mediaType}`, params);
+  const data = await request<TmdbSearchResult>(`/search/${mediaType}`, params, options);
   const normalized = normalizeTmdbSearchResult(data);
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;
@@ -447,7 +453,8 @@ export async function searchTmdb(
 export async function discoverTmdb(
   mediaType: "tv" | "movie",
   page = 1,
-  filters?: TmdbFilterParams
+  filters?: TmdbFilterParams,
+  options?: RequestOptions
 ) {
   const filterKey = filters
     ? Object.entries(filters)
@@ -484,7 +491,7 @@ export async function discoverTmdb(
     }
   }
 
-  const data = await request<TmdbSearchResult>(`/discover/${mediaType}`, params);
+  const data = await request<TmdbSearchResult>(`/discover/${mediaType}`, params, options);
   const normalized = normalizeTmdbSearchResult(data);
   setCached(cacheKey, normalized, cacheTtlMs);
   return normalized;

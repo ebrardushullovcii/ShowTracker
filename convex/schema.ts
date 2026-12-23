@@ -90,6 +90,13 @@ export default defineSchema({
   })
     .index("by_user_likedAt", ["userId", "likedAt"])
     .index("by_user_title", ["userId", "mediaType", "tmdbId"]),
+  // What was just taken out of a library, kept for as long as it can be undone (removeFromWatchlist).
+  removedTitles: defineTable({
+    userId: v.id("users"),
+    showId: v.id("shows"),
+    // The tracking row and its watched episodes as JSON. A long series takes more than one document.
+    data: v.string(),
+  }).index("by_user_show", ["userId", "showId"]),
   // Trailers a viewer has watched lately, on any device, packed (lib/trailers/seen.ts).
   trailerMemory: defineTable({
     userId: v.id("users"),

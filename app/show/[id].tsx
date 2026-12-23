@@ -12,7 +12,6 @@ import {
   type ReactElement,
 } from "react";
 import {
-  Alert,
   Image,
   Platform,
   Pressable,
@@ -39,8 +38,11 @@ import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
 import { ShowHeader } from "@/components/ShowHeader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
+import { showNotice } from "@/components/Notice";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
+import { useLibraryChanges } from "@/hooks/use-library-changes";
+import { DEFAULTS, averageEpisodeRuntime } from "@/lib/metadata-utils";
 import { confirmTrackingChange } from "@/lib/tracking-feedback";
 import { SeasonAccordion } from "@/components/SeasonAccordion";
 import {
@@ -128,10 +130,6 @@ type PreviousEpisodesPrompt = {
   missingEpisodes: NormalizedEpisode[];
   completedSeasonName: string;
   shouldPromptNextSeason: boolean;
-};
-
-type RemoveLibraryPrompt = {
-  message: string;
 };
 
 type AnimeHomeRelationMode = "core_only" | "all_relations";
@@ -415,7 +413,9 @@ function buildShowPayload(show: NormalizedShow) {
     status: show.status,
     totalEpisodes: show.totalEpisodes,
     totalSeasons: show.totalSeasons,
-    episodeRuntime: show.episodeRuntime,
+    // Counted as watch time for an episode whose own length nobody knows.
+    episodeRuntime:
+      show.episodeRuntime ?? (show.mediaType === "movie" ? DEFAULTS.MOVIE_RUNTIME_MINUTES : DEFAULTS.EPISODE_RUNTIME_MINUTES),
     rating: show.rating,
     firstAired: show.firstAired,
     anilistFormat: show.anilistFormat,
@@ -912,13 +912,11 @@ export function ShowDetailScreen() {
   const [pendingOverrides, setPendingOverrides] = useState<Record<string, boolean>>({});
   const [pendingEpisodeKeys, setPendingEpisodeKeys] = useState<EpisodePendingState>({});
   const [seasonActionLoading, setSeasonActionLoading] = useState<SeasonActionState>({});
+  const [lookedUpSeason, setLookedUpSeason] = useState<number | null>(null);
   const [isRailLoadingMore, setIsRailLoadingMore] = useState(false);
   const [seasonWatchedKeyErrors, setSeasonWatchedKeyErrors] =
     useState<SeasonWatchedKeyErrorState>({});
-  const [isRemovingFromWatchlist, setIsRemovingFromWatchlist] = useState(false);
-  const [isTogglingFavorite, setIsTogglingFavorite] = useState(false);
   const [isRepairingTracking, setIsRepairingTracking] = useState(false);
-  const [isSettingStatus, setIsSettingStatus] = useState(false);
   const [isStatusMenuVisible, setIsStatusMenuVisible] = useState(shortcut === "tracking");
   const [credits, setCredits] = useState<ShowCredits | null>(null);
   const [isLoadingCredits, setIsLoadingCredits] = useState(false);
@@ -929,7 +927,6 @@ export function ShowDetailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [isAddToListModalVisible, setIsAddToListModalVisible] = useState(false);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
-  const [isTogglingMovieWatch, setIsTogglingMovieWatch] = useState(false);
   const [movieWatchCount, setMovieWatchCount] = useState<number | null>(null);
   const [episodeWatchCounts, setEpisodeWatchCounts] = useState<Record<string, number>>({});
   const [hasRailInitialized, setHasRailInitialized] = useState(false);
@@ -941,8 +938,6 @@ export function ShowDetailScreen() {
   const [nextSeasonPrompt, setNextSeasonPrompt] = useState<NextSeasonPrompt | null>(null);
   const [previousEpisodesPrompt, setPreviousEpisodesPrompt] =
     useState<PreviousEpisodesPrompt | null>(null);
-  const [removeLibraryPrompt, setRemoveLibraryPrompt] =
-    useState<RemoveLibraryPrompt | null>(null);
   const [isPreviousEpisodesPromptRunning, setIsPreviousEpisodesPromptRunning] =
     useState(false);
   const [isNavigatingToNextSeason, setIsNavigatingToNextSeason] = useState(false);
@@ -964,9 +959,6 @@ export function ShowDetailScreen() {
   const prevInWatchlistRef = useRef<boolean | null>(null);
   const metadataRefreshKeyRef = useRef<string | null>(null);
   const relationAutoSyncKeyRef = useRef<string | null>(null);
-  const removeLibraryPromptResolveRef = useRef<((didConfirm: boolean) => void) | null>(
-    null
-  );
   const [apiRelatedAnime, setApiRelatedAnime] = useState<AniListRelatedShow[]>([]);
   const [isLoadingRelatedAnime, setIsLoadingRelatedAnime] = useState(false);
 
@@ -994,9 +986,7 @@ export function ShowDetailScreen() {
     widthRef.current = width;
   }, [width]);
 
-  const removeFromWatchlist = useMutation(api.shows.removeFromWatchlist);
-  const setWatchlistStatus = useMutation(api.shows.setWatchlistStatus);
-  const setFavoriteStatus = useMutation(api.shows.setFavoriteStatus);
+  const libraryChanges = useLibraryChanges();
   const repairTrackingForShow = useMutation(api.shows.repairTrackingForShow);
   const refreshTrackedShowMetadata = useAction(api.shows.refreshTrackedShowMetadata);
   const addAnimeToWatchlistWithRelations = useAction(
@@ -1033,6 +1023,7 @@ export function ShowDetailScreen() {
     ...season,
     episodes: season.episodes?.map(episode => applyConfirmedRelease(episode, confirmedRelease)),
   })), [rawSeasons, confirmedRelease]);
+  const averageRuntime = useMemo(() => averageEpisodeRuntime(rawSeasons) ?? show?.episodeRuntime, [rawSeasons, show?.episodeRuntime]);
   const watchedSeasonProgress = useQuery(
     api.shows.getWatchedSeasonProgress,
     trackingArgs
@@ -1069,15 +1060,6 @@ export function ShowDetailScreen() {
     optimisticTrackingStatus,
     tracking?.inWatchlist,
     tracking?.status,
-  ]);
-
-  useEffect(() => {
-    if (isRemovingFromWatchlist && tracking?.inWatchlist === false) {
-      setIsRemovingFromWatchlist(false);
-    }
-  }, [
-    isRemovingFromWatchlist,
-    tracking?.inWatchlist,
   ]);
 
   useEffect(() => {
@@ -2209,36 +2191,40 @@ export function ShowDetailScreen() {
   ]);
 
   const handleRemoveFromWatchlist = async () => {
-    if (!show) return false;
+    if (!show) return;
     if (!canTrackShow) {
       setTrackingError("This title cannot be tracked yet.");
-      return false;
+      return;
     }
     if (!trackingLoaded) {
       setTrackingError("Tracking is still loading. Please try again.");
-      return false;
+      return;
     }
-    if (!isInWatchlist) {
-      return true;
-    }
-    if (isRemovingFromWatchlist || isSettingStatus) {
-      return false;
-    }
+    if (!isInWatchlist) return;
 
-    setIsRemovingFromWatchlist(true);
+    const payload = buildShowPayload(show);
+    const before = { tracking, progress: watchedSeasonProgress };
     setTrackingError(null);
+    setIsStatusMenuVisible(false);
+    selectionFeedback();
+    showNotice({
+      message: "Removed from Library",
+      action: {
+        label: "Undo",
+        failed: "Couldn't bring it back",
+        run: async () => {
+          const undone = await libraryChanges.undoRemove({ show: payload }, before);
+          // The episodes come from the server again.
+          if (undone) resetLocalTrackingProgress();
+          return undone;
+        },
+      },
+    });
     try {
-      await removeFromWatchlist({
-        show: buildShowPayload(show),
-      });
-      resetLocalTrackingProgress();
-      return true;
+      await libraryChanges.remove({ show: payload });
     } catch (mutationError) {
       console.error("Failed to remove show from watchlist", mutationError);
-      setTrackingError("Could not remove this show from watchlist.");
-      return false;
-    } finally {
-      setIsRemovingFromWatchlist(false);
+      showNotice({ message: "Couldn't remove it. Try again." });
     }
   };
 
@@ -2252,24 +2238,17 @@ export function ShowDetailScreen() {
       setTrackingError("Tracking is still loading. Please try again.");
       return;
     }
-    if (isTogglingFavorite) {
-      return;
-    }
 
-    const nextFavoriteState = !(tracking?.isFavorite ?? false);
-
-    setIsTogglingFavorite(true);
     setTrackingError(null);
+    selectionFeedback();
     try {
-      await setFavoriteStatus({
+      await libraryChanges.setFavorite({
         show: buildShowPayload(show),
-        isFavorite: nextFavoriteState,
+        isFavorite: !(tracking?.isFavorite ?? false),
       });
     } catch (mutationError) {
       console.error("Failed to update favorite status", mutationError);
-      setTrackingError("Could not update favorite status.");
-    } finally {
-      setIsTogglingFavorite(false);
+      showNotice({ message: "Couldn't update your favorites. Try again." });
     }
   };
 
@@ -2328,9 +2307,9 @@ export function ShowDetailScreen() {
       setTrackingError("Tracking is still loading. Please try again.");
       return false;
     }
-    if (isSettingStatus || isRemovingFromWatchlist) {
-      return false;
-    }
+    const wasEditing = isStatusMenuVisible;
+    setTrackingError(null);
+    setIsStatusMenuVisible(false);
     if (
       isInWatchlist &&
       isTrackingStatusSelectionUnchanged(
@@ -2341,45 +2320,36 @@ export function ShowDetailScreen() {
       ) &&
       companionOptions === undefined
     ) {
-      setIsStatusMenuVisible(false);
       return true;
     }
 
     const payload = buildShowPayload(show);
-    const fallbackOptimisticStatus = isTrackingStatus(tracking?.status)
-      ? tracking.status
-      : null;
-    const fallbackOptimisticInWatchlist = trackingLoaded
-      ? tracking?.inWatchlist === true
-      : null;
-
-    setIsSettingStatus(true);
-    setTrackingError(null);
-    setOptimisticTrackingStatus(nextStatus);
-    setOptimisticIsInWatchlist(true);
+    if (!isInWatchlist || wasEditing) confirmTrackingChange();
+    // The status is on screen at once and saved behind it. A new anime is added
+    // together with its other seasons first, which takes a moment.
+    const isNewAnime = !isInWatchlist && show.mediaType === "anime";
+    if (isNewAnime) {
+      setOptimisticTrackingStatus(nextStatus);
+      setOptimisticIsInWatchlist(true);
+    }
     try {
-      if (!isInWatchlist && show.mediaType === "anime") {
-        await addAnimeToWatchlistWithRelations(payload);
-      }
-
-      const savedTracking = await setWatchlistStatus({
+      if (isNewAnime) await addAnimeToWatchlistWithRelations(payload);
+      await libraryChanges.setStatus({
         show: payload,
         status: nextStatus,
         watchingWithOthers: companionOptions?.watchingWithOthers,
         watchingWithNames: companionOptions?.watchingWithNames,
       });
-      setOptimisticTrackingStatus(savedTracking.status);
-      setIsStatusMenuVisible(false);
-      if (!isInWatchlist || isStatusMenuVisible) confirmTrackingChange();
       return true;
     } catch (mutationError) {
       console.error("Failed to update watch status", mutationError);
-      setOptimisticTrackingStatus(fallbackOptimisticStatus);
-      setOptimisticIsInWatchlist(fallbackOptimisticInWatchlist);
-      setTrackingError("Could not update watch status.");
+      showNotice({ message: "Couldn't save the status. Try again." });
       return false;
     } finally {
-      setIsSettingStatus(false);
+      if (isNewAnime) {
+        setOptimisticTrackingStatus(null);
+        setOptimisticIsInWatchlist(null);
+      }
     }
   };
 
@@ -2420,73 +2390,17 @@ export function ShowDetailScreen() {
     if (isInWatchlist) {
       return;
     }
-    if (isRemovingFromWatchlist || isSettingStatus) {
-      return;
-    }
-
     setTrackingError(null);
     void handleSetTrackingStatus("plan_to_watch");
   };
 
-  const confirmRemoveFromLibrary = () => {
-    const message =
-      show?.mediaType === "movie"
-        ? (movieWatchCount && movieWatchCount > 0) || displayTrackingStatus === "completed"
-          ? "This removes tracking status and watch history for this movie. Favorites and custom lists are unchanged."
-          : "This removes this movie from your library. Favorites and custom lists are unchanged."
-        : watchedEpisodesCount > 0 || tracking?.status
-          ? "This removes tracking status and watched episode progress for this title. Favorites and custom lists are unchanged."
-          : "This removes the title from your tracked library. Favorites and custom lists are unchanged.";
-
-    if (Platform.OS === "web") {
-      return new Promise<boolean>((resolve) => {
-        removeLibraryPromptResolveRef.current = resolve;
-        setRemoveLibraryPrompt({ message });
-      });
-    }
-
-    return new Promise<boolean>((resolve) => {
-      Alert.alert("Remove from Library?", message, [
-        { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-        {
-          text: "Remove",
-          style: "destructive",
-          onPress: () => resolve(true),
-        },
-      ]);
-    });
-  };
-
-  const cancelRemoval = useRef<View>(null);
-  useEffect(() => {
-    if (removeLibraryPrompt) cancelRemoval.current?.focus();
-  }, [removeLibraryPrompt]);
-
-  const handleResolveRemoveLibraryPrompt = (didConfirm: boolean) => {
-    removeLibraryPromptResolveRef.current?.(didConfirm);
-    removeLibraryPromptResolveRef.current = null;
-    setRemoveLibraryPrompt(null);
-  };
-
-  const handleToggleLibrary = async () => {
+  const handleToggleLibrary = () => {
     if (isInWatchlist) {
-      const didConfirm = await confirmRemoveFromLibrary();
-      if (!didConfirm) {
-        return;
-      }
       void handleRemoveFromWatchlist();
       return;
     }
 
     handleAddToWatchlist();
-  };
-
-  const handleRemoveFromStatusMenu = async () => {
-    if (!(await confirmRemoveFromLibrary())) return;
-    const didRemove = await handleRemoveFromWatchlist();
-    if (didRemove) {
-      setIsStatusMenuVisible(false);
-    }
   };
 
   const runEpisodeToggle = async (
@@ -2945,7 +2859,9 @@ export function ShowDetailScreen() {
     }
     if (seasonActionLoading[season.seasonNumber] || isMarkingShow) return;
 
+    setLookedUpSeason(season.seasonNumber);
     const episodes = await resolveSeasonEpisodes(season);
+    setLookedUpSeason(null);
     if (!episodes?.length) {
       setTrackingError("Episode list is not available for this season yet.");
       return;
@@ -3195,6 +3111,7 @@ export function ShowDetailScreen() {
   };
 
   // Movie watch handlers
+  const movieTurn = useRef(0);
   const handleToggleMovieWatched = async (action: "toggle" | "rewatch" = "toggle") => {
     if (!show || show.mediaType !== "movie") return;
     if (!canTrackShow) {
@@ -3202,27 +3119,36 @@ export function ShowDetailScreen() {
       return;
     }
 
-    setIsTogglingMovieWatch(true);
     setTrackingError(null);
+    const turn = ++movieTurn.current;
+    const countBefore = movieWatchCount;
+    const wasWatched =
+      (countBefore ?? 0) > 0 || (displayIsInWatchlist && displayTrackingStatus === "completed");
+    const watched = action === "rewatch" || !wasWatched;
+    setMovieWatchCount(watched ? (action === "rewatch" ? (countBefore ?? (wasWatched ? 1 : 0)) + 1 : 1) : null);
+    setOptimisticIsInWatchlist(true);
+    setOptimisticTrackingStatus(watched ? "completed" : "plan_to_watch");
+    if (watched) confirmTrackingChange();
+    else selectionFeedback();
 
     try {
       const result = await toggleMovieWatched({
         show: buildShowPayload(show),
         action,
       });
-
+      // They may have tapped again meanwhile. The last tap counts.
+      if (turn !== movieTurn.current) return;
       setMovieWatchCount(result.watched ? result.watchCount : null);
-      setOptimisticIsInWatchlist(true);
       setOptimisticTrackingStatus(result.watched ? "completed" : "plan_to_watch");
-      if (result.watched) {
-        confirmTrackingChange();
-      }
     } catch (mutationError) {
       console.error("Failed to toggle movie watched", mutationError);
-      setTrackingError("Could not update movie status.");
+      if (turn === movieTurn.current) {
+        setMovieWatchCount(countBefore);
+        setOptimisticIsInWatchlist(null);
+        setOptimisticTrackingStatus(null);
+      }
+      showNotice({ message: "Couldn't save that. Try again." });
       throw mutationError;
-    } finally {
-      setIsTogglingMovieWatch(false);
     }
   };
 
@@ -3962,14 +3888,7 @@ export function ShowDetailScreen() {
     totalWatchedEpisodesCount >= showActionEpisodeCount;
 
   const isFavorite = tracking?.isFavorite ?? false;
-  const isWatchlistActionPending =
-    isSettingStatus || (isRemovingFromWatchlist && (trackingLoaded ? isInWatchlist : true));
-  const isStatusMenuBusy =
-    !trackingLoaded ||
-    isSettingStatus ||
-    isWatchlistActionPending ||
-    isTogglingFavorite ||
-    isRepairingTracking;
+  const isStatusMenuBusy = !trackingLoaded || isRepairingTracking;
   const showMediaType = show?.mediaType;
   const statusMenuOptions = trackingStatusOptions.filter(
     (option) => showMediaType === "movie" || watchedEpisodesCount > 0 || option.value !== "watching"
@@ -4282,20 +4201,14 @@ export function ShowDetailScreen() {
   };
 
   const editorLoading = !show || !trackingLoaded;
-  const savingStatus = isSettingStatus || isRemovingFromWatchlist;
-  const closeStatusEditor = () => {
-    if (savingStatus) return;
-    if (removeLibraryPrompt) handleResolveRemoveLibraryPrompt(false);
-    setIsStatusMenuVisible(false);
-  };
-  const editorTitle = removeLibraryPrompt ? "Remove this title?" : showMediaType === "movie" ? "Movie status" : "Edit tracking";
+  const closeStatusEditor = () => setIsStatusMenuVisible(false);
+  const editorTitle = showMediaType === "movie" ? "Movie status" : "Edit tracking";
   const trackingSheet = (
     <Sheet
-      visible={isStatusMenuVisible || !!removeLibraryPrompt}
+      visible={isStatusMenuVisible}
       onClose={closeStatusEditor}
       onDismiss={shortcut === "tracking" ? closeOverlayDetailRoute : undefined}
       label={editorTitle}
-      dismissible={!savingStatus}
       avoidKeyboard
     >
       <SheetHeader
@@ -4303,29 +4216,9 @@ export function ShowDetailScreen() {
         detail={cleanedShowTitle}
         detailPlacement="stacked"
         onClose={closeStatusEditor}
-        closeLabel={removeLibraryPrompt ? "Dismiss removal" : "Close tracking editor"}
+        closeLabel="Close tracking editor"
       />
-      {removeLibraryPrompt ? (
-        <SheetScrollView className="shrink" contentContainerClassName="gap-2 px-dialog-gutter pb-dialog-gutter">
-          <Text className="mb-3 text-[15px] leading-relaxed text-text-secondary">{removeLibraryPrompt.message}</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => handleResolveRemoveLibraryPrompt(true)}
-            className="min-h-12 items-center justify-center rounded-2xl bg-primary/15 py-3 active:bg-primary/20"
-          >
-            <Text className="text-base font-title text-red-400">Remove from Library</Text>
-          </Pressable>
-          <Pressable
-            ref={cancelRemoval}
-            accessibilityRole="button"
-            onPress={() => handleResolveRemoveLibraryPrompt(false)}
-            className="min-h-12 items-center justify-center rounded-2xl bg-bg-elevated py-3 active:bg-white/10"
-          >
-            <Text className="text-base font-label text-white">Cancel</Text>
-          </Pressable>
-        </SheetScrollView>
-      ) : null}
-      {trackingError && !removeLibraryPrompt ? (
+      {trackingError ? (
         <Text accessibilityRole="alert" className="mx-dialog-gutter mb-3 text-sm text-red-400">{trackingError}</Text>
       ) : null}
       {editorLoading ? (
@@ -4334,10 +4227,8 @@ export function ShowDetailScreen() {
         <Text className="p-dialog-gutter text-base text-text-secondary">Tracking is unavailable for this title.</Text>
       ) : (
         <TrackingOptions
-          hidden={!!removeLibraryPrompt}
           options={statusMenuOptions}
           current={isInWatchlist ? activeTrackingStatusForMenu : null}
-          busy={isStatusMenuBusy}
           inLibrary={isInWatchlist}
           movie={showMediaType === "movie"}
           shared={tracking?.watchingWithOthers === true}
@@ -4348,7 +4239,7 @@ export function ShowDetailScreen() {
             watchingWithOthers: true,
             watchingWithNames: names,
           })}
-          onRemove={() => void handleRemoveFromStatusMenu()}
+          onRemove={() => void handleRemoveFromWatchlist()}
         />
       )}
     </Sheet>
@@ -4441,7 +4332,6 @@ export function ShowDetailScreen() {
                 isFavorite={isFavorite}
                 canAddToList
                 isBusy={!canTrackShow || isStatusMenuBusy}
-                isTogglingFavorite={isTogglingFavorite}
                 isRepairingTracking={isRepairingTracking}
                 onToggleWatchlist={() => {
                   void handleToggleLibrary();
@@ -4470,9 +4360,7 @@ export function ShowDetailScreen() {
             const isMovieWatched =
               (movieWatchCount !== null && movieWatchCount > 0) ||
               (displayIsInWatchlist && displayTrackingStatus === "completed");
-            const isMovieLibraryBusy = isSettingStatus || isRemovingFromWatchlist;
-            const isMovieActionDisabled =
-              !canTrackShow || !trackingLoaded || isTogglingMovieWatch || isStatusMenuBusy;
+            const isMovieActionDisabled = !canTrackShow || isStatusMenuBusy;
             const movieLibraryLabel = displayIsInWatchlist
               ? displayTrackingStatus === "dropped"
                 ? "Dropped"
@@ -4503,15 +4391,11 @@ export function ShowDetailScreen() {
                     opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
                   })}
                 >
-                  {isTogglingMovieWatch ? (
-                    <BrandLoader compact />
-                  ) : (
-                    <Ionicons
-                      name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
-                      size={18}
-                      color={isMovieWatched ? "#34d399" : "#d4d4d8"}
-                    />
-                  )}
+                  <Ionicons
+                    name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
+                    size={18}
+                    color={isMovieWatched ? "#34d399" : "#d4d4d8"}
+                  />
                   <Text
                     className={`text-sm font-semibold ${
                       isMovieWatched ? "text-success" : "text-text-primary"
@@ -4549,15 +4433,11 @@ export function ShowDetailScreen() {
                       opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
                     })}
                   >
-                    {isMovieLibraryBusy ? (
-                      <BrandLoader compact />
-                    ) : (
-                      <Ionicons
-                        name={displayIsInWatchlist ? "bookmark" : "add-circle-outline"}
-                        size={18}
-                        color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
-                      />
-                    )}
+                    <Ionicons
+                      name={displayIsInWatchlist ? "bookmark" : "add-circle-outline"}
+                      size={18}
+                      color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
+                    />
                     <Text
                       className={`text-sm font-semibold ${
                         displayIsInWatchlist ? "text-text-primary" : "text-primary"
@@ -4566,7 +4446,7 @@ export function ShowDetailScreen() {
                     >
                       {movieLibraryLabel}
                     </Text>
-                    {displayIsInWatchlist && !isMovieLibraryBusy ? (
+                    {displayIsInWatchlist ? (
                       <Ionicons name="chevron-down" size={14} color="#a1a1aa" />
                     ) : null}
                   </Pressable>
@@ -4598,9 +4478,9 @@ export function ShowDetailScreen() {
                   {show.mediaType === "movie" && show.episodeRuntime && (
                     <Badge label={`${show.episodeRuntime} min`} variant="default" />
                   )}
-                  {show.mediaType !== "movie" && show.episodeRuntime && (
-                    <Badge label={`${show.episodeRuntime} min avg`} variant="default" />
-                  )}
+                  {show.mediaType !== "movie" && averageRuntime ? (
+                    <Badge label={`${averageRuntime} min avg`} variant="default" />
+                  ) : null}
                 </View>
               </>
             )}
@@ -4694,15 +4574,6 @@ export function ShowDetailScreen() {
                       <Text className="text-xs text-text-secondary">Updating franchise settings...</Text>
                     </View>
                   ) : null}
-                </View>
-              ) : null}
-
-              {isSettingStatus ? (
-                <View className="mb-6 flex-row items-center gap-2">
-                  <BrandLoader compact />
-                  <Text className="text-xs text-text-secondary">
-                    Updating status...
-                  </Text>
                 </View>
               ) : null}
 
@@ -4961,7 +4832,7 @@ export function ShowDetailScreen() {
                       error={seasonErrors[season.seasonNumber]}
                       watchedCount={getSeasonWatchedCount(season.seasonNumber)}
                       releasedCount={releasedCount}
-                      isMarking={!!seasonActionLoading[season.seasonNumber]}
+                      isMarking={lookedUpSeason === season.seasonNumber}
                       pendingEpisodeKeys={pendingEpisodeKeys}
                       watchedEpisodeKeys={watchedEpisodeKeys}
                       episodeWatchCounts={episodeWatchCounts}
