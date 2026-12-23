@@ -39,7 +39,7 @@ import { createTrailerClock } from "@/lib/trailers/clock";
 import type { TrailerLayout } from "@/lib/trailers/layout";
 import { isVideoSpecificError, type TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import type { PlayerRequest, TrailerStage } from "@/lib/trailers/stage";
-import { DOUBLE_TAP_MS, createTapReader, skipTo } from "@/lib/trailers/taps";
+import { DOUBLE_TAP_MS, SKIP_GOES_ON_MS, createTapReader, skipTo, type Side } from "@/lib/trailers/taps";
 import type { TrailerFeedItem, TrailerVideo } from "@/lib/trailers/types";
 
 export type TrailerPageActions = {
@@ -462,6 +462,12 @@ export const TrailerPage = memo(function TrailerPage({
 
   // --- Touch --------------------------------------------------------------
   const [readTap] = useState(createTapReader);
+  const [skip, setSkip] = useState<{ side: Side; seconds: number } | null>(null);
+  useEffect(() => {
+    if (!skip) return;
+    const timer = setTimeout(() => setSkip(null), SKIP_GOES_ON_MS);
+    return () => clearTimeout(timer);
+  }, [skip]);
   const singleTap = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toldEarly = useRef(false);
   useEffect(() => () => {
@@ -498,6 +504,7 @@ export const TrailerPage = memo(function TrailerPage({
       if (failure || !duration) return;
       selectionFeedback();
       seekTo(skipTo(time, duration, meaning.side));
+      setSkip({ side: meaning.side, seconds: meaning.seconds });
       return;
     }
     // Beside the picture a double tap likes. It never takes a like away.
@@ -836,6 +843,26 @@ export const TrailerPage = memo(function TrailerPage({
           ]}
         >
           <SpeedBadge />
+        </View>
+      ) : null}
+
+      {/* On the side that was tapped. Nothing may lie on a playing YouTube picture, so there it goes just below. */}
+      {skip ? (
+        <View
+          pointerEvents="none"
+          style={[
+            { position: "absolute", justifyContent: "center" },
+            PICTURE_IS_BARE || bare ? frameBox : { left: frame.left, width: frame.width, top: frame.top + frame.height + 14 },
+          ]}
+        >
+          <View style={{ width: "50%", alignItems: "center", alignSelf: skip.side < 0 ? "flex-start" : "flex-end" }}>
+            <Animated.View entering={FadeIn.duration(80)} exiting={FadeOut.duration(220)} accessibilityLiveRegion="polite">
+              <Text className="text-[24px] font-title text-white" style={styles.iconShadow}>
+                {skip.side < 0 ? "−" : "+"}
+                {skip.seconds}
+              </Text>
+            </Animated.View>
+          </View>
         </View>
       ) : null}
 

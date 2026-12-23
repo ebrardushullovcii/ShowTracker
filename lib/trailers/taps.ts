@@ -7,24 +7,24 @@ export const SKIP_GOES_ON_MS = 700;
 
 /** -1 is the left half of the picture, 1 the right half. */
 export type Side = -1 | 1;
-export type TapMeaning = { kind: "single" } | { kind: "like" } | { kind: "skip"; side: Side };
+export type TapMeaning = { kind: "single" } | { kind: "like" } | { kind: "skip"; side: Side; seconds: number };
 
 /** Tells what a tap means, given the ones before it. `side` is null beside the picture. */
 export function createTapReader() {
   let last = -Infinity;
-  let skip: { side: Side; until: number } | null = null;
+  let skip: { side: Side; seconds: number; until: number } | null = null;
   return (at: number, side: Side | null): TapMeaning => {
     if (skip && side === skip.side && at < skip.until) {
-      skip = { side, until: at + SKIP_GOES_ON_MS };
-      return { kind: "skip", side };
+      skip = { side, seconds: skip.seconds + SKIP_SECONDS, until: at + SKIP_GOES_ON_MS };
+      return { kind: "skip", side, seconds: skip.seconds };
     }
     skip = null;
     const isSecond = at - last < DOUBLE_TAP_MS;
     last = isSecond ? -Infinity : at;
     if (!isSecond) return { kind: "single" };
     if (side === null) return { kind: "like" };
-    skip = { side, until: at + SKIP_GOES_ON_MS };
-    return { kind: "skip", side };
+    skip = { side, seconds: SKIP_SECONDS, until: at + SKIP_GOES_ON_MS };
+    return { kind: "skip", side, seconds: SKIP_SECONDS };
   };
 }
 
