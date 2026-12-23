@@ -65,12 +65,7 @@
         ]
       },
       "infoPlist": {
-        "UIViewControllerBasedStatusBarAppearance": true,
-        "UISupportedInterfaceOrientations": [
-          "UIInterfaceOrientationPortrait",
-          "UIInterfaceOrientationLandscapeLeft",
-          "UIInterfaceOrientationLandscapeRight"
-        ]
+        "UIViewControllerBasedStatusBarAppearance": true
       },
       "config": {
         "usesNonExemptEncryption": false

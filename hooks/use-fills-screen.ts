@@ -1,9 +1,14 @@
+import { requireOptionalNativeModule } from "expo";
 import { useNavigation } from "expo-router";
 import { useEffect } from "react";
 import { Platform } from "react-native";
 import { setTabBarHidden } from "@/lib/navigation/tab-bar";
 
+/** Upright until it is told otherwise. Missing in builds before 0.1.10, which never turn. */
+const turning = Platform.OS === "ios" ? requireOptionalNativeModule<{ allow(turning: boolean): void }>("ShowTrackerTurning") : null;
+
 type PageOptions = {
+  /** Android only. */
   orientation?: "default" | "portrait";
   statusBarHidden?: boolean;
   statusBarAnimation?: "fade";
@@ -35,6 +40,10 @@ export function useFillsScreen({ turns, fills }: { turns: boolean; fills: boolea
   const navigation = useNavigation() as unknown as Page;
   useEffect(() => {
     if (Platform.OS === "web" || !turns) return;
+    if (Platform.OS === "ios") {
+      turning?.allow(true);
+      return () => turning?.allow(false);
+    }
     const page = tabsPage(navigation);
     page?.setOptions({ orientation: "default" });
     return () => page?.setOptions({ orientation: "portrait" });

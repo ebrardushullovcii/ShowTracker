@@ -93,7 +93,8 @@ function RootLayoutContent() {
                   fullScreenGestureEnabled: false,
                   animationMatchesGesture: Platform.OS === "ios",
                   // Trailers may turn with the phone (useFillsScreen). Nothing else does.
-                  orientation: Platform.OS === "web" ? undefined : "portrait",
+                  // An iPhone has one rule for the whole app instead, in modules/turning.
+                  orientation: Platform.OS === "android" ? "portrait" : undefined,
                   contentStyle: Platform.OS === "ios" ? { backgroundColor: "#09090b" } : undefined,
                 }}
               >
