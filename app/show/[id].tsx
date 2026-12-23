@@ -41,7 +41,7 @@ import { ShowActionBar } from "@/components/ShowActionBar";
 import { showNotice } from "@/components/Notice";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
-import { useLibraryChanges } from "@/hooks/use-library-changes";
+import { useBroughtBackElsewhere, useLibraryChanges } from "@/hooks/use-library-changes";
 import { DEFAULTS, averageEpisodeRuntime } from "@/lib/metadata-utils";
 import { confirmTrackingChange } from "@/lib/tracking-feedback";
 import { SeasonAccordion } from "@/components/SeasonAccordion";
@@ -959,12 +959,16 @@ export function ShowDetailScreen() {
   const prevInWatchlistRef = useRef<boolean | null>(null);
   const metadataRefreshKeyRef = useRef<string | null>(null);
   const relationAutoSyncKeyRef = useRef<string | null>(null);
+  /** Adding an anime looks up its other seasons itself. */
+  const isAddingAnimeRef = useRef(false);
   const [apiRelatedAnime, setApiRelatedAnime] = useState<AniListRelatedShow[]>([]);
   const [isLoadingRelatedAnime, setIsLoadingRelatedAnime] = useState(false);
 
   const resetLocalTrackingProgress = useCallback(() => {
     seasonLoadGenerationRef.current += 1;
     loadingSeasonsRef.current.clear();
+    // A slow request from before must not stand in the way of the next one.
+    for (const key of [...inFlightSeasonsRef.current]) if (key.startsWith("watched:")) inFlightSeasonsRef.current.delete(key);
     railAutoPrefetchKeyRef.current = null;
     setPendingOverrides({});
     setPendingEpisodeKeys({});
@@ -981,6 +985,17 @@ export function ShowDetailScreen() {
     setPreviousEpisodesPrompt(null);
     setIsWatchActionRunning(false);
   }, []);
+
+  // While a title is being brought back, the server would still say that nothing was watched.
+  const isBringingBackRef = useRef(false);
+  const [watchedKeysLoad, setWatchedKeysLoad] = useState(0);
+  const reloadLocalTrackingProgress = useCallback(() => {
+    resetLocalTrackingProgress();
+    setWatchedKeysLoad((count) => count + 1);
+  }, [resetLocalTrackingProgress]);
+  useBroughtBackElsewhere(seasonWatchedKeysRef, reloadLocalTrackingProgress);
+  /** Raised by every change of the status and by a removal. Something slow that started before one of them gives way. */
+  const statusTurnRef = useRef(0);
 
   useEffect(() => {
     widthRef.current = width;
@@ -1359,6 +1374,7 @@ export function ShowDetailScreen() {
         return;
       }
       const inFlightKey = `watched:${seasonNumber}`;
+      if (isBringingBackRef.current) return;
       if (seasonWatchedKeysRef.current[seasonNumber]) return;
       if (loadingSeasonsRef.current.has(seasonNumber)) return;
       if (inFlightSeasonsRef.current.has(inFlightKey)) return;
@@ -1433,7 +1449,7 @@ export function ShowDetailScreen() {
     for (const seasonNumber of expandedSeasonNumbers) {
       void loadWatchedKeysForSeason(seasonNumber);
     }
-  }, [expandedSeasons, getWatchedEpisodesForSeasonAction, isInWatchlist, loadWatchedKeysForSeason, trackingArgs]);
+  }, [expandedSeasons, getWatchedEpisodesForSeasonAction, isInWatchlist, loadWatchedKeysForSeason, trackingArgs, watchedKeysLoad]);
 
   useEffect(() => {
     if (typeof relatedAnimeLookupId !== "number") {
@@ -1471,6 +1487,7 @@ export function ShowDetailScreen() {
       !show ||
       show.mediaType !== "anime" ||
       !isInWatchlist ||
+      isAddingAnimeRef.current ||
       typeof relationRootAnilistId !== "number" ||
       animeFranchiseSettings === undefined
     ) {
@@ -2204,6 +2221,13 @@ export function ShowDetailScreen() {
 
     const payload = buildShowPayload(show);
     const before = { tracking, progress: watchedSeasonProgress };
+    const ticks = seasonWatchedKeys;
+    const counts = episodeWatchCounts;
+    const movieCount = movieWatchCount;
+    statusTurnRef.current += 1;
+    movieTurn.current += 1;
+    setOptimisticTrackingStatus(null);
+    setOptimisticIsInWatchlist(null);
     setTrackingError(null);
     setIsStatusMenuVisible(false);
     selectionFeedback();
@@ -2213,9 +2237,19 @@ export function ShowDetailScreen() {
         label: "Undo",
         failed: "Couldn't bring it back",
         run: async () => {
-          const undone = await libraryChanges.undoRemove({ show: payload }, before);
-          // The episodes come from the server again.
-          if (undone) resetLocalTrackingProgress();
+          // This page still knows which episodes were watched. The rest is loaded once it is saved.
+          isBringingBackRef.current = true;
+          setSeasonWatchedKeys(ticks);
+          setEpisodeWatchCounts(counts);
+          setMovieWatchCount(movieCount);
+          let undone = false;
+          try {
+            undone = await libraryChanges.undoRemove({ show: payload }, before, seasonWatchedKeysRef);
+          } finally {
+            isBringingBackRef.current = false;
+            if (undone) setWatchedKeysLoad((count) => count + 1);
+            else resetLocalTrackingProgress();
+          }
           return undone;
         },
       },
@@ -2328,12 +2362,20 @@ export function ShowDetailScreen() {
     // The status is on screen at once and saved behind it. A new anime is added
     // together with its other seasons first, which takes a moment.
     const isNewAnime = !isInWatchlist && show.mediaType === "anime";
-    if (isNewAnime) {
-      setOptimisticTrackingStatus(nextStatus);
-      setOptimisticIsInWatchlist(true);
-    }
+    const turn = ++statusTurnRef.current;
+    setOptimisticTrackingStatus(isNewAnime ? nextStatus : null);
+    setOptimisticIsInWatchlist(isNewAnime ? true : null);
     try {
-      if (isNewAnime) await addAnimeToWatchlistWithRelations(payload);
+      if (isNewAnime) {
+        isAddingAnimeRef.current = true;
+        try {
+          await addAnimeToWatchlistWithRelations(payload);
+        } finally {
+          isAddingAnimeRef.current = false;
+        }
+        // They picked another status meanwhile, or removed it again. That is what counts.
+        if (turn !== statusTurnRef.current) return true;
+      }
       await libraryChanges.setStatus({
         show: payload,
         status: nextStatus,
@@ -2346,7 +2388,7 @@ export function ShowDetailScreen() {
       showNotice({ message: "Couldn't save the status. Try again." });
       return false;
     } finally {
-      if (isNewAnime) {
+      if (isNewAnime && turn === statusTurnRef.current) {
         setOptimisticTrackingStatus(null);
         setOptimisticIsInWatchlist(null);
       }
@@ -2432,6 +2474,7 @@ export function ShowDetailScreen() {
         episode: episode.episodeNumber,
         runtime: episode.runtime,
         action,
+        watched: action === "toggle" ? !wasWatched : undefined,
       });
       if (action === "rewatch" || !wasWatched) confirmTrackingChange();
 
@@ -4176,7 +4219,7 @@ export function ShowDetailScreen() {
         void loadWatchedKeysForSeason(season.seasonNumber);
       }
     }
-  }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show]);
+  }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show, watchedKeysLoad]);
 
   const cleanedShowTitle = cleanRichText(show?.title) || show?.title || "";
   const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, isDesktop ? 330 : 196, {
