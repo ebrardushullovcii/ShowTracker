@@ -46,15 +46,19 @@ function seasonPremiere(rows, show, catalogue, primary) {
   const total = seasons.reduce((sum, s) => sum + s.episodeCount, 0);
   if (size < 2 || primary?.totalEpisodes !== total) return null;
   const candidates = rows.filter(r => r.season_number === season);
-  const times = candidates.filter(r => r.provider_show_id === "tvmaze:" + show.tvmaze_id);
+  const times = candidates.filter(r => r.provider_show_id === "tvmaze:" + show.tvmaze_id)
+    .sort((a, b) => a.episode_number - b.episode_number);
   const first = times[0];
-  if (times.length !== 1 || first.episode_number !== 1 || first.source_provider !== "tvmaze" ||
-      !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(first.air_date)) return null;
+  if ((times.length !== 1 && times.length !== size) ||
+      times.some((r, i) => r.episode_number !== i + 1 || r.source_provider !== "tvmaze" ||
+        !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(r.air_date) ||
+        Date.parse(r.air_date) !== r.air_timestamp || r.air_timestamp !== first.air_timestamp)) return null;
   const day = first.air_date.slice(0, 10);
-  const batch = candidates.filter(r => r !== first).sort((a, b) => a.episode_number - b.episode_number);
+  const batch = candidates.filter(r => r.source_provider !== "tvmaze").sort((a, b) => a.episode_number - b.episode_number);
+  if (batch.length + times.length !== candidates.length) return null;
   if (batch.length !== size || batch.some((r, i) => r.provider_show_id !== catalogue.providerShowId ||
       r.source_provider !== "tmdb" || r.episode_number !== i + 1 || r.air_date !== day)) return null;
-  return { season, first, start: batch[0].air_timestamp, previous: total - size };
+  return { season, first, start: batch[0].air_timestamp, previous: total - size, size, candidates };
 }
 
 // A provider calendar date is not proof of midnight availability. Prefer
@@ -167,7 +171,7 @@ export function resolveCatalogue(show, evidence, now) {
       ceiling == null && !primary?.completeRegularSeasonHydration) holds.push("unverified-extra");
   if (evidence.holds) holds.push(...evidence.holds);
   return {
-    releasedEpisodes, totalEpisodes, holds, events, aired, future, history,
+    releasedEpisodes, totalEpisodes, holds, events, aired, future, history, batch,
     latestReleased: aired.length ? episodeFromEvent(aired.at(-1)) : undefined,
     nextScheduled: upcoming.length ? episodeFromEvent(upcoming[0]) : undefined,
     upcomingEpisodes: upcoming.map(episodeFromEvent),
@@ -241,7 +245,7 @@ export function projectViewer(viewer, fact, { shadow, now, zone, mode, events, e
     let released = Math.min(fact.releasedEpisodes, fact.totalEpisodes ?? Infinity);
     let latest = fact.latestReleased;
     if (!shadow && fact.timedReleaseAt && now >= fact.timedReleaseAt) {
-      released++;
+      released += fact.timedReleaseCount ?? 1;
       latest = fact.nextScheduled;
     }
     if (shadow) {

@@ -3248,6 +3248,8 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     latestReleased: fact.latestReleased,
     nextScheduled: fact.nextScheduled,
     ...(fact.timedReleaseAt ? { timedReleaseAt: fact.timedReleaseAt } : {}),
+    ...(fact.timedReleaseCount ? { timedReleaseCount: fact.timedReleaseCount } : {}),
+    ...(fact.releasedBatch ? { releasedBatch: fact.releasedBatch } : {}),
     upcomingEpisodes: fact.upcomingEpisodes,
     sourceProvider: fact.sourceProvider,
     reconciledAt: fact.reconciledAt,
@@ -3299,6 +3301,8 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   };
   // Concurrency metadata must not cause a new delta on every detail refresh.
   delete stablePayload.expectedShowVersion;
+  // Supplement a scheduled cache write without re-signalling old seasons.
+  delete stablePayload.releasedBatch;
   delete stablePayload.reconciledAt;
   delete stablePayload.clearStaleEpisodeSignal;
   delete stablePayload.scheduleCacheProviderPrunes;
@@ -4657,11 +4661,10 @@ async function reconcile(db, options = {}) {
     const viewers = rows.map(r => r.item);
     const available = viewers.some(v => v.watched_episodes_count < decision.count);
     const { aligned, ...selection } = decision;
-    const events = aligned ?? fact;
     const selected = {
       ...fact, ...aligned, releasedEpisodes: decision.count, totalEpisodes: decision.total,
-      releaseState: available && events.latestReleased ? "available_now" : events.nextScheduled ? "upcoming" : "caught_up",
     };
+    selected.releaseState = available && selected.latestReleased ? "available_now" : selected.nextScheduled ? "upcoming" : "caught_up";
     const stored = storeFactAndDelta(db, selected, item, Date.now(), {
       viewers, scheduleCacheProviderPrunes: providerResult.scheduleCacheProviderPrunes,
     });
