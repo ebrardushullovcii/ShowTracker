@@ -368,9 +368,16 @@ test("a date-only season drop cannot appear before the timed premiere in after-a
   const split = { ...first, episode_number: 2, air_date: date + "T16:00:00Z",
     air_timestamp: first.air_timestamp + 4 * 3600000 };
   const timed = snapshot(now, 50, [...batch, first, split]);
+  assert.equal(timed.batch, null);
   assert.equal(timed.future.find(r => r.episode_number === 2).air_timestamp, split.air_timestamp);
   const partial = snapshot(now, 50, [...batch.slice(0, 2), first]);
+  assert.equal(partial.batch, null);
   assert.equal(partial.future.find(r => r.episode_number === 2).air_date, date);
+  const allTimed = batch.map(r => ({ ...first, episode_number: r.episode_number }));
+  const midnight = Date.parse(date + "T00:15:00Z");
+  assert.equal(snapshot(midnight, 50, [...batch, ...allTimed]).releasedEpisodes, 50);
+  assert.equal(snapshot(midnight, 60, [...batch, ...allTimed.with(1, split)]).batch, null);
+  assert.equal(snapshot(midnight, 60, [...batch, ...allTimed.with(1, first)]).batch, null);
   assert.equal(batch[1].air_date, date);
 });
 

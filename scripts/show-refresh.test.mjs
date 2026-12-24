@@ -381,3 +381,55 @@ test("a newer schedule invalidates a pending release, even when the total stays 
   assert.equal(show.releasedEpisodes, 50);
   assert.equal(ctx.tables.userShows[0].status, "completed");
 });
+
+test("a verified season publishes once at airtime, with current progress and no early resume", async t => {
+  const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { ctx, nightly, refresh } = fixture(t, { provider: 60 });
+  const { shows, userShows, feedProjections } = ctx.tables;
+  const show = shows[0];
+  Object.assign(show, { tvmazeId: 12, totalEpisodes: 60 });
+  const now = Date.now(), at = now + 3600000;
+  const jobs = [];
+  ctx.scheduler = { runAt: async (time, fn, args) => jobs.push(args) };
+  const episodes = Array.from({ length: 10 }, (_, i) => ({ seasonNumber: 6, episodeNumber: i + 1,
+    airDate: new Date(at).toISOString(), airTimestamp: at }));
+  const schedule = (rows = episodes) => nightly(50, now, {
+    providerIds: { tmdbId: 42, tvmazeId: 12 }, expectedShowVersion: showRefreshVersion(show),
+    timedReleaseAt: at, timedReleaseCount: 10, totalEpisodes: 60, releaseState: "upcoming",
+    latestReleased: undefined, nextScheduled: rows[0], upcomingEpisodes: rows,
+  });
+  const paused = { ...userShows[0], userId: "auto", _id: "auto", status: "paused",
+    watchedEpisodesCount: 20, autoPausedAt: now - day };
+  userShows.push(paused, { ...paused, userId: "manual", _id: "manual", autoPausedAt: undefined });
+  for (const rows of [episodes.slice(0, 9), [...episodes.slice(0, 9), episodes[0]],
+    [...episodes.slice(0, 9), { ...episodes[9], airTimestamp: at + 1000 }]]) {
+    assert.deepEqual((await schedule(rows)).supersededShowIds, ["s"]);
+  }
+  assert.equal(jobs.length, 0);
+  await schedule();
+  await schedule();
+  assert.equal(jobs.length, 1);
+  assert.equal((await refresh()).reason, "superseded");
+  const fire = () => publishTimedEpisode._handler(ctx, jobs[0]);
+  await fire();
+  assert.equal(show.releasedEpisodes, 50);
+  assert.deepEqual(userShows.map(r => r.status), ["completed", "paused", "paused"]);
+  assert.ok(userShows.every(r => !r.newEpisodeSignalAt));
+  paused.watchedEpisodesCount++;
+  t.mock.method(Date, "now", () => at);
+  await fire();
+  assert.equal(show.releasedEpisodes, 60);
+  assert.equal(show.timedReleaseCount, undefined);
+  assert.deepEqual(userShows.map(r => r.status), ["watching", "watching", "paused"]);
+  assert.equal((await home(ctx))[0].remainingEpisodes, 10);
+  assert.equal(feedProjections.find(p => p.userId === "auto").remainingEpisodes, 39);
+  assert.equal(paused.newEpisodeSignalAt, at);
+  const after = structuredClone(ctx.tables);
+  await fire();
+  assert.deepEqual(ctx.tables, after);
+  await nightly(60, at + day, { latestReleased: episodes[9], releasedBatch: episodes,
+    providerIds: { tmdbId: 42, tvmazeId: 12 }, expectedShowVersion: showRefreshVersion(show) });
+  assert.equal(JSON.parse(ctx.tables.scheduleCache[0].episodes).length, 10);
+  assert.deepEqual(ctx.tables.userShows, after.userShows);
+});

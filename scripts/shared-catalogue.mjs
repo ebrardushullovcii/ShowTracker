@@ -2,7 +2,7 @@
 // for version checks, per-viewer progress, status and scheduled publication.
 import { digest, eventDigest } from "./catalogue-capture.mjs";
 import { showInput, resolveCatalogue, viewerHold } from "./release-catalogue.mjs";
-import { findProviderConflicts, getHistoricalReleaseCeiling } from "./schedule-confidence.mjs";
+import { episodeFromEvent, findProviderConflicts, getHistoricalReleaseCeiling } from "./schedule-confidence.mjs";
 
 const fallback = reason => ({ mode: "legacy", reason });
 
@@ -57,6 +57,24 @@ export function selectSharedCatalogue(db, candidates, now, startedAt) {
     const hold = viewerHold(viewer, result);
     if (hold) return fallback(hold);
   }
+  // A complete final season with a single premiere time can cross midnight
+  // as one unit. Do not publish a partial season or replay last season's signal.
+  const { batch } = result;
+  if (batch && batch.previous > 0 && batch.first.air_timestamp > now &&
+      batch.first.air_timestamp <= now + 86400000 &&
+      prior === count && count === batch.previous && count + batch.size === total &&
+      sources.tvmaze?.releasedEpisodes === count &&
+      [count, total].includes(sources.tmdb?.releasedEpisodes) &&
+      batch.candidates.every(r => r.inserted_at >= startedAt) &&
+      result.future.length === batch.size &&
+      result.future.every((r, i) => r.season_number === batch.season &&
+        r.episode_number === i + 1 && r.air_timestamp === batch.first.air_timestamp)) {
+    return { mode: "shared", count, total, prior, changed, aligned: {
+      latestReleased: undefined, nextScheduled: result.nextScheduled,
+      upcomingEpisodes: result.upcomingEpisodes, timedReleaseAt: batch.first.air_timestamp,
+      timedReleaseCount: batch.size,
+    } };
+  }
   // A named episode can cross UTC midnight. When the two fresh listings
   // agree on its identity, hold it back and use the existing publication timer
   // once inside its supported 24-hour window. Never infer a multi-episode drop.
@@ -86,6 +104,18 @@ export function selectSharedCatalogue(db, candidates, now, startedAt) {
       (c.item.remaining_episodes === 0 && c.item.watched_episodes_count < count &&
         count > c.fact.releasedEpisodes && result.latestReleased?.airTimestamp < now - 7 * 86400000))) {
     return fallback("release-boundary");
+  }
+  // On the following import the cache replaces the whole show/day. Sending
+  // only the finale would erase the other episodes from the schedule.
+  if (batch && count === total && fact.latestReleased?.seasonNumber === batch.season &&
+      fact.latestReleased.airTimestamp === batch.first.air_timestamp &&
+      batch.candidates.every(r => r.inserted_at >= startedAt)) {
+    const releasedBatch = result.aired.filter(r => r.season_number === batch.season)
+      .sort((a, b) => a.episode_number - b.episode_number).map(episodeFromEvent);
+    if (releasedBatch.length === batch.size && releasedBatch.every((e, i) =>
+      e.episodeNumber === i + 1 && e.airTimestamp === batch.first.air_timestamp)) {
+      return { mode: "shared", count, total, prior, changed, aligned: { releasedBatch } };
+    }
   }
   return { mode: "shared", count, total, prior, changed };
 }

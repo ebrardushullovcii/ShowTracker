@@ -123,3 +123,62 @@ test("absence of a consistent version prevents shared selection", async t => {
   assert.equal(summary.selected, 0);
   assert.equal(summary.fallback["missing-or-conflicting-match"], 1);
 });
+
+test("the shared job schedules one full returning season for both caught-up and backlog viewers", async t => {
+  const db = new DatabaseSync(":memory:");
+  initDb(db);
+  t.after(() => db.close());
+  const date = "2026-10-01";
+  const time = date + "T12:00:00Z";
+  const seasons = [1, 2].map(season_number => ({ season_number, episode_count: 10 }));
+  const episodes = seasons.flatMap(({ season_number }) => Array.from({ length: 10 }, (_, i) => ({
+    season_number, episode_number: i + 1, name: "Episode " + (i + 1),
+    air_date: season_number === 1 ? "2025-10-01" : date,
+  })));
+  let timed = 10;
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/episodes")) return Response.json(episodes.slice(0, 10 + timed).map(e => ({
+      season: e.season_number, number: e.episode_number, name: e.name,
+      airdate: e.air_date, airstamp: e.air_date + "T12:00:00Z",
+    })));
+    if (path.includes("/season/")) return Response.json({
+      season_number: Number(path.at(-1)),
+      episodes: episodes.filter(e => e.season_number === Number(path.at(-1))),
+    });
+    return Response.json({ id: 123, name: "Batch", status: "Returning Series", number_of_episodes: 20,
+      seasons, last_episode_to_air: episodes.at(-1) });
+  });
+  for (const n of [4, 10]) upsertLibraryItem(db, {
+    userId: "viewer-" + n, showId: "batch", title: "Batch", status: n === 4 ? "paused" : "watching",
+    mediaType: "tv", showVersion: JSON.stringify([1,10,20,2,"returning",null,"tv",123,null,456,null,null,null]),
+    showStatus: "returning", tmdbId: 123, tvmazeId: 456, watchedEpisodesCount: n, totalEpisodes: 20,
+    remainingEpisodes: 10 - n,
+  });
+  for (timed of [10, 1]) {
+    db.exec("DELETE FROM provider_events; DELETE FROM convex_deltas; DELETE FROM release_facts");
+    const result = await reconcile(db, { nowMs: now, fetchProviders: true, capture: captureRun(), shared });
+    assert.equal(result.sharedCatalogue.selected, 1, JSON.stringify(result.sharedCatalogue));
+    const rows = db.prepare("SELECT payload_json FROM convex_deltas").all();
+    assert.equal(rows.length, 1);
+    const delta = JSON.parse(rows[0].payload_json);
+    assert.equal(delta.releasedEpisodes, 10);
+    assert.equal(delta.totalEpisodes, 20);
+    assert.equal(delta.latestReleased, undefined);
+    assert.equal(delta.timedReleaseCount, 10);
+    assert.equal(delta.timedReleaseAt, Date.parse(time));
+    assert.equal(delta.upcomingEpisodes.length, 10);
+    assert.ok(delta.upcomingEpisodes.every((e, i) => e.episodeNumber === i + 1 && e.airTimestamp === Date.parse(time)));
+
+    db.prepare("UPDATE library_items SET remaining_episodes=20-watched_episodes_count, show_version=?")
+      .run(JSON.stringify([2,20,20,2,"returning",null,"tv",123,null,456,null,null,null]));
+    await reconcile(db, { nowMs: now + 86400000, fetchProviders: true, capture: captureRun(), shared });
+    const aired = JSON.parse(db.prepare("SELECT payload_json FROM convex_deltas").get().payload_json);
+    assert.equal(aired.timedReleaseCount, undefined);
+    assert.equal(aired.releasedEpisodes, 20);
+    assert.equal(aired.releasedBatch.length, 10);
+    assert.ok(aired.releasedBatch.every((e, i) => e.episodeNumber === i + 1 && e.airTimestamp === Date.parse(time)));
+    db.prepare("UPDATE library_items SET remaining_episodes=10-watched_episodes_count, show_version=?")
+      .run(JSON.stringify([1,10,20,2,"returning",null,"tv",123,null,456,null,null,null]));
+  }
+});

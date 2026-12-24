@@ -171,6 +171,7 @@ export default defineSchema({
   shows: defineTable({
     confirmedRelease: v.optional(v.object(confirmedReleaseFields)),
     timedReleaseAt: v.optional(v.number()),
+    timedReleaseCount: v.optional(v.number()),
     releaseCorrectionCursor: v.optional(v.union(v.string(), v.null())),
     releaseCorrectionDone: v.optional(v.boolean()),
     tmdbId: v.optional(v.number()),

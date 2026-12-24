@@ -99,6 +99,7 @@ const scheduleCacheProviderPruneValidator = v.object({
 
 const releaseDeltaValidator = v.object({
   timedReleaseAt: v.optional(v.number()),
+  timedReleaseCount: v.optional(v.number()),
   expectedShowVersion: v.optional(v.string()),
   showId: v.optional(v.id("shows")),
   canonicalKey: v.string(),
@@ -110,6 +111,7 @@ const releaseDeltaValidator = v.object({
   releasedEpisodes: v.optional(v.number()),
   totalEpisodes: v.optional(v.number()),
   latestReleased: v.optional(episodeFactValidator),
+  releasedBatch: v.optional(v.array(episodeFactValidator)),
   nextScheduled: v.optional(episodeFactValidator),
   upcomingEpisodes: v.optional(v.array(episodeFactValidator)),
   clearStaleEpisodeSignal: v.optional(v.boolean()),
@@ -1446,6 +1448,7 @@ async function upsertScheduleCacheEntry(
       airDate?: string;
     };
     totalEpisodes?: number;
+    releasedBatch?: Infer<typeof episodeFactValidator>[];
     nextScheduled?: {
       seasonNumber: number;
       episodeNumber: number;
@@ -1475,7 +1478,7 @@ async function upsertScheduleCacheEntry(
       : delta.nextScheduled
         ? [delta.nextScheduled]
         : [];
-  const facts = [delta.latestReleased, ...upcomingFacts].filter(
+  const facts = [delta.latestReleased, ...(delta.releasedBatch ?? []), ...upcomingFacts].filter(
     (fact): fact is {
       seasonNumber: number;
       episodeNumber: number;
@@ -2293,12 +2296,16 @@ export const publishTimedEpisode = internalMutation({
         show.timedReleaseAt > now || showRefreshVersion(show) !== version ||
         show.releasedEpisodes == null || show.totalEpisodes == null ||
         show.releasedEpisodes >= show.totalEpisodes) return;
+    const size = show.timedReleaseCount ?? 1;
+    const releasedEpisodes = show.releasedEpisodes + size;
+    if (show.timedReleaseCount !== undefined &&
+        (releasedEpisodes !== show.totalEpisodes || episode.episodeNumber !== size)) return;
     await applyDeltas(ctx, {
       runId: "airtime", generatedAt: now, deltas: [{
         showId, expectedShowVersion: version, canonicalKey: "tmdb:tv:" + show.tmdbId,
         mediaType: "tv", title: show.title, matchConfidence: "direct_id",
         providerIds: { tmdbId: show.tmdbId, tvmazeId: show.tvmazeId },
-        releasedEpisodes: show.releasedEpisodes + 1, totalEpisodes: show.totalEpisodes,
+        releasedEpisodes, totalEpisodes: show.totalEpisodes,
         latestReleased: episode, releaseState: "available_now", reconciledAt: now,
       }],
     }, true);
@@ -2357,16 +2364,24 @@ async function applyDeltas(ctx: MutationCtx, args: {
 
       // Reject inconsistent evidence before touching the cache. As with a
       // stale detail response, skip just this show and preserve its schedule.
-      if (delta.timedReleaseAt !== undefined) {
+      if (delta.timedReleaseAt !== undefined || delta.timedReleaseCount !== undefined) {
         const at = delta.timedReleaseAt;
         const episode = delta.nextScheduled;
         const count = delta.releasedEpisodes;
-        if (!show || episode?.airTimestamp !== at || !episode.airDate || Date.parse(episode.airDate) !== at ||
+        const size = delta.timedReleaseCount;
+        if (!show || at === undefined || episode?.airTimestamp !== at || !episode.airDate || Date.parse(episode.airDate) !== at ||
             delta.matchConfidence !== "direct_id" || !delta.expectedShowVersion ||
             show.mediaType !== "tv" || !show.tmdbId || show.tmdbId !== delta.providerIds.tmdbId ||
             !show.tvmazeId || show.tvmazeId !== delta.providerIds.tvmazeId ||
             count == null || !Number.isSafeInteger(count) || count < 1 || delta.totalEpisodes == null ||
             count >= delta.totalEpisodes || (show.releasedEpisodes ?? 0) > count + 1 ||
+            (size !== undefined && (!Number.isSafeInteger(size) || size < 2 ||
+              show.releasedEpisodes !== count || count + size !== delta.totalEpisodes ||
+              delta.latestReleased !== undefined || episode.episodeNumber !== 1 ||
+              !Number.isSafeInteger(episode.seasonNumber) || episode.seasonNumber < 1 ||
+              delta.upcomingEpisodes?.length !== size ||
+              delta.upcomingEpisodes.some((e, i) => e.seasonNumber !== episode.seasonNumber ||
+                e.episodeNumber !== i + 1 || e.airTimestamp !== at || !e.airDate || Date.parse(e.airDate) !== at))) ||
             confirmedReleaseFloor(count, delta.totalEpisodes, show.confirmedRelease) !== count ||
             at > Date.now() + 86400000 || at < Date.now() - 86400000) {
           if (show) result.supersededShowIds.push(show._id);
@@ -2435,6 +2450,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
 
       const catalogueChanged = Object.keys(showPatch).length > 0;
       setChangedField(showPatch, show, "timedReleaseAt", delta.timedReleaseAt);
+      setChangedField(showPatch, show, "timedReleaseCount", delta.timedReleaseCount);
       if (Object.keys(showPatch).length > 0) {
         if (catalogueChanged) showPatch.lastUpdated = Math.max(show.lastUpdated ?? 0, delta.reconciledAt);
         await ctx.db.patch(show._id, showPatch);
@@ -2445,7 +2461,8 @@ async function applyDeltas(ctx: MutationCtx, args: {
       const patchedShow = { ...show, ...showPatch };
       if (delta.timedReleaseAt !== undefined && delta.nextScheduled && Object.keys(showPatch).length) {
         await ctx.scheduler.runAt(delta.timedReleaseAt, internal.scheduleConfidence.publishTimedEpisode, {
-          showId: show._id, version: showRefreshVersion(patchedShow), episode: delta.nextScheduled,
+          showId: show._id, version: showRefreshVersion(patchedShow),
+          episode: delta.timedReleaseCount ? delta.upcomingEpisodes![delta.timedReleaseCount - 1] : delta.nextScheduled,
         });
       }
       const shouldRepairTrackingAggregates =

@@ -4315,7 +4315,7 @@ export const upsertShowByInternalId = internalMutation({
     const payload = buildShowPatch(args.show, existing);
     if (existing.timedReleaseAt) {
       // A newer detail result can withdraw the episode (e.g. postponement).
-      await ctx.db.patch(args.showId, { ...payload, timedReleaseAt: undefined });
+      await ctx.db.patch(args.showId, { ...payload, timedReleaseAt: undefined, timedReleaseCount: undefined });
       return args.showId;
     }
     await ctx.db.patch(args.showId, payload);
