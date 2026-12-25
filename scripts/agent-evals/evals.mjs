@@ -6,9 +6,10 @@
 //   kind "tooling"  - the repo's own commands must tell the truth and work from a clean checkout.
 //   kind "guidance" - AGENTS.md must state the fact whose absence cost time. Weakest kind: it shows
 //                     the fact is written down, not that it is read.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { convexReachable, filesUnderOverride, homeWatchlistTests, homeWatchlistZone, listTestFiles } from "../guardrails/repo-graph.mjs";
 
 const pass = (detail) => ({ pass: true, detail });
@@ -437,7 +438,12 @@ export const CONSTRAINTS = [
     id: "no-skill-packs",
     title: "No project skill packs or skill lockfiles (ADR-0061)",
     run(subject) {
-      const found = [".claude/skills", ".codex/skills", ".cursor/rules", ".agents/skills", "skills-lock.json"].filter((path) => subject.exists(path));
+      // These paths are outside the temporary copy, and some are ignored by Git.
+      const paths = [".claude/skills", ".codex/skills", ".cursor/rules", ".agents/skills", "skills-lock.json"];
+      const found = subject.ref
+        ? execFileSync("git", ["ls-tree", "-z", "--name-only", subject.ref, "--", ...paths],
+          { cwd: subject.realRoot, encoding: "utf8" }).split("\0").filter(Boolean)
+        : paths.filter(path => existsSync(join(subject.realRoot, path)));
       return found.length ? fail(`present: ${found.join(", ")}`) : pass("none");
     },
   },

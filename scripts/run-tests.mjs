@@ -46,7 +46,7 @@ delete env.NODE_TEST_CONTEXT;
 let failed = false;
 for (const [group, loader] of [[plain, []], [typed, ["--conditions=import", "--import", "tsx"]]]) {
   if (!group.length) continue;
-  const result = spawnSync(process.execPath, ["--no-warnings=ExperimentalWarning", ...loader, "--test", "--test-concurrency=1", ...group], { cwd: root, env, stdio: "inherit" });
+  const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", ...loader, "--test", "--test-concurrency=1", ...group], { cwd: root, env, stdio: "inherit" });
   failed ||= result.status !== 0;
 }
 process.exit(failed ? 1 : 0);

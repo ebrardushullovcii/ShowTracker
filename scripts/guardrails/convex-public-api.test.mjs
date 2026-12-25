@@ -17,7 +17,7 @@ test("caller history follows the branch point even when main gains new callers",
   const commit = snapshot => {
     writeFileSync(join(root, CONTRACT_FILE), JSON.stringify(snapshot));
     git("add", CONTRACT_FILE);
-    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "snapshot");
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "snapshot");
   };
   git("init", "-q", "-b", "main");
   mkdirSync(join(root, dirname(CONTRACT_FILE)), { recursive: true });
