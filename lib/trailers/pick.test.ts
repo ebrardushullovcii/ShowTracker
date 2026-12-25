@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isYoutubeKey, rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "@/lib/trailers/pick";
+import { isYoutubeKey, rankTrailerVideos, youtubeSearchUrl, youtubeWatchUrl, type TrailerVideoSource } from "@/lib/trailers/pick";
 
 let serial = 0;
 function video(overrides: Partial<TrailerVideoSource> & { name: string }): TrailerVideoSource {
@@ -116,6 +116,13 @@ test("a video listed twice appears once, and a missing name gets a plain label",
 
 test("the YouTube link opens the same video", () => {
   assert.equal(youtubeWatchUrl("xe_5-NJqp_8"), "https://www.youtube.com/watch?v=xe_5-NJqp_8");
+});
+
+test("a trailer that is gone from YouTube is looked up by title instead", () => {
+  assert.equal(
+    youtubeSearchUrl("Dune: Part Two"),
+    "https://www.youtube.com/results?search_query=Dune%3A%20Part%20Two%20trailer"
+  );
 });
 
 test("fan-made videos are never a title's trailer, even when nothing else is there", () => {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { profileLinkForIphone } from "@/lib/profile-link";
-import { youtubeSearchUrl } from "@/lib/trailers/pick";
 
 test("a link to the Profile tab opens the Profile page on iPhone, in every form a link can arrive in", () => {
   assert.equal(profileLinkForIphone("/profile"), "/account");
@@ -30,11 +29,4 @@ test("every other link is left exactly as it arrived", () => {
   ]) {
     assert.equal(profileLinkForIphone(path), path);
   }
-});
-
-test("a trailer that is gone from YouTube is looked up by title instead", () => {
-  assert.equal(
-    youtubeSearchUrl("Dune: Part Two"),
-    "https://www.youtube.com/results?search_query=Dune%3A%20Part%20Two%20trailer"
-  );
 });
