@@ -56,7 +56,7 @@
     "test:profile-stats": "playwright test scripts/profile-stats.spec.mjs --workers=1 --output=artifacts/profile-stats",
     "test:account-deletion": "node --conditions=import --import tsx --test scripts/account-deletion.test.mjs",
     "test:account-approval": "node --conditions=import --import tsx --test scripts/account-approval.test.mjs",
-    "test:search": "tsx --test --test-concurrency=2 lib/search/collect.test.ts lib/api/anilist.test.ts",
+    "test:search": "tsx --test --test-concurrency=2 lib/search/collect.test.ts lib/api/anilist.test.ts lib/api/cache.test.ts",
     "test:trailers": "tsx --test --test-concurrency=2 lib/trailers/pick.test.ts lib/trailers/feed.test.ts lib/trailers/personal.test.ts lib/trailers/returning.test.ts lib/trailers/player.test.ts lib/trailers/stage.test.ts lib/trailers/taps.test.ts lib/trailers/clear-away.test.ts lib/trailers/landing.test.ts lib/trailers/sound.test.ts lib/profile-link.test.ts",
     "test:tv-time-import": "tsx --test --test-concurrency=2 lib/metadata-utils.test.ts lib/import/tv-time-gdpr.test.ts lib/import/gdpr-resolver.test.ts lib/import/provider-runtime.test.ts lib/import/episode-merge.test.ts lib/tracking/history-aggregates.test.ts",
     "ui:inspect:open": "npx playwright open http://localhost:8081",
