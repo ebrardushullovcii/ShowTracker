@@ -12,6 +12,7 @@ import { findUnloadedRailSeason } from "@/lib/tracking/rail-season";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +29,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Link, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
-import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useAction, useConvex, useConvexAuth, useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
 import { ScreenWrapper } from "@/components/ScreenWrapper";
@@ -100,6 +101,7 @@ import type {
 } from "@/lib/api/types";
 import type { UserTrackingStatus } from "@/lib/filters/tracking-filters";
 import { createShowRouteId, parseShowRouteId } from "@/lib/show-route";
+import { findPreviousUnwatchedEpisodes, loadSeasonKeysTogether } from "@/lib/show-seasons";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import { isTrackingStatusSelectionUnchanged } from "@/lib/watching-with-others";
 import { Ionicons } from "@expo/vector-icons";
@@ -882,6 +884,7 @@ export function ShowDetailScreen() {
   const widthRef = useRef(width);
   const expandedSeasonsRef = useRef(expandedSeasons);
   const seasonWatchedKeysRef = useRef(seasonWatchedKeys);
+  const pendingOverridesRef = useRef(pendingOverrides);
   const seasonWatchedKeyErrorsRef = useRef(seasonWatchedKeyErrors);
   const loadingSeasonsRef = useRef<Set<number>>(new Set());
   const inFlightSeasonsRef = useRef<Set<string>>(new Set());
@@ -918,7 +921,7 @@ export function ShowDetailScreen() {
   }, []);
 
   // While a title is being brought back, the server would still say that nothing was watched.
-  const isBringingBackRef = useRef(false);
+  const bringingBackRef = useRef<Promise<boolean> | null>(null);
   const [watchedKeysLoad, setWatchedKeysLoad] = useState(0);
   const reloadLocalTrackingProgress = useCallback(() => {
     resetLocalTrackingProgress();
@@ -938,6 +941,7 @@ export function ShowDetailScreen() {
   const addAnimeToWatchlistWithRelations = useAction(
     api.shows.addAnimeToWatchlistWithRelations
   );
+  const convex = useConvex();
   const getWatchedEpisodesForSeasonAction = useAction(
     api.shows.getWatchedEpisodesForSeasonAction
   );
@@ -1283,9 +1287,10 @@ export function ShowDetailScreen() {
     expandedSeasonsRef.current = expandedSeasons;
   }, [expandedSeasons]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     seasonWatchedKeysRef.current = seasonWatchedKeys;
-  }, [seasonWatchedKeys]);
+    pendingOverridesRef.current = pendingOverrides;
+  }, [seasonWatchedKeys, pendingOverrides]);
 
   useEffect(() => {
     seasonWatchedKeyErrorsRef.current = seasonWatchedKeyErrors;
@@ -1311,7 +1316,7 @@ export function ShowDetailScreen() {
         return;
       }
       const inFlightKey = `watched:${seasonNumber}`;
-      if (isBringingBackRef.current) return;
+      if (bringingBackRef.current) return;
       if (seasonWatchedKeysRef.current[seasonNumber]) return;
       if (loadingSeasonsRef.current.has(seasonNumber)) return;
       if (inFlightSeasonsRef.current.has(inFlightKey)) return;
@@ -2175,15 +2180,16 @@ export function ShowDetailScreen() {
         failed: "Couldn't bring it back",
         run: async () => {
           // This page still knows which episodes were watched. The rest is loaded once it is saved.
-          isBringingBackRef.current = true;
+          seasonLoadGenerationRef.current += 1;
           setSeasonWatchedKeys(ticks);
           setEpisodeWatchCounts(counts);
           setMovieWatchCount(movieCount);
           let undone = false;
           try {
-            undone = await libraryChanges.undoRemove({ show: payload }, before, seasonWatchedKeysRef);
+            bringingBackRef.current = libraryChanges.undoRemove({ show: payload }, before, seasonWatchedKeysRef);
+            undone = await bringingBackRef.current;
           } finally {
-            isBringingBackRef.current = false;
+            bringingBackRef.current = null;
             if (undone) setWatchedKeysLoad((count) => count + 1);
             else resetLocalTrackingProgress();
           }
@@ -2604,100 +2610,45 @@ export function ShowDetailScreen() {
 
   const getPreviousUnwatchedEpisodes = useCallback(
     async (targetEpisode: NormalizedEpisode) => {
-      const priorEpisodes: NormalizedEpisode[] = [];
-      const knownWatchedKeys = new Set(watchedEpisodeKeys);
+      const generation = seasonLoadGenerationRef.current;
       const relevantSeasons = seasons
         .filter((season) => season.seasonNumber <= targetEpisode.seasonNumber)
         .sort((a, b) => a.seasonNumber - b.seasonNumber);
 
-      for (const season of relevantSeasons) {
-        let seasonKeys = seasonWatchedKeysRef.current[season.seasonNumber];
-        if (
-          !seasonKeys &&
-          trackingArgs !== "skip" &&
-          getWatchedEpisodesForSeasonAction &&
-          isInWatchlist
-        ) {
-          const loadedKeys = await getWatchedEpisodesForSeasonAction({
-            ...trackingArgs,
-            season: season.seasonNumber,
-          });
-          seasonKeys = new Set(loadedKeys);
-          setSeasonWatchedKeys((prev) => {
-            if (prev[season.seasonNumber]) {
-              return prev;
-            }
+      // During Undo the server can still return the empty, removed library.
+      if (bringingBackRef.current && !(await bringingBackRef.current.catch(() => false))) return null;
+      const loaded = trackingArgs !== "skip" && isInWatchlist
+        ? await loadSeasonKeysTogether({
+            seasons: relevantSeasons
+              .map((season) => season.seasonNumber)
+              .filter((number) => !seasonWatchedKeysRef.current[number]),
+            askTogether: (numbers) =>
+              convex.query(api.shows.getWatchedEpisodesForSeasons, { ...trackingArgs, seasons: numbers }),
+            askOne: (season) => getWatchedEpisodesForSeasonAction({ ...trackingArgs, season }),
+          })
+        : new Map<number, Set<string>>();
 
-            return {
-              ...prev,
-              [season.seasonNumber]: seasonKeys,
-            };
-          });
-        }
-
-        if (seasonKeys) {
-          for (const key of seasonKeys) {
-            knownWatchedKeys.add(key);
-          }
-        }
-
-        for (const [key, isWatched] of Object.entries(pendingOverrides)) {
-          if (isWatched) {
-            knownWatchedKeys.add(key);
-          } else {
-            knownWatchedKeys.delete(key);
-          }
-        }
-
-        if (
-          season.seasonNumber < targetEpisode.seasonNumber &&
-          typeof season.episodeCount === "number" &&
-          season.episodeCount > 0 &&
-          countWatchedEpisodesForSeason(season.seasonNumber, knownWatchedKeys) >= season.episodeCount
-        ) {
-          continue;
-        }
-
-        const seasonEpisodes =
-          season.seasonNumber === targetEpisode.seasonNumber && season.episodes?.length
-            ? season.episodes
-            : await resolveSeasonEpisodes(season);
-        if (!seasonEpisodes?.length) {
-          continue;
-        }
-
-        for (const episode of seasonEpisodes) {
-          if (!isEpisodeReleased(episode.airDate)) {
-            continue;
-          }
-
-          const isEarlierSeason = season.seasonNumber < targetEpisode.seasonNumber;
-          const isEarlierEpisode =
-            season.seasonNumber === targetEpisode.seasonNumber &&
-            episode.episodeNumber < targetEpisode.episodeNumber;
-
-          if (!isEarlierSeason && !isEarlierEpisode) {
-            continue;
-          }
-
-          const key = `${episode.seasonNumber}:${episode.episodeNumber}`;
-          if (!knownWatchedKeys.has(key)) {
-            priorEpisodes.push(episode);
-          }
-        }
+      if (generation !== seasonLoadGenerationRef.current || bringingBackRef.current) return null;
+      if (loaded.size) {
+        setSeasonWatchedKeys((prev) => {
+          const next = { ...prev };
+          for (const [number, keys] of loaded) next[number] ??= keys;
+          return next;
+        });
       }
 
-      return priorEpisodes;
+      const prior = await findPreviousUnwatchedEpisodes({
+        seasons: relevantSeasons,
+        target: targetEpisode,
+        loaded,
+        currentKeys: () => seasonWatchedKeysRef.current,
+        pendingOverrides: () => pendingOverridesRef.current,
+        resolveSeasonEpisodes,
+        isReleased: (episode) => isEpisodeReleased(episode.airDate),
+      });
+      return generation === seasonLoadGenerationRef.current && !bringingBackRef.current ? prior : null;
     },
-    [
-      getWatchedEpisodesForSeasonAction,
-      isInWatchlist,
-      pendingOverrides,
-      resolveSeasonEpisodes,
-      seasons,
-      trackingArgs,
-      watchedEpisodeKeys,
-    ]
+    [convex, getWatchedEpisodesForSeasonAction, isInWatchlist, resolveSeasonEpisodes, seasons, trackingArgs]
   );
 
   // Loaded seasons count exact keys; later seasons that are not loaded use their progress counts.
@@ -2750,6 +2701,7 @@ export function ShowDetailScreen() {
     }
 
     const missingPreviousEpisodes = await getPreviousUnwatchedEpisodes(episode);
+    if (!missingPreviousEpisodes) return;
     if (missingPreviousEpisodes.length > 0) {
       const seasonJustCompletedWithBackfill = isSeasonCompletedWithBackfill(
         releasedEpisodes,

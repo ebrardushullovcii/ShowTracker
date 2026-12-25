@@ -330,6 +330,11 @@
       "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"season":"number","tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
       "returns": ["string"]
     },
+    "shows.getWatchedEpisodesForSeasons": {
+      "kind": "query", "calledBy": ["app 0.1.11"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"seasons":["number"],"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": [{"keys":["string"],"season":"number"}]
+    },
     "shows.getWatchedSeasonProgress": {
       "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
       "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},

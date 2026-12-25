@@ -9747,6 +9747,42 @@ export const getWatchedEpisodesForSeasonAction = action({
   },
 });
 
+const WATCHED_SEASONS_PER_CALL = 50;
+
+// Match the single-season query's row order and duplicates, even for legacy
+// seasons that cannot be represented by the compact episode ranges.
+export const getWatchedEpisodesForSeasons = query({
+  args: {
+    ...showLookupInput,
+    seasons: v.array(v.number()),
+  },
+  returns: v.array(v.object({ season: v.number(), keys: v.array(v.string()) })),
+  handler: async (ctx, { seasons: requested, ...lookup }) => {
+    const userId = await getCurrentUserId(ctx);
+    const seasons = Array.from(new Set(requested));
+    if (seasons.length > WATCHED_SEASONS_PER_CALL) {
+      throw new Error(`Ask for at most ${WATCHED_SEASONS_PER_CALL} seasons at a time.`);
+    }
+
+    const show = hasLookupArgs(lookup) ? await findShowByLookup(ctx, lookup) : null;
+    if (!show) {
+      return seasons.map((season) => ({ season, keys: [] as string[] }));
+    }
+
+    return await Promise.all(
+      seasons.map(async (season) => {
+        const watchedEpisodes = await ctx.db
+          .query("watchedEpisodes")
+          .withIndex("by_user_show_season_episode", (q) =>
+            q.eq("userId", userId).eq("showId", show._id).eq("season", season)
+          )
+          .collect();
+        return { season, keys: watchedEpisodes.map((entry) => `${entry.season}:${entry.episode}`) };
+      })
+    );
+  },
+});
+
 // Migration: Backfill titleLower for existing shows that don't have it
 export const backfillTitleLower = internalMutation({
   args: {
