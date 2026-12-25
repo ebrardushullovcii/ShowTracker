@@ -9118,6 +9118,26 @@ export const getMovieWatchHistory = query({
   },
 });
 
+/**
+ * Whether a tracking row's totals rule out any rewatch. Both are counted over every
+ * history row of the show whenever one of them changes: all watches, and the episodes
+ * they belong to. A row counts at least once, so the two are equal only when each row
+ * counts exactly once. Rows from before these totals existed do not say.
+ */
+function hasNoRewatchInSummary(
+  userShow: Pick<Doc<"userShows">, "watchedHistoryEpisodesCount" | "watchedHistoryTotalCount">
+) {
+  const episodes = userShow.watchedHistoryEpisodesCount;
+  const watches = userShow.watchedHistoryTotalCount;
+  return (
+    typeof episodes === "number" &&
+    typeof watches === "number" &&
+    Number.isInteger(episodes) &&
+    episodes >= 0 &&
+    watches === episodes
+  );
+}
+
 // Get rewatch counts for a show. Count 1 is visually equivalent to no count.
 export const getEpisodeWatchCounts = query({
   args: showLookupInput,
@@ -9130,6 +9150,16 @@ export const getEpisodeWatchCounts = query({
 
     const show = await findShowByLookup(ctx, args);
     if (!show) {
+      return [];
+    }
+
+    // Most shows have no rewatch at all, and the tracking row can say so by itself.
+    // The history rows are read only where it cannot.
+    const trackingRows = await ctx.db
+      .query("userShows")
+      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
+      .take(2);
+    if (trackingRows.length === 1 && hasNoRewatchInSummary(trackingRows[0])) {
       return [];
     }
 
