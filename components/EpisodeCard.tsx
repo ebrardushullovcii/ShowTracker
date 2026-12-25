@@ -3,8 +3,6 @@ import { Pressable, View, Text, Image, Platform } from "react-native";
 import { BrandLoader } from "@/components/BrandLoader";
 import { toEpisodeThumbUrl } from "./episode-thumb";
 
-export { toEpisodeThumbUrl };
-
 interface EpisodeAvailability {
   isReleased: boolean;
   dateLabel: string;

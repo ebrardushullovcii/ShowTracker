@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NormalizedSeason } from "./api/types";
+import { isSeasonCompletedWithBackfill } from "./show-detail-helpers";
 import { findPreviousUnwatchedEpisodes, loadSeasonKeysTogether } from "./show-seasons";
 
 const keysFor = (season: number) => season % 3 ? [`${season}:1`, `${season}:1`, `${season}:4`] : [];
@@ -50,7 +51,7 @@ test("catch-up uses restored keys over stale server results and applies pending 
   const current = { 0: new Set(["0:1", "0:2", "0:3"]), 1: new Set(["1:2"]) };
   const overrides = { "0:1": false, "0:3": true, "1:1": true, "1:3": true, "2:1": false, "2:2": true };
   const calls: number[] = [];
-  const prior = await findPreviousUnwatchedEpisodes({
+  const { prior, watchedKeys, targetAlreadyWatched } = await findPreviousUnwatchedEpisodes({
     seasons: [{ seasonNumber: 0, episodeCount: 3 }, { seasonNumber: 1, episodeCount: 3 },
       { seasonNumber: 2, episodes: episodes(2) }],
     target: episode(2, 3),
@@ -62,6 +63,9 @@ test("catch-up uses restored keys over stale server results and applies pending 
   });
   assert.deepEqual(calls, [0]);
   assert.deepEqual(prior.map(e => e.id), ["0:1", "2:1"]);
+  assert.equal(targetAlreadyWatched, false);
+  assert.equal(watchedKeys.has("2:2"), true);
+  assert.equal(watchedKeys.has("2:1"), false);
 });
 
 test("an Undo and re-watch during a sequential provider lookup revise even previously skipped seasons", async () => {
@@ -69,7 +73,7 @@ test("an Undo and re-watch during a sequential provider lookup revise even previ
   let overrides: Record<string, boolean> = { "1:1": false };
   const calls: number[] = [];
   let inFlight = 0;
-  const prior = await findPreviousUnwatchedEpisodes({
+  const { prior } = await findPreviousUnwatchedEpisodes({
     seasons: [0, 1, 2, 3].map(seasonNumber => ({ seasonNumber, episodeCount: 3 })),
     target: episode(3, 2),
     loaded: new Map([[0, new Set(["0:1", "0:2", "0:3"])], [1, new Set(["1:1"])]]),
@@ -92,6 +96,75 @@ test("an Undo and re-watch during a sequential provider lookup revise even previ
   assert.deepEqual(prior.map(e => e.id), ["0:2", "2:3"]);
 });
 
+test("catch-up completion uses the same final watched snapshot when watches or unwatches land mid-lookup", async () => {
+  const s2Released = [episode(2, 1), episode(2, 2), episode(2, 3)];
+
+  // False-negative case: S2E1 becomes watched during S1 lookup while tapping S2E3.
+  {
+    let overrides: Record<string, boolean> = {};
+    const result = await findPreviousUnwatchedEpisodes({
+      seasons: [{ seasonNumber: 1, episodeCount: 3 }, { seasonNumber: 2, episodes: s2Released }],
+      target: episode(2, 3),
+      loaded: new Map([[1, new Set(["1:1", "1:2"])], [2, new Set<string>()]]),
+      currentKeys: () => ({}),
+      pendingOverrides: () => overrides,
+      resolveSeasonEpisodes: async (season) => {
+        await Promise.resolve();
+        if (season.seasonNumber === 1) overrides = { "2:1": true };
+        return episodes(season.seasonNumber);
+      },
+      isReleased: (e) => e.episodeNumber <= 3,
+    });
+    assert.deepEqual(result.prior.map((e) => e.id), ["1:3", "2:2"]);
+    assert.equal(
+      isSeasonCompletedWithBackfill(s2Released, "2:3", result.watchedKeys, result.prior),
+      true
+    );
+  }
+
+  // False-positive case: S2E3 becomes unwatched during S1 lookup while tapping S2E2.
+  {
+    let overrides: Record<string, boolean> = {};
+    const result = await findPreviousUnwatchedEpisodes({
+      seasons: [{ seasonNumber: 1, episodeCount: 3 }, { seasonNumber: 2, episodes: s2Released }],
+      target: episode(2, 2),
+      loaded: new Map([[1, new Set(["1:1", "1:2"])], [2, new Set(["2:3"])]]),
+      currentKeys: () => ({}),
+      pendingOverrides: () => overrides,
+      resolveSeasonEpisodes: async (season) => {
+        await Promise.resolve();
+        if (season.seasonNumber === 1) overrides = { "2:3": false };
+        return episodes(season.seasonNumber);
+      },
+      isReleased: (e) => e.episodeNumber <= 3,
+    });
+    assert.deepEqual(result.prior.map((e) => e.id), ["1:3", "2:1"]);
+    assert.equal(
+      isSeasonCompletedWithBackfill(s2Released, "2:2", result.watchedKeys, result.prior),
+      false
+    );
+  }
+
+  // Target revalidation: target itself becomes watched during lookup.
+  {
+    let overrides: Record<string, boolean> = {};
+    const result = await findPreviousUnwatchedEpisodes({
+      seasons: [{ seasonNumber: 1, episodeCount: 3 }, { seasonNumber: 2, episodes: s2Released }],
+      target: episode(2, 2),
+      loaded: new Map([[1, new Set(["1:1", "1:2"])], [2, new Set<string>()]]),
+      currentKeys: () => ({}),
+      pendingOverrides: () => overrides,
+      resolveSeasonEpisodes: async (season) => {
+        await Promise.resolve();
+        if (season.seasonNumber === 1) overrides = { "2:2": true };
+        return episodes(season.seasonNumber);
+      },
+      isReleased: (e) => e.episodeNumber <= 3,
+    });
+    assert.equal(result.targetAlreadyWatched, true);
+  }
+});
+
 test("catch-up agrees with per-season watched sets for every watch and override combination", async () => {
   const seasons: NormalizedSeason[] = [{ seasonNumber: 1, episodeCount: 3 }, { seasonNumber: 2 }];
   const earlier = [...episodes(1).slice(0, 3), episode(2, 1)];
@@ -106,7 +179,7 @@ test("catch-up agrees with per-season watched sets for every watch and override 
         if (value) overrides[e.id] = value === 2;
       });
       const current = {};
-      const prior = await findPreviousUnwatchedEpisodes({
+      const { prior } = await findPreviousUnwatchedEpisodes({
         seasons, loaded, target: episode(2, 2),
         currentKeys: () => current, pendingOverrides: () => overrides,
         resolveSeasonEpisodes: async season => episodes(season.seasonNumber),

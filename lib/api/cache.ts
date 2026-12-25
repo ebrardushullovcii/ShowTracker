@@ -34,7 +34,7 @@ export function getCached<T>(key: string): T | undefined {
 export function setCached<T>(key: string, value: T, ttlMs: number) {
   const now = Date.now();
   cache.set(key, { value, expiresAt: now + ttlMs });
-  if (now >= sweepAt) {
+  if (now >= sweepAt || sweepAt - now > SWEEP_EVERY_MS) {
     sweepAt = now + SWEEP_EVERY_MS;
     dropExpired(now);
   }

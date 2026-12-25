@@ -25,6 +25,12 @@ export async function loadSeasonKeysTogether(options: {
   return loaded;
 }
 
+export type PreviousUnwatchedResult = {
+  prior: NormalizedEpisode[];
+  watchedKeys: Set<string>;
+  targetAlreadyWatched: boolean;
+};
+
 export async function findPreviousUnwatchedEpisodes(options: {
   seasons: NormalizedSeason[];
   target: NormalizedEpisode;
@@ -33,8 +39,9 @@ export async function findPreviousUnwatchedEpisodes(options: {
   pendingOverrides: () => Record<string, boolean>;
   resolveSeasonEpisodes: (season: NormalizedSeason) => Promise<NormalizedEpisode[] | null>;
   isReleased: (episode: NormalizedEpisode) => boolean;
-}) {
+}): Promise<PreviousUnwatchedResult> {
   const { seasons, target, loaded } = options;
+  const targetKey = `${target.seasonNumber}:${target.episodeNumber}`;
   const resolved = new Map<NormalizedSeason, NormalizedEpisode[]>();
   // A watch or Undo can land during either lookup. Recheck skipped seasons
   // against the latest state, reusing all provider results already resolved.
@@ -84,6 +91,12 @@ export async function findPreviousUnwatchedEpisodes(options: {
         }
       }
     }
-    if (!didResolve || (current === options.currentKeys() && overrides === options.pendingOverrides())) return prior;
+    if (!didResolve || (current === options.currentKeys() && overrides === options.pendingOverrides())) {
+      return {
+        prior,
+        watchedKeys: watched,
+        targetAlreadyWatched: watched.has(targetKey),
+      };
+    }
   }
 }

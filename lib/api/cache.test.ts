@@ -163,3 +163,19 @@ test("a tidy takes only what has run out, to the millisecond", () => {
     assert.equal(getCached("runs out as the tidy comes"), undefined);
   });
 });
+
+test("a large backward clock jump does not postpone future sweeps", () => {
+  withClock((clock) => {
+    setCached("future-clock", 1, MINUTE);
+    // Jump the system clock back by 2 hours.
+    clock.now -= 2 * 60 * MINUTE;
+    setCached("short", "old", 1000);
+    clock.now += 2000;
+    setCached("trigger", "fresh", MINUTE);
+    assert.equal(getCached("short"), undefined);
+    // A write after the minute interval sweeps the expired entry instead of waiting 2 hours.
+    clock.now += MINUTE;
+    setCached("after-minute", "fresh2", MINUTE);
+    assert.equal(cachedEntryCount(), 3);
+  });
+});

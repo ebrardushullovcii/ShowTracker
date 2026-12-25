@@ -125,3 +125,54 @@ test("Undo after the title was added again changes nothing", async () => {
   assert.deepEqual(ctx.tables, before);
   assert.equal(ctx.tables.userShows.length, 1);
 });
+
+test("Undo on a multi-watch movie preserves its watch count, completed status, feed row and stats invalidation", async () => {
+  const instance = database({
+    users: [{ _id: "u" }],
+    shows: [{
+      _id: "m1", _creationTime: 1, title: "Inception", mediaType: "movie", tmdbId: 27205,
+      status: "ended", totalEpisodes: 1, releasedEpisodes: 1, episodeRuntime: 148, lastUpdated: 1,
+    }],
+    userShows: [{
+      _id: "us-m1", _creationTime: 1, userId: "u", showId: "m1", status: "completed", mediaType: "movie",
+      addedAt: 10, statusChangedAt: 20, completedAt: 30, lastWatchedAt: 5000,
+      watchedEpisodesCount: 1, watchedTotalCount: 3, watchedRuntimeMinutes: 444,
+      watchedHistoryEpisodesCount: 1, watchedHistoryTotalCount: 3, watchedHistoryRuntimeMinutes: 444,
+      watchedEpisodeRanges: "[[0,0,0]]",
+    }],
+    watchedEpisodes: [{
+      _id: "we-m1", _creationTime: 1, userId: "u", showId: "m1", season: 0, episode: 0,
+      runtime: 148, watchedAt: 5000, watchCount: 3, watchHistory: [3000, 4000, 5000],
+    }],
+    feedProjections: [], removedTitles: [], userStats: [{ _id: "stats", userId: "u" }],
+  });
+  const ctx = { ...instance, auth: { getUserIdentity: async () => ({ subject: "u|session" }) }, scheduler: { runAfter: async () => {} } };
+  const movieLookup = { title: "Inception", mediaType: "movie", tmdbId: 27205 };
+
+  await removeFromWatchlist._handler(ctx, { show: movieLookup });
+  assert.equal(ctx.tables.userShows.length, 0);
+  assert.equal(ctx.tables.watchedEpisodes.length, 0);
+  delete ctx.tables.userStats[0].staleAt;
+
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show: movieLookup }), true);
+  assert.equal(ctx.tables.userShows.length, 1);
+  assert.equal(ctx.tables.watchedEpisodes.length, 1);
+  assert.equal(ctx.tables.watchedEpisodes[0].watchCount, 3);
+  assert.equal(ctx.tables.userShows[0].status, "completed");
+  assert.equal(ctx.tables.userShows[0].watchedTotalCount, 3);
+  assert.equal(ctx.tables.userShows[0].watchedRuntimeMinutes, 444);
+  assert.equal(ctx.tables.feedProjections.length, 1);
+  assert.equal(ctx.tables.feedProjections[0].status, "completed");
+  assert.equal(typeof ctx.tables.userStats[0].staleAt, "number");
+});
+
+test("Undo with zero drift still recreates the feed projection and marks stats stale", async () => {
+  const ctx = library(["first", "plan_to_watch", 0]);
+  await removeFromWatchlist._handler(ctx, { show });
+  ctx.tables.feedProjections.length = 0;
+  delete ctx.tables.userStats[0].staleAt;
+
+  assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), true);
+  assertConsistent(ctx, "first", 0, "plan_to_watch");
+  assert.equal(typeof ctx.tables.userStats[0].staleAt, "number");
+});

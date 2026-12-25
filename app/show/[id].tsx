@@ -1,5 +1,5 @@
 import { useDrawerBottomInset } from "@/components/DialogBackdrop";
-import { clearUntilDone } from "@/lib/clear-until-done";
+import { IncompleteClearError, runFranchiseClear } from "@/lib/clear-until-done";
 import { applyConfirmedRelease } from "@/lib/tracking/confirmed-release";
 import { isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
 import {
@@ -885,6 +885,7 @@ export function ShowDetailScreen() {
   const expandedSeasonsRef = useRef(expandedSeasons);
   const seasonWatchedKeysRef = useRef(seasonWatchedKeys);
   const pendingOverridesRef = useRef(pendingOverrides);
+  const isInWatchlistRef = useRef(false);
   const seasonWatchedKeyErrorsRef = useRef(seasonWatchedKeyErrors);
   const loadingSeasonsRef = useRef<Set<number>>(new Set());
   const inFlightSeasonsRef = useRef<Set<string>>(new Set());
@@ -1290,7 +1291,8 @@ export function ShowDetailScreen() {
   useLayoutEffect(() => {
     seasonWatchedKeysRef.current = seasonWatchedKeys;
     pendingOverridesRef.current = pendingOverrides;
-  }, [seasonWatchedKeys, pendingOverrides]);
+    isInWatchlistRef.current = isInWatchlist;
+  }, [seasonWatchedKeys, pendingOverrides, isInWatchlist]);
 
   useEffect(() => {
     seasonWatchedKeyErrorsRef.current = seasonWatchedKeyErrors;
@@ -2616,8 +2618,10 @@ export function ShowDetailScreen() {
         .sort((a, b) => a.seasonNumber - b.seasonNumber);
 
       // During Undo the server can still return the empty, removed library.
+      const wasBringingBack = Boolean(bringingBackRef.current);
       if (bringingBackRef.current && !(await bringingBackRef.current.catch(() => false))) return null;
-      const loaded = trackingArgs !== "skip" && isInWatchlist
+      const inWatchlistNow = wasBringingBack || isInWatchlistRef.current;
+      const loaded = trackingArgs !== "skip" && inWatchlistNow
         ? await loadSeasonKeysTogether({
             seasons: relevantSeasons
               .map((season) => season.seasonNumber)
@@ -2631,13 +2635,19 @@ export function ShowDetailScreen() {
       if (generation !== seasonLoadGenerationRef.current || bringingBackRef.current) return null;
       if (loaded.size) {
         setSeasonWatchedKeys((prev) => {
+          let changed = false;
           const next = { ...prev };
-          for (const [number, keys] of loaded) next[number] ??= keys;
-          return next;
+          for (const [number, keys] of loaded) {
+            if (!next[number]) {
+              next[number] = keys;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
       }
 
-      const prior = await findPreviousUnwatchedEpisodes({
+      const result = await findPreviousUnwatchedEpisodes({
         seasons: relevantSeasons,
         target: targetEpisode,
         loaded,
@@ -2646,9 +2656,9 @@ export function ShowDetailScreen() {
         resolveSeasonEpisodes,
         isReleased: (episode) => isEpisodeReleased(episode.airDate),
       });
-      return generation === seasonLoadGenerationRef.current && !bringingBackRef.current ? prior : null;
+      return generation === seasonLoadGenerationRef.current && !bringingBackRef.current ? result : null;
     },
-    [convex, getWatchedEpisodesForSeasonAction, isInWatchlist, resolveSeasonEpisodes, seasons, trackingArgs]
+    [convex, getWatchedEpisodesForSeasonAction, resolveSeasonEpisodes, seasons, trackingArgs]
   );
 
   // Loaded seasons count exact keys; later seasons that are not loaded use their progress counts.
@@ -2691,22 +2701,20 @@ export function ShowDetailScreen() {
     const wasWatched = watchedEpisodeKeys.has(key);
     const seasonEntry = getSeasonByNumber(episode.seasonNumber);
     const releasedEpisodes = getReleasedEpisodesForSeason(episode.seasonNumber);
-    const watchedBefore = releasedEpisodes.filter((entry) =>
-      watchedEpisodeKeys.has(`${entry.seasonNumber}:${entry.episodeNumber}`)
-    ).length;
 
     if (wasWatched) {
       openEpisodeWatchActions(episode, countLaterWatchedEpisodes(episode), false);
       return;
     }
 
-    const missingPreviousEpisodes = await getPreviousUnwatchedEpisodes(episode);
-    if (!missingPreviousEpisodes) return;
+    const previousCheck = await getPreviousUnwatchedEpisodes(episode);
+    if (!previousCheck || previousCheck.targetAlreadyWatched) return;
+    const { prior: missingPreviousEpisodes, watchedKeys: latestWatchedKeys } = previousCheck;
     if (missingPreviousEpisodes.length > 0) {
       const seasonJustCompletedWithBackfill = isSeasonCompletedWithBackfill(
         releasedEpisodes,
         key,
-        watchedEpisodeKeys,
+        latestWatchedKeys,
         missingPreviousEpisodes
       );
 
@@ -2721,10 +2729,13 @@ export function ShowDetailScreen() {
     }
 
     try {
+      const watchedLatest = releasedEpisodes.filter((entry) =>
+        latestWatchedKeys.has(`${entry.seasonNumber}:${entry.episodeNumber}`)
+      ).length;
       const seasonJustCompleted =
         releasedEpisodes.length > 0 &&
-        watchedBefore < releasedEpisodes.length &&
-        watchedBefore + 1 >= releasedEpisodes.length;
+        watchedLatest < releasedEpisodes.length &&
+        watchedLatest + 1 >= releasedEpisodes.length;
       await markEpisodesWatchedBatch([episode], {
         completedSeasonNumber: episode.seasonNumber,
         completedSeasonName: seasonEntry?.name ?? `Season ${episode.seasonNumber}`,
@@ -3463,22 +3474,7 @@ export function ShowDetailScreen() {
             return next;
           });
 
-          let statusAfterClear: ShowTrackingStatus | null = "plan_to_watch";
-          try {
-            if (
-              choice === "not_watched_related" &&
-              show.mediaType === "anime" &&
-              showLookupArgs !== "skip"
-            ) {
-              // Paused and dropped titles keep their status, so show what the server has.
-              statusAfterClear = null;
-              await clearUntilDone(() => clearRelatedAnimeWatched({ show: showLookupArgs }));
-            } else {
-              await clearShowWatched({
-                show: buildShowPayload(show),
-              });
-            }
-            // Also update seasonWatchedKeys for all seasons
+          const applyClearedSeasonKeys = (statusAfterClear: ShowTrackingStatus | null) => {
             setSeasonWatchedKeys((prev) => {
               const next: Record<number, Set<string>> = {};
               for (const [seasonNum, seasonKeys] of Object.entries(prev)) {
@@ -3493,17 +3489,47 @@ export function ShowDetailScreen() {
               return next;
             });
             setOptimisticTrackingStatus(statusAfterClear);
-          } catch (mutationError) {
-            setPendingOverrides(previousPendingOverrides);
-            setEpisodeWatchCounts(previousEpisodeWatchCounts);
-            throw mutationError;
+          };
+
+          if (
+            choice === "not_watched_related" &&
+            show.mediaType === "anime" &&
+            showLookupArgs !== "skip"
+          ) {
+            // Paused and dropped titles keep their status, so show what the server has.
+            await runFranchiseClear({
+              clearPass: () => clearRelatedAnimeWatched({ show: showLookupArgs }),
+              onComplete: () => applyClearedSeasonKeys(null),
+              onRollback: () => {
+                setPendingOverrides(previousPendingOverrides);
+                setEpisodeWatchCounts(previousEpisodeWatchCounts);
+              },
+              onPartialReconcile: () => {
+                reloadLocalTrackingProgress();
+              },
+            });
+          } else {
+            try {
+              await clearShowWatched({
+                show: buildShowPayload(show),
+              });
+              applyClearedSeasonKeys("plan_to_watch");
+            } catch (mutationError) {
+              setPendingOverrides(previousPendingOverrides);
+              setEpisodeWatchCounts(previousEpisodeWatchCounts);
+              throw mutationError;
+            }
           }
         }
       }
       didSucceed = true;
     } catch (mutationError) {
       console.error("Failed to apply watch action", mutationError);
-      setTrackingError("Could not update watch status. Please try again.");
+      setTrackingError(
+        mutationError instanceof IncompleteClearError
+          ? mutationError.message
+          : "Could not update watch status. Please try again."
+      );
     } finally {
       setIsWatchActionRunning(false);
       if (didSucceed) {
