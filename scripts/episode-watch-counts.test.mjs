@@ -252,7 +252,7 @@ function franchise(rewatched) {
   return { instance, ctx, titles, rewatched };
 }
 
-test("a clean-up that stops at its limit leaves totals behind, and the answer is still the history's", async () => {
+test("a clean-up that stops at its limit refreshes totals, and the answer matches history", async () => {
   // Rewatches among the episodes the clean-up reaches, among those it leaves, in both, and nowhere.
   for (const rewatched of [[], [3], [990], [3, 990], [600]]) {
     const { instance, ctx, titles } = franchise(rewatched);
@@ -268,20 +268,40 @@ test("a clean-up that stops at its limit leaves totals behind, and the answer is
     assert.deepEqual(result, { removedCount: 2000, showsCleared: 1, hitCap: true });
     const left = (showId) => instance.tables.watchedEpisodes.filter((row) => row.showId === showId).length;
     assert.deepEqual([left("s0"), left("s1"), left("s2")], [0, 502, 301]);
-    // The second series lost 499 episodes and its totals still speak of 1,001: nothing refreshed them.
-    assert.equal(instance.tables.userShows[1].watchedHistoryEpisodesCount, 1001);
+    // The second series lost 499 episodes and refreshed its totals to match the 502 rows that remain.
+    const keptRewatches = fromHistory(instance, "u", "s1");
+    assert.equal(instance.tables.userShows[1].watchedHistoryEpisodesCount, 502);
+    assert.equal(instance.tables.userShows[1].watchedHistoryTotalCount, 502 + keptRewatches.length);
 
     for (const [index, title] of titles.entries()) {
       const { answer, history } = await ask(instance, ctx, { anilistId: title.anilistId });
       assert.deepEqual(byEpisode(answer), byEpisode(fromHistory(instance, "u", `s${index}`)), `${title.title} with rewatches ${rewatched}`);
-      // Totals that speak of a rewatch send the question to the history. Totals that speak of none stay right: rows only went away.
-      if (index === 1) assert.equal(history, rewatched.length ? 502 : 0);
+      // Short-circuits when no rewatches remain; reads the remaining history rows only when one does.
+      if (index === 1) assert.equal(history, keptRewatches.length ? 502 : 0);
     }
-    // A watch afterwards brings the totals back in line.
+    // A watch afterwards keeps the totals in line.
     await toggleEpisodeWatched._handler(ctx, { show: titles[1], season: 1, episode: 1998, action: "toggle", watched: true });
     assert.equal(instance.tables.userShows[1].watchedHistoryEpisodesCount, 503);
     const { answer } = await ask(instance, ctx, { anilistId: 901 });
     assert.deepEqual(byEpisode(answer), byEpisode(fromHistory(instance, "u", "s1")));
+  }
+});
+
+test("legacy pre-fix stale totals after a deletion still return the exact history answer", async () => {
+  for (const [rewatches, staleTotal] of [[[], 1001], [[400], 1002]]) {
+    const { instance, ctx } = longSeries(502);
+    for (const episode of rewatches) {
+      const row = instance.tables.watchedEpisodes.find((entry) => entry.episode === episode);
+      assert.ok(row);
+      row.watchCount = 2;
+    }
+    // Simulate a legacy tracking row whose totals stayed at 1,001 after rows were deleted.
+    instance.tables.userShows[0].watchedHistoryEpisodesCount = 1001;
+    instance.tables.userShows[0].watchedHistoryTotalCount = staleTotal;
+
+    const { answer, history } = await ask(instance, ctx);
+    assert.deepEqual(byEpisode(answer), byEpisode(fromHistory(instance)));
+    assert.equal(history, rewatches.length ? 502 : 0);
   }
 });
 
