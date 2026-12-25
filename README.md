@@ -67,7 +67,11 @@ npx eas-cli submit --platform ios --profile production
 
 Expo increments the iOS build number for both release and TestFlight builds. Set the public version in `app.json` when preparing a new release.
 
-App changes merged into `main` build for TestFlight. To upload a public release candidate, open **Actions → Upload iOS to App Store Connect → Run workflow**, select `main` and check **Build for App Review using the production update channel**. The workflow runs `eas build --local` on the `xcode-27` runner and verifies the app and widget both use iOS SDK 27 or later. It checks the signed archive's bundle ID, version, update channel, Expo project and production Convex URL. Its `testflight` GitHub environment holds `EXPO_TOKEN`, the `ASC_TESTFLIGHT_KEY_ID` variable, and `ASC_TESTFLIGHT_PRIVATE_KEY` for a ShowTracker-scoped individual Apple API key.
+App changes merged into `main` build for TestFlight, including changes under `convex/` that the app can import. Documentation, CI and scripts alone skip the build. A newer push cancels the previous push build. Manual releases keep their place in the signing queue.
+
+Before reserving a Mac, [preflight](scripts/ci/testflight-preflight.mjs) checks the release configuration and required credentials on Linux. If Apple has already approved the version in `app.json` or a higher one, the run stops and suggests a version bump. An unavailable App Store Connect API or a 403 produces a warning and the build continues. The signing job restores no caches. If GitHub never assigns an `xcode-27` runner, the workflow retries once while the commit is still the tip of `main`.
+
+To upload a public release candidate, open **Actions → Upload iOS to App Store Connect → Run workflow**, select `main` and check **Build for App Review using the production update channel**. The workflow runs `eas build --local` on the `xcode-27` runner and verifies the app and widget both use iOS SDK 27 or later. It checks the signed archive's bundle ID, version, update channel, Expo project and production Convex URL. Its `testflight` GitHub environment holds `EXPO_TOKEN`, the `ASC_TESTFLIGHT_KEY_ID` variable, and `ASC_TESTFLIGHT_PRIVATE_KEY` for a ShowTracker-scoped individual Apple API key.
 
 Apple processes uploads before they appear in TestFlight. Public App Store release uses a separate review submission.
 
@@ -83,7 +87,11 @@ Run `npx convex env remove IOS_UPDATE_POLICY --prod` to turn prompts off. Invali
 
 ## Checks
 
-`npm run check` runs lint, both TypeScript projects and the guardrail tests one after another.
+[CI](.github/workflows/ci.yml) runs lint, both TypeScript projects, unit tests and regression evals in parallel on GitHub-hosted Linux for pull requests and pushes to `main`. PR jobs use read-only permissions and no signing secrets.
+
+Run `node scripts/ci/run-tests.mjs` to validate offline schedule fixtures, run the guardrail, shield and Home Watchlist suites, then run every remaining unit test discovered by `npm test`. This includes [workflow security checks](scripts/ci/workflows.test.mjs). Run `npm run agent:evals` separately to replay regressions. The Playwright profile stats suite needs a running app and seeded data.
+
+`npm run check` runs lint, both TypeScript projects, guardrails, the shield and Home Watchlist tests one after another.
 
 In a fresh checkout, run `npm run schedule-confidence:validate` before `npm run test:schedule-confidence`. It builds and checks the local fixture database used by the release timing tests. See [package.json](package.json) for the Convex I/O and TV Time import suites. Live-provider validation and browser inspection run separately.
 

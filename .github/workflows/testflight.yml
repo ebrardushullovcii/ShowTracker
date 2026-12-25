@@ -5,15 +5,16 @@ on:
   push:
     branches:
       - main
-    # A push that only touches these cannot change the iOS app, so it skips the 15-25 minute build.
+    # Only files that never reach the app binary. Anything under app/, components/, convex/,
+    # hooks/, lib/ or the native and package configuration always builds.
     paths-ignore:
-      - .github/workflows/testflight.yml
-      - eas.json
-      - '**/*.md'
-      - scripts/**
-      - public/**
-      - '**/*.test.*'
+      - '.github/**'
+      - '*.md'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'public/**'
       - netlify.toml
+      - .eslintrc.js
       - .env.example
       - .gitignore
   workflow_dispatch:
@@ -27,18 +28,51 @@ on:
 permissions:
   contents: read
 
+# A newer push to main replaces an older push that is still building: only the latest main is
+# worth a macOS build. A manual run (an App Review build) has its own group, so a push never
+# cancels it once it is building.
 concurrency:
-  group: showtracker-testflight
-  cancel-in-progress: false
+  group: showtracker-testflight-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  BUILD_PROFILE: ${{ inputs.app_store && 'app-store' || 'testflight' }}
+  UPDATE_CHANNEL: ${{ inputs.app_store && 'production' || 'testflight' }}
 
 jobs:
+  # Seconds on Linux instead of a full macOS build: stops the run when the release configuration,
+  # the secrets, or a version Apple has already approved would make the upload fail.
+  preflight:
+    if: github.ref == 'refs/heads/main' && contains(fromJSON('["99851772", "108461578"]'), github.actor_id)
+    runs-on: ubuntu-latest
+    environment: testflight
+    timeout-minutes: 5
+    steps:
+      - name: Check out the release configuration
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      # Node built-ins only: nothing is installed in the job that holds the Apple key.
+      - name: Check the configuration, the secrets and the TestFlight train
+        env:
+          EXPO_TOKEN_SET: ${{ secrets.EXPO_TOKEN != '' }}
+          ASC_KEY_ID: ${{ vars.ASC_TESTFLIGHT_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_TESTFLIGHT_PRIVATE_KEY }}
+        run: node scripts/ci/testflight-preflight.mjs
+
   testflight:
+    needs: preflight
     if: github.ref == 'refs/heads/main' && contains(fromJSON('["99851772", "108461578"]'), github.actor_id)
     runs-on: xcode-27
     environment: testflight
-    env:
-      BUILD_PROFILE: ${{ inputs.app_store && 'app-store' || 'testflight' }}
-      UPDATE_CHANNEL: ${{ inputs.app_store && 'production' || 'testflight' }}
+    # Builds still run one at a time, so two of them never take the same Expo build number.
+    concurrency:
+      group: showtracker-ios-build
+      cancel-in-progress: false
+      # Keep pending manual builds too. Without a queue a push can evict the waiting job.
+      queue: max
     timeout-minutes: 90
     defaults:
       run:
@@ -53,9 +87,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-
-      - name: Install dependencies
-        run: npm ci
+          package-manager-cache: false
 
       - name: Check the iOS toolchain
         run: |
@@ -63,6 +95,9 @@ jobs:
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "Building with iOS SDK $sdk"
           [[ "${sdk%%.*}" -ge 27 ]]
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Build and sign the iOS app
         env:

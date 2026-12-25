@@ -1,0 +1,56 @@
+name: CI
+
+# Lint, types and every test on stock GitHub-hosted Linux, before merge. Free and unlimited for a
+# public repository. No secrets: pull requests from forks run the same jobs with a read-only token.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Lint
+            command: npm run lint
+          - name: Typecheck
+            command: npm run typecheck
+          - name: Tests
+            command: node scripts/ci/run-tests.mjs
+          - name: Regression evals
+            command: npm run agent:evals
+    steps:
+      - name: Check out
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          # The shield checks the public Convex contract against the merge base with main.
+          fetch-depth: ${{ matrix.name == 'Tests' && '0' || '1' }}
+
+      # The npm download cache is safe here because nothing in this workflow signs or publishes.
+      # The TestFlight workflow restores no cache at all.
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.command }}
