@@ -5261,11 +5261,7 @@ export const getRelatedAnimeForShow = query({
       candidateMap.set(sourceShow._id, sourceShow);
     }
 
-    const missingIds = new Set(sourceShow.relatedAnilistIds ?? []);
-    for (const candidate of candidateMap.values()) {
-      if (typeof candidate.anilistId === "number") missingIds.delete(candidate.anilistId);
-    }
-    for (const relatedAnilistId of missingIds) {
+    for (const relatedAnilistId of new Set(sourceShow.relatedAnilistIds ?? [])) {
       const related = await ctx.db
         .query("shows")
         .withIndex("by_anilistId", (q) => q.eq("anilistId", relatedAnilistId))

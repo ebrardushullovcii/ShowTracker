@@ -1044,10 +1044,8 @@ export function ShowDetailScreen() {
     rawSeasons,
     show?.episodeRuntime
   );
-  // Keep both subscriptions while tracking loads and for any known title.
-  // Even without a watchlist entry a saved title can have older watch history.
-  const episodeArgs = show?.mediaType === "movie" ||
-    (tracking?.inWatchlist === false && tracking.showId === null) ? "skip" : trackingArgs;
+  // Keep episode data live before the first Track or watched action.
+  const episodeArgs = show?.mediaType === "movie" ? "skip" : trackingArgs;
   const watchedSeasonProgress = useQuery(
     api.shows.getWatchedSeasonProgress,
     episodeArgs

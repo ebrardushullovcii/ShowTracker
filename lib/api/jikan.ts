@@ -97,11 +97,13 @@ const recommendationSpacing = createCooldown();
 const recommendationBackoff = createCooldown();
 
 async function waitForRecommendationSlot(signal?: AbortSignal) {
-  while (recommendationSpacing.left() > 0) {
-    await waitWithAbort(recommendationSpacing.left(), signal);
+  for (;;) {
+    if (signal?.aborted) throw createAbortError();
+    if (recommendationBackoff.left() > 0) throw new Error("Jikan is rate limited");
+    const delay = recommendationSpacing.left();
+    if (delay === 0) break;
+    await waitWithAbort(delay, signal);
   }
-  if (signal?.aborted) throw createAbortError();
-  if (recommendationBackoff.left() > 0) throw new Error("Jikan is rate limited");
   recommendationSpacing.begin(340);
 }
 
@@ -179,7 +181,11 @@ export async function getJikanAnime(
   }
 
   const { signal, recommendation, timeoutMs } = options ?? {};
-  if (recommendation) await waitForRecommendationSlot(signal);
+  if (recommendation) {
+    await waitForRecommendationSlot(signal);
+    const queuedResult = getCached<NormalizedShow>(cacheKey);
+    if (queuedResult) return queuedResult;
+  }
   if (signal?.aborted) throw createAbortError();
 
   // Queue time is separate from the per-title network timeout.

@@ -32,6 +32,10 @@ test("a title nobody has tracked is looked up for a list by its ids alone, with 
     const full = Object.keys(lookup).some(key => key !== "mediaType") ? await findShowByLookupForRefresh._handler(ctx, lookup) : null;
     assert.equal(await getShowIdByExternal._handler(ctx, lookup), full?._id ?? null, JSON.stringify(lookup));
   }
+  // TMDB has candidates, but none are anime. Continue through the remaining IDs.
+  const mixed = { tmdbId: 1000, anilistId: 7, mediaType: "anime" };
+  assert.equal((await findShowByLookupForRefresh._handler(ctx, mixed))._id, "anime");
+  assert.equal(await getShowIdByExternal._handler(ctx, mixed), "anime");
   const before = instance.reads.shows;
   assert.equal(await getShowIdByExternal._handler(ctx, { tmdbId: 404, anilistId: 404, malId: 404, tvmazeId: 404, mediaType: "tv" }), null);
   assert.equal(instance.reads.shows, before);
@@ -39,7 +43,7 @@ test("a title nobody has tracked is looked up for a list by its ids alone, with 
   assert.equal(instance.reads.shows, before + 500);
 });
 
-test("related anime reads missing IDs once, keeping ordering, tracked status and missing fields", async () => {
+test("related anime reads each input ID once, keeping ordering, tracked status and missing fields", async () => {
   const ctx = viewerCtx(database({
     users: [{ _id: "u" }],
     shows: [
@@ -58,7 +62,20 @@ test("related anime reads missing IDs once, keeping ordering, tracked status and
     { ...common, title: "C", anilistId: 3, animeSeasonYear: 2020, status: null, isInWatchlist: false, isAutoTracked: false },
     { ...common, title: "B", anilistId: 2, animeSeasonYear: 2023, status: "paused", isInWatchlist: true, isAutoTracked: true },
   ]);
-  assert.equal(ctx.reads.shows, 4);
+  assert.equal(ctx.reads.shows, 6); // source, root candidate, and four matching input IDs
+});
+
+test("a root candidate cannot hide a duplicate document from the unique AniList lookup", async () => {
+  const ctx = viewerCtx(database({
+    users: [{ _id: "u" }],
+    shows: [
+      { _id: "source", title: "Source", mediaType: "anime", anilistId: 1, relatedAnilistIds: [2, 2] },
+      { _id: "root-match", title: "Sequel", mediaType: "anime", anilistId: 2, rootAnilistId: 1 },
+      { _id: "other", title: "Duplicate", mediaType: "anime", anilistId: 2 },
+    ],
+  }));
+  // Like Convex, the fixture's .unique() rejects multiple matching documents.
+  await assert.rejects(getRelatedAnimeForShow._handler(ctx, { anilistId: 1 }), { code: "ERR_ASSERTION" });
 });
 
 test("watch history hydrates each show once without dropping rewatches, deleted shows or row order", async () => {

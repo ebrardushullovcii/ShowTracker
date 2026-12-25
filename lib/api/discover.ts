@@ -1,6 +1,8 @@
 import { getTrendingAniList, searchAniList } from "./anilist";
 import { discoverTmdb, getTrendingTmdb } from "./tmdb";
 
+export const INITIAL_ITEMS_PER_PAGE = 20;
+
 type Category = "tv" | "anime" | "movie";
 type Filters = { genres: string[]; year?: number; rating?: number };
 
@@ -37,12 +39,12 @@ export async function loadDiscoverPages(
   return Promise.all([
     tmdb("tv"),
     load("anime", (page) => filters
-      ? searchAniList("", page, 20, {
+      ? searchAniList("", page, INITIAL_ITEMS_PER_PAGE, {
           genres: filters.genres.length ? filters.genres : undefined,
           seasonYear: filters.year,
           minScore: filters.rating === undefined ? undefined : filters.rating * 10,
         }, options)
-      : getTrendingAniList(page, 20, undefined, options)),
+      : getTrendingAniList(page, INITIAL_ITEMS_PER_PAGE, undefined, options)),
     tmdb("movie"),
   ]);
 }

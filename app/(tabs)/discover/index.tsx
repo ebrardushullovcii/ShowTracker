@@ -28,7 +28,7 @@ import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { getTrendingAniList, searchAniList } from "@/lib/api/anilist";
-import { loadDiscoverPages } from "@/lib/api/discover";
+import { INITIAL_ITEMS_PER_PAGE, loadDiscoverPages } from "@/lib/api/discover";
 import { discoverTmdb, getTrendingTmdb } from "@/lib/api/tmdb";
 import { collectAnswers } from "@/lib/search/collect";
 import type { NormalizedShow } from "@/lib/api/types";
@@ -55,7 +55,6 @@ type TrackedDisplayState = {
   totalEpisodes: number | null;
 };
 
-const INITIAL_ITEMS_PER_PAGE = 20;
 const LOAD_MORE_THRESHOLD = 0.5;
 
 const tabOptions = [

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { getAniListMediaById, getAniListRecommendations, searchAniList } from "./anilist";
+import { getJikanAnime } from "./jikan";
 
 const found = { data: { Page: { pageInfo: { total: 0, currentPage: 1, lastPage: 1 }, media: [] } } };
 let asked = 0;
@@ -170,6 +171,18 @@ test("a title Jikan has already answered for does not take a turn", async (t) =>
   assert.ok(again.waited <= 40, `${again.waited}ms`);
 });
 
+test("a queued Jikan recommendation reuses the result cached while waiting", async (t) => {
+  time(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: { mal_id: 941, title: "Shared", episodes: 12 } }));
+  const first = getJikanAnime(941, { recommendation: true });
+  const queued = getJikanAnime(941, { recommendation: true });
+  const result = await first;
+  t.mock.timers.tick(340);
+  assert.equal(await queued, result);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("overlapping recommendations share Jikan spacing, respect Retry-After and cancel queued work", async (t) => {
   time(t);
   const starts: number[] = [];
@@ -187,6 +200,8 @@ test("overlapping recommendations share Jikan spacing, respect Retry-After and c
   const first = getAniListRecommendations(950, 1, 10, { signal: controller.signal });
   const second = getAniListRecommendations(960);
   await settle();
+  // Active backoff rejects immediately, even before the spacing timer expires.
+  await assert.rejects(getJikanAnime(961, { recommendation: true }), /rate limited/);
   t.mock.timers.tick(340);
   await settle();
   controller.abort();

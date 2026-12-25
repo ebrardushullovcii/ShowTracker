@@ -279,7 +279,7 @@ type RequestOptions = {
 async function request<T>(
   path: string,
   params?: Record<string, string | number>,
-  options?: RequestOptions
+  options?: RequestOptions & { shouldCache?: (value: T) => boolean }
 ) {
   const cacheKey = options?.cache ? JSON.stringify([path, params]) : null;
   if (cacheKey) {
@@ -315,7 +315,7 @@ async function request<T>(
     });
     if (response.ok) {
       const value = (await response.json()) as T;
-      if (cacheKey) {
+      if (cacheKey && (!options?.shouldCache || options.shouldCache(value))) {
         detailCache.delete(cacheKey);
         if (detailCache.size >= DETAIL_CACHE_LIMIT) {
           const oldest = detailCache.keys().next().value;
@@ -616,7 +616,10 @@ export async function getTmdbSeasonDetails(
   seasonNumber: number,
   options?: { cache?: boolean }
 ) {
-  return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`, undefined, options);
+  return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`, undefined, {
+    cache: options?.cache,
+    shouldCache: (season) => Array.isArray(season?.episodes),
+  });
 }
 
 /** Only how long a season's episodes are, 0 where nobody knows. Small enough to keep. */
@@ -625,7 +628,8 @@ export async function getTmdbSeasonRuntimes(id: number, seasonNumber: number): P
   const cached = getCached<number[]>(cacheKey);
   if (cached) return cached;
   const season = await getTmdbSeasonDetails(id, seasonNumber);
-  const runtimes = (season.episodes ?? []).map((episode) => episode.runtime ?? 0);
+  if (!Array.isArray(season?.episodes)) return [];
+  const runtimes = season.episodes.map((episode) => episode.runtime ?? 0);
   setCached(cacheKey, runtimes, cacheTtlMs);
   return runtimes;
 }

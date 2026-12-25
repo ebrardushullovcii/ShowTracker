@@ -192,7 +192,7 @@ function calculateStreak(watchedDates: number[]): {
   }
 
   // Get unique dates (only count one watch per day for streaks)
-  const uniqueDateSet = new Set(watchedDates);
+  const uniqueDateSet = new Set(watchedDates.map(toStreakDayStart));
   const uniqueDates = Array.from(uniqueDateSet).sort((a, b) => a - b);
 
   let currentStreak = 0;

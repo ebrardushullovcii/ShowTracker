@@ -3,7 +3,7 @@ import test from "node:test";
 
 process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
 const { loadDiscoverPages } = await import("../lib/api/discover.ts");
-const { getTmdbSeasonDetails, getTmdbShowDetails } = await import("../lib/api/tmdb.ts");
+const { getTmdbSeasonDetails, getTmdbSeasonRuntimes, getTmdbShowDetails } = await import("../lib/api/tmdb.ts");
 const { loadReturningTrailer } = await import("../lib/api/trailers.ts");
 
 test("Discover starts all pages together and keeps both TMDB pages when anime fails", async (t) => {
@@ -50,7 +50,7 @@ test("single-category Discover propagates failures without fetching siblings", a
 
 test("TMDB details cache is opt-in, varies by request, and evicts by recency and absolute TTL", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ id: 1, episode_run_time: [24] }));
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ id: 1, episode_run_time: [24], episodes: [] }));
   const movie = (id) => getTmdbShowDetails("movie", id, { cache: true });
   await movie(1);
   await movie(1);
@@ -72,6 +72,18 @@ test("TMDB details cache is opt-in, varies by request, and evicts by recency and
   await season(1);
   await getTmdbSeasonDetails(1, 1);
   assert.equal(fetch.mock.callCount(), 5 + 64 + 4);
+});
+
+test("a missing episodes array leaves season details and runtimes retryable", async (t) => {
+  const responses = [{}, { episodes: [] }, {}, { episodes: [{ runtime: 42 }] }];
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(responses.shift()));
+  const season = () => getTmdbSeasonDetails(201, 1, { cache: true });
+  assert.equal((await season()).episodes, undefined);
+  assert.deepEqual((await season()).episodes, []);
+  assert.deepEqual((await season()).episodes, []);
+  assert.deepEqual(await getTmdbSeasonRuntimes(201, 1), []);
+  assert.deepEqual(await getTmdbSeasonRuntimes(201, 1), [42]);
+  assert.equal(fetch.mock.callCount(), 4);
 });
 
 test("returning trailers cache provider facts only, respecting progress changes and retrying errors", async (t) => {
