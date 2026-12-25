@@ -1,0 +1,19 @@
+# Dependencies & generated outputs
+node_modules/
+convex/_generated/
+.expo/
+dist/
+web-build/
+coverage/
+*.tsbuildinfo
+
+# Native build folders
+ios/
+android/
+
+# Local artifacts, exports & scratch data
+artifacts/
+backup-export/
+backups/
+tvtimejson/
+.schedule-confidence/

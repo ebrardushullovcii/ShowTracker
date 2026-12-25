@@ -5,10 +5,17 @@ on:
   push:
     branches:
       - main
+    # A push that only touches these cannot change the iOS app, so it skips the 15-25 minute build.
     paths-ignore:
       - .github/workflows/testflight.yml
       - eas.json
-      - README.md
+      - '**/*.md'
+      - scripts/**
+      - public/**
+      - '**/*.test.*'
+      - netlify.toml
+      - .env.example
+      - .gitignore
   workflow_dispatch:
     inputs:
       app_store:
