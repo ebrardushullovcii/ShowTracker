@@ -83,7 +83,9 @@ Run `npx convex env remove IOS_UPDATE_POLICY --prod` to turn prompts off. Invali
 
 ## Checks
 
-`npm run lint` and `npx tsc --noEmit --pretty false` run static checks. `npm run schedule-confidence:validate` checks deterministic schedule fixtures. Focused behavioural suites cover schedule timing, Convex I/O and TV Time import; their commands are in [package.json](package.json). These are distinct from live-provider validation and browser inspection.
+`npm run check` runs lint, both TypeScript projects and the guardrail tests one after another.
+
+In a fresh checkout, run `npm run schedule-confidence:validate` before `npm run test:schedule-confidence`. It builds and checks the local fixture database used by the release timing tests. See [package.json](package.json) for the Convex I/O and TV Time import suites. Live-provider validation and browser inspection run separately.
 
 ## Documentation
 

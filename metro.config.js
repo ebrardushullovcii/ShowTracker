@@ -4,6 +4,14 @@ const { withNativeWind } = require("nativewind/metro");
 
 const config = getDefaultConfig(__dirname);
 
+// Each transform worker can use hundreds of MB during a cold bundle. Share the local
+// machine across checkouts and allow up to six workers on dedicated CI builders.
+// Set METRO_MAX_WORKERS or pass --max-workers to choose another count.
+const askedWorkers = Number(process.env.METRO_MAX_WORKERS);
+const onBuilder = /^(1|true)$/i.test(process.env.CI ?? "");
+if (Number.isInteger(askedWorkers) && askedWorkers > 0) config.maxWorkers = askedWorkers;
+else config.maxWorkers = Math.min(config.maxWorkers, onBuilder ? 6 : 2);
+
 // Lets the iPhone tab bar be hidden. See lib/navigation/screens-for-tabs.tsx.
 const resolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, name, platform) => {
