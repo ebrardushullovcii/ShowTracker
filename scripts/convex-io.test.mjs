@@ -10,6 +10,7 @@ import { watchlistDayStart } from "../lib/tracking/watchlist-episode-timing.ts";
 import { getWatchlistNotificationBody } from "../lib/tracking/watchlist-notification-copy.ts";
 import { backfillPage } from "../convex/watchedEpisodeRanges.ts";
 import {
+  findShowByLookupForRefresh,
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
@@ -895,4 +896,116 @@ test("nightly reconciliation keeps unfinished viewers on Home when a season fina
       }
     } finally { cache.close(); }
   }
+});
+
+test("findShowByLookup returns early on ID-only misses without scanning by_mediaType while preserving IMDb and title lookups", async () => {
+  const fillerShows = Array.from({ length: 120 }, (_, i) => ({
+    _id: `filler-${i}`,
+    _creationTime: i + 1,
+    title: `Filler Show ${i}`,
+    mediaType: "tv",
+    tmdbId: 5000 + i,
+    lastUpdated: 1,
+  }));
+  const instance = database({
+    shows: [
+      ...fillerShows,
+      {
+        _id: "show-imdb",
+        _creationTime: 200,
+        title: "Imdb Target",
+        mediaType: "tv",
+        tmdbId: 101,
+        imdbId: "tt1234567",
+        firstAired: "2020-05-01",
+        lastUpdated: 1,
+      },
+      {
+        _id: "show-remake-old",
+        _creationTime: 201,
+        title: "The Office",
+        mediaType: "tv",
+        tmdbId: 201,
+        firstAired: "2001-07-09",
+        lastUpdated: 1,
+      },
+      {
+        _id: "show-remake-new",
+        _creationTime: 202,
+        title: "The Office",
+        mediaType: "tv",
+        tmdbId: 202,
+        firstAired: "2005-03-24",
+        lastUpdated: 1,
+      },
+    ],
+  });
+
+  const queriedIndexes = [];
+  const wrappedDb = {
+    ...instance.db,
+    query(table) {
+      const builder = instance.db.query(table);
+      const origWithIndex = builder.withIndex.bind(builder);
+      builder.withIndex = (name, callback) => {
+        queriedIndexes.push(`${table}:${name}`);
+        return origWithIndex(name, callback);
+      };
+      return builder;
+    },
+  };
+  const ctx = { db: wrappedDb };
+  const resetTelemetry = () => {
+    queriedIndexes.length = 0;
+    for (const key of Object.keys(instance.reads)) delete instance.reads[key];
+  };
+
+  // (a) ID-only misses skip by_mediaType scan completely (0 reads)
+  for (const args of [
+    { tmdbId: 999999, mediaType: "tv" },
+    { tvdbId: 999999, mediaType: "tv", title: "   ", imdbId: "   " },
+    { anilistId: 999999, malId: 999999, tvmazeId: 999999, mediaType: "tv" },
+  ]) {
+    resetTelemetry();
+    const hit = await findShowByLookupForRefresh._handler(ctx, args);
+    assert.equal(hit, null, JSON.stringify(args));
+    assert.equal(queriedIndexes.includes("shows:by_mediaType"), false, JSON.stringify(args));
+    assert.equal(instance.reads.shows ?? 0, 0, JSON.stringify(args));
+  }
+
+  // (b) Direct ID hit still resolves without scanning by_mediaType
+  resetTelemetry();
+  const direct = await findShowByLookupForRefresh._handler(ctx, { tmdbId: 101, mediaType: "tv" });
+  assert.equal(direct?._id, "show-imdb");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), false);
+
+  // (c) IMDb lookup still scans by_mediaType (case/whitespace normalized) and takes priority over title
+  resetTelemetry();
+  const byImdb = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    imdbId: "  TT1234567 ",
+    title: "The Office",
+  });
+  assert.equal(byImdb?._id, "show-imdb");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+
+  // (d) Title lookup preserves normalization, year tie-breaking, and ID conflict protection
+  resetTelemetry();
+  const byTitleYear = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    title: "  THE: Office ",
+    firstAired: "2005-03-24",
+  });
+  assert.equal(byTitleYear?._id, "show-remake-new");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+
+  resetTelemetry();
+  const conflictMiss = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    tmdbId: 999999,
+    title: "The Office",
+    firstAired: "2005-03-24",
+  });
+  assert.equal(conflictMiss, null);
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
 });

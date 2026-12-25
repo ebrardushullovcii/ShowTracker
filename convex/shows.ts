@@ -3047,13 +3047,18 @@ async function findShowByLookup(
   }
   const mediaType = args.mediaType;
 
+  const normalizedImdbId = args.imdbId?.trim().toLowerCase();
+  const normalizedTitle = normalizeLookupTitle(args.title);
+  if (!normalizedImdbId && !normalizedTitle) {
+    return null;
+  }
+
   const byMediaTypeCandidates = await ctx.db
     .query("shows")
     .withIndex("by_mediaType", (q) => q.eq("mediaType", mediaType))
     .order("desc")
     .take(500);
 
-  const normalizedImdbId = args.imdbId?.trim().toLowerCase();
   if (normalizedImdbId) {
     const byImdb = byMediaTypeCandidates.find(
       (candidate) => candidate.imdbId?.trim().toLowerCase() === normalizedImdbId
@@ -3063,7 +3068,6 @@ async function findShowByLookup(
     }
   }
 
-  const normalizedTitle = normalizeLookupTitle(args.title);
   if (!normalizedTitle) {
     return null;
   }

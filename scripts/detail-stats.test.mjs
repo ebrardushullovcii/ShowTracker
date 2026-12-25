@@ -39,7 +39,10 @@ test("a title nobody has tracked is looked up for a list by its ids alone, with 
   const before = instance.reads.shows;
   assert.equal(await getShowIdByExternal._handler(ctx, { tmdbId: 404, anilistId: 404, malId: 404, tvmazeId: 404, mediaType: "tv" }), null);
   assert.equal(instance.reads.shows, before);
-  await findShowByLookupForRefresh._handler(ctx, { tmdbId: 404, mediaType: "tv" });
+  // ID-only misses in findShowByLookup also skip the by_mediaType scan; title/IMDb fallbacks still scan it.
+  assert.equal(await findShowByLookupForRefresh._handler(ctx, { tmdbId: 404, mediaType: "tv" }), null);
+  assert.equal(instance.reads.shows, before);
+  assert.equal(await findShowByLookupForRefresh._handler(ctx, { tmdbId: 404, title: "Unknown Series", mediaType: "tv" }), null);
   assert.equal(instance.reads.shows, before + 500);
 });
 
