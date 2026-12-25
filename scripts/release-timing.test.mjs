@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { confirmConflict, LIMITS, runReleaseTiming } from "./release-timing.mjs";
 import { applyConfirmedReleasePage } from "../convex/scheduleConfidence.ts";
@@ -99,10 +103,35 @@ test("ambiguous or oversized projection buckets refuse correction", async (t) =>
 });
 
 test("idle VPS pass has zero provider or Convex work", async () => {
-  const result = await runReleaseTiming({ dbPath: ".schedule-confidence/validation.sqlite", dryRun: true, now });
-  assert.equal(result.providerAttempts, 0);
-  assert.equal(result.mutationCalls, 0);
-  assert.equal(result.writes, 0);
+  const dir = mkdtempSync(join(tmpdir(), "showtracker-release-timing-"));
+  const dbPath = join(dir, "validation.sqlite");
+  try {
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      CREATE TABLE provider_events (
+        source_provider TEXT NOT NULL,
+        tmdb_id INTEGER,
+        tvmaze_id INTEGER,
+        season_number INTEGER,
+        episode_number INTEGER,
+        air_timestamp INTEGER,
+        name TEXT,
+        title TEXT
+      );
+      CREATE TABLE library_items (
+        tmdb_id INTEGER,
+        tvmaze_id INTEGER,
+        media_type TEXT
+      );
+    `);
+    seed.close();
+    const result = await runReleaseTiming({ dbPath, dryRun: true, now });
+    assert.equal(result.providerAttempts, 0);
+    assert.equal(result.mutationCalls, 0);
+    assert.equal(result.writes, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("exact release resumes only viewers automatically paused before its airtime", async t => {

@@ -1,0 +1,566 @@
+{
+  "endpoints": {
+    "access.approveUser": {
+      "kind": "mutation", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"userId":"Id<\"users\">"},
+      "returns": "null"
+    },
+    "access.current": {
+      "kind": "query", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {},
+      "returns": {"$union":["null",{"email":{"$union":["string","undefined"]},"isAdmin":"boolean","isGuest":"boolean","status":{"$union":["\"approved\"","\"pending\""]}}]}
+    },
+    "access.listUsers": {
+      "kind": "query", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"filter":{"$union":["\"all\"","\"pending\""]},"paginationOpts":{"cursor":{"$union":["null","string"]},"endCursor?":{"$union":["null","string","undefined"]},"id?":{"$union":["number","undefined"]},"maximumBytesRead?":{"$union":["number","undefined"]},"maximumRowsRead?":{"$union":["number","undefined"]},"numItems":"number"}},
+      "returns": {"continueCursor":"string","isDone":"boolean","page":[{"approvedAt":{"$union":["number","undefined"]},"createdAt":"number","email":{"$union":["string","undefined"]},"id":"Id<\"users\">","isAnonymous":"boolean","name":{"$union":["string","undefined"]},"status":{"$union":["\"approved\"","\"pending\""]}}]}
+    },
+    "access.registrationPolicy": {
+      "kind": "query", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {},
+      "returns": {"requireApproval":"boolean"}
+    },
+    "access.setRegistrationPolicy": {
+      "kind": "mutation", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"requireApproval":"boolean"},
+      "returns": "null"
+    },
+    "accountDeletion.request": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"confirmation":"\"DELETE\""},
+      "returns": "null"
+    },
+    "appUpdates.iosPolicy": {
+      "kind": "query", "calledBy": ["app 0.1.7-0.1.10"],
+      "args": {},
+      "returns": {"$union":["null",{"latest":"string","minimum?":{"$union":["string","undefined"]}}]}
+    },
+    "auth.checkPasswordAccount": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"email":"string"},
+      "returns": {"ok":"true"}
+    },
+    "lists.addShowToList": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"listId":"Id<\"customLists\">","showId":"Id<\"shows\">"},
+      "returns": {"alreadyExists":"boolean","success":"boolean"}
+    },
+    "lists.createList": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"description?":{"$union":["string","undefined"]},"name":"string"},
+      "returns": {"listId":"Id<\"customLists\">"}
+    },
+    "lists.deleteList": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"listId":"Id<\"customLists\">"},
+      "returns": {"success":"boolean"}
+    },
+    "lists.getListDetail": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"listId":"Id<\"customLists\">"},
+      "returns": {"$union":["null",{"createdAt":"number","description":{"$union":["string","undefined"]},"id":"Id<\"customLists\">","name":"string","shows":[{"backdropUrl":{"$union":["string","undefined"]},"episodeRuntime":{"$union":["number","undefined"]},"externalId":"string","firstAired":{"$union":["string","undefined"]},"genres":{"$union":["undefined",["string"]]},"id":"Id<\"shows\">","mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview":{"$union":["string","undefined"]},"posterUrl":{"$union":["string","undefined"]},"rating":{"$union":["number","undefined"]},"title":"string"}],"updatedAt":"number"}]}
+    },
+    "lists.getShowLists": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"showId":"Id<\"shows\">"},
+      "returns": [{"id":"Id<\"customLists\">","name":"string"}]
+    },
+    "lists.getUserLists": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": [{"createdAt":"number","description":{"$union":["string","undefined"]},"id":"Id<\"customLists\">","itemCount":"number","name":"string","updatedAt":"number"}]
+    },
+    "lists.removeShowFromList": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"listId":"Id<\"customLists\">","showId":"Id<\"shows\">"},
+      "returns": {"success":"boolean"}
+    },
+    "lists.reorderListItems": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"listId":"Id<\"customLists\">","showIds":["Id<\"shows\">"]},
+      "returns": {"success":"boolean"}
+    },
+    "lists.updateList": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"description?":{"$union":["string","undefined"]},"listId":"Id<\"customLists\">","name?":{"$union":["string","undefined"]}},
+      "returns": {"success":"boolean"}
+    },
+    "schedule.getFutureUpcomingCountsForWatchlist": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"endDate":"string","mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]},"refreshAt?":{"$union":["number","undefined"]},"startDate":"string","timeZone?":{"$union":["string","undefined"]}},
+      "returns": [{"availableCount":"number","futureCount":"number","nextAirtimeAt?":{"$union":["number","undefined"]},"routeId":"string","unavailableCount":"number"}]
+    },
+    "schedule.getScheduleCacheStatusForDate": {
+      "kind": "query", "calledBy": [],
+      "args": {"date":"string"},
+      "returns": {"animeCount":"number","hasFreshAnime":"boolean","hasFreshTv":"boolean","tvCount":"number"}
+    },
+    "schedule.getScheduleProjectionDiagnostics": {
+      "kind": "query", "calledBy": [],
+      "args": {"endDate":"string","mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]},"startDate":"string"},
+      "returns": {"$union":[{"active":"boolean","authenticated":"boolean","coveredWindow":{"$union":["null",{"countRowCount":"number","countWindowEndDate":"string","countWindowStartDate":"string","eventCount":"number","generatedAt":"number","projectionUpdatedAt":"number","runId":"string","scheduleEndDate":"string","scheduleStartDate":"string"}]},"currentProjectedRowsInRange":"number","latestFeedProjectionUpdatedAt":"number","latestScheduleProjectionUpdatedAt":"number","mediaFilter":"string","projectedRowsInRange":"number","queryPath":"string","reason":{"$union":["\"active\"","\"missing_window\"","\"outside_window\"","\"stale_schedule_identity\""]},"requestedEndDate":"string","requestedStartDate":"string","windowCount":"number"},{"active":"boolean","authenticated":"boolean","coveredWindow?":"undefined","currentProjectedRowsInRange?":"undefined","latestFeedProjectionUpdatedAt?":"undefined","latestScheduleProjectionUpdatedAt?":"undefined","mediaFilter?":"undefined","projectedRowsInRange?":"undefined","queryPath":"string","reason":"string","requestedEndDate?":"undefined","requestedStartDate?":"undefined","windowCount?":"undefined"}]}
+    },
+    "schedule.getTodayScheduledWatchlistFeed": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"date":"string","limit?":{"$union":["number","undefined"]},"mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]},"timeZone?":{"$union":["string","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt?":{"$union":["null","number","undefined"]},"id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt?":{"$union":["null","number","undefined"]},"malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"tv\""]},"newEpisodeSignalAt?":{"$union":["null","number","undefined"]},"posterUrl":{"$union":["null","string"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number"}]
+    },
+    "schedule.getUpcomingSchedule": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"endDate":"string","mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]},"startDate":"string"},
+      "returns": [{"date":"string","episodes":[{"daysUntil":"number","episode":{"airDate?":{"$union":["string","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"},"mediaType":{"$union":["\"anime\"","\"tv\""]},"posterUrl?":{"$union":["string","undefined"]},"routeId":{"$union":["null","string"]},"showTitle":"string"}]}]
+    },
+    "schedule.syncHomeCachedScheduleSignals": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"todayDate?":{"$union":["string","undefined"]}},
+      "returns": {"clearedFeedProjections?":{"$union":["number","undefined"]},"clearedUserShows?":{"$union":["number","undefined"]},"failedHydrationDays?":{"$union":["number","undefined"]},"hydratedDays?":{"$union":["number","undefined"]},"matchedEpisodes?":{"$union":["number","undefined"]},"matchedShows?":{"$union":["number","undefined"]},"patchedFeedProjections?":{"$union":["number","undefined"]},"patchedUserShows?":{"$union":["number","undefined"]},"reason?":{"$union":["\"already_ran_recently\"","\"already_ran_today\"","\"schedule_hydration_failed\"","\"unauthenticated\"","undefined"]},"refreshedDays?":{"$union":["number","undefined"]},"skipped":"boolean"}
+    },
+    "scheduleConfidence.applyConfirmedReleasePage": {
+      "kind": "mutation", "calledBy": ["scripts/release-timing.mjs"],
+      "args": {"correction":{"airTimestamp":"number","episodeNumber":"number","name":"string","releasedEpisodes":"number","seasonNumber":"number","tmdbAirDate":"string","verifiedAt":"number"},"importToken":"string","tmdbId":"number","tvmazeId":"number"},
+      "returns": {"done":"boolean","replay":"boolean","users":"number","writes":"number"}
+    },
+    "scheduleConfidence.applyReleaseDeltas": {
+      "kind": "mutation", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"deltas":[{"canonicalKey":"string","clearStaleEpisodeSignal?":{"$union":["false","true","undefined"]},"expectedShowVersion?":{"$union":["string","undefined"]},"feedProjectionRepair?":{"$union":["false","true","undefined"]},"latestReleased?":{"$union":["undefined",{"airDate?":{"$union":["string","undefined"]},"airTimestamp?":{"$union":["number","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"}]},"matchConfidence":{"$union":["\"bridged_id\"","\"direct_id\"","\"missing_provider\"","\"title_fallback\"","\"verified_title\""]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"nextScheduled?":{"$union":["undefined",{"airDate?":{"$union":["string","undefined"]},"airTimestamp?":{"$union":["number","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"}]},"projectionRepair?":{"$union":["undefined",{"importedWatchableEpisodes?":{"$union":["number","undefined"]},"providerReleasedEpisodes?":{"$union":["number","undefined"]},"providerTotalEpisodes?":{"$union":["number","undefined"]},"reason":"string"}]},"providerIds":{"anilistId?":{"$union":["number","undefined"]},"imdbId?":{"$union":["string","undefined"]},"malId?":{"$union":["number","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},"reconciledAt":"number","releaseState":{"$union":["\"available_now\"","\"caught_up\"","\"unknown\"","\"upcoming\""]},"releasedBatch?":{"$union":["undefined",[{"airDate?":{"$union":["string","undefined"]},"airTimestamp?":{"$union":["number","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"}]]},"releasedEpisodes?":{"$union":["number","undefined"]},"scheduleCacheMaintenance?":{"$union":["false","true","undefined"]},"scheduleCacheMaintenanceVersion?":{"$union":["number","undefined"]},"scheduleCacheProviderPrunes?":{"$union":["undefined",[{"episodes":[{"airDate?":{"$union":["string","undefined"]},"airTimestamp?":{"$union":["number","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"}],"providerShowId":"string","sourceProvider":"string"}]]},"scheduleCachePruneOnly?":{"$union":["false","true","undefined"]},"showId?":{"$union":["Id<\"shows\">","undefined"]},"sourceProvider?":{"$union":["string","undefined"]},"timedReleaseAt?":{"$union":["number","undefined"]},"timedReleaseCount?":{"$union":["number","undefined"]},"title":"string","totalEpisodes?":{"$union":["number","undefined"]},"trackingAggregateRepair?":{"$union":["false","true","undefined"]},"upcomingEpisodes?":{"$union":["undefined",[{"airDate?":{"$union":["string","undefined"]},"airTimestamp?":{"$union":["number","undefined"]},"episodeNumber":"number","name?":{"$union":["string","undefined"]},"seasonNumber":"number"}]]}}],"generatedAt":"number","importToken":"string","runId":"string"},
+      "returns": {"clearedStaleEpisodeSignals":"number","completedCaughtUpTerminalShows":"number","generatedAt":"number","matchedShows":"number","missingShows":"number","patchedFeedProjections":"number","patchedShows":"number","patchedUserShows":"number","repairedStaleProjections":"number","repairedTrackingAggregates":"number","resumedAutoPausedShows":"number","resumedCompletedShows":"number","runId":"string","scanned":"number","scheduleCacheBucketsRead":"number","scheduleCacheBucketsWritten":"number","scheduleCacheBytesRead":"number","scheduleCacheBytesWritten":"number","scheduleCacheIndexBytesRead":"number","scheduleCacheIndexRowsRead":"number","scheduleCacheRowsSkipped":"number","scheduleCacheRowsUpdated":"number","skippedTitleFallback":"number","skippedUnchangedFeedProjections":"number","skippedUnchangedShows":"number","skippedUnchangedUserShows":"number","supersededShowIds":["Id<\"shows\">"]}
+    },
+    "scheduleConfidence.cleanupSyntheticDevCases": {
+      "kind": "mutation", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"importToken":"string"},
+      "returns": {"cleanedScheduleRows":"number","deletedFeedProjections":"number","deletedShows":"number","deletedUserShows":"number","deletedWatchedEpisodes":"number"}
+    },
+    "scheduleConfidence.exportScheduleCacheWindow": {
+      "kind": "query", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"endDate":"string","importToken":"string","paginationOpts":{"cursor":{"$union":["null","string"]},"endCursor?":{"$union":["null","string","undefined"]},"id?":{"$union":["number","undefined"]},"maximumBytesRead?":{"$union":["number","undefined"]},"maximumRowsRead?":{"$union":["number","undefined"]},"numItems":"number"},"startDate":"string"},
+      "returns": {"continueCursor":"string","isDone":"boolean","page":[{"date":"string","episodes":"string","lastUpdated":"number","mediaType":{"$union":["\"anime\"","\"tv\""]}}],"pageStatus?":{"$union":["\"SplitRecommended\"","\"SplitRequired\"","null","undefined"]},"splitCursor?":{"$union":["null","string","undefined"]}}
+    },
+    "scheduleConfidence.exportTrackedLibrary": {
+      "kind": "query", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"importToken":"string","paginationOpts":{"cursor":{"$union":["null","string"]},"endCursor?":{"$union":["null","string","undefined"]},"id?":{"$union":["number","undefined"]},"maximumBytesRead?":{"$union":["number","undefined"]},"maximumRowsRead?":{"$union":["number","undefined"]},"numItems":"number"}},
+      "returns": {"continueCursor":"string","isDone":"boolean","page":[{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"firstAired":{"$union":["null","string"]},"imdbId":{"$union":["null","string"]},"lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"posterUrl":{"$union":["null","string"]},"projectionId":"Id<\"feedProjections\">","projectionNeedsRepair":"boolean","remainingEpisodes":{"$union":["null","number"]},"showId":"Id<\"shows\">","showStatus":{"$union":["null","string"]},"showVersion":{"$union":["null","string"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"tvmazeId":{"$union":["null","number"]},"userId":"Id<\"users\">","userShowId":"Id<\"userShows\">","watchedEpisodeAnchors":[{"episode":"number","season":"number"}],"watchedEpisodesCount":"number"}],"pageStatus?":{"$union":["\"SplitRecommended\"","\"SplitRequired\"","null","undefined"]},"splitCursor?":{"$union":["null","string","undefined"]}}
+    },
+    "scheduleConfidence.getScheduleProjectionDiagnostics": {
+      "kind": "query", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"endDate":"string","importToken":"string","mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]},"startDate":"string","userId":"Id<\"users\">"},
+      "returns": {"active":"boolean","coveredWindow":{"$union":["null",{"countRowCount":"number","countWindowEndDate":"string","countWindowStartDate":"string","eventCount":"number","generatedAt":"number","projectionUpdatedAt":"number","runId":"string","scheduleEndDate":"string","scheduleStartDate":"string"}]},"currentProjectedRowsInRange":"number","latestFeedProjectionUpdatedAt":"number","latestScheduleProjectionUpdatedAt":"number","mediaFilter":"string","projectedRowsInRange":"number","queryPath":"string","reason":"string","requestedEndDate":"string","requestedStartDate":"string","windowCount":"number"}
+    },
+    "scheduleConfidence.getSyntheticDevCaseState": {
+      "kind": "query", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"importToken":"string"},
+      "returns": {"count":"number","rows":[{"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"projections":[{"homeSortAt":{"$union":["null","number"]},"newEpisodeSignalAt":{"$union":["null","number"]},"projectionId":"Id<\"feedProjections\">","remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number"}],"providerIds":{"anilistId":{"$union":["null","number"]},"imdbId":{"$union":["null","string"]},"malId":{"$union":["null","number"]},"tmdbId":{"$union":["null","number"]},"tvmazeId":{"$union":["null","number"]}},"releasedEpisodes":{"$union":["null","number"]},"scheduleCacheEntries":[{"airDate":{"$union":["null","string"]},"date":"string","episodeNumber":"number","mediaType":{"$union":["\"anime\"","\"tv\""]},"seasonNumber":"number","showId":"string"}],"showId":"Id<\"shows\">","title":"string","totalEpisodes":{"$union":["null","number"]},"userShows":[{"completedAt":{"$union":["null","number"]},"lastWatchedAt":{"$union":["null","number"]},"newEpisodeSignalAt":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"userShowId":"Id<\"userShows\">","watchedEpisodesCount":{"$union":["null","number"]}}],"watchedEpisodeRows":"number"}]}
+    },
+    "scheduleConfidence.repairTrackingAggregatesForShow": {
+      "kind": "mutation", "calledBy": [],
+      "args": {"importToken":"string","mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"providerIds":{"anilistId?":{"$union":["number","undefined"]},"imdbId?":{"$union":["string","undefined"]},"malId?":{"$union":["number","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"$union":[{"clearedStaleEpisodeSignals":"number","matchedShow":"boolean","patchedFeedProjections":"number","patchedUserShows":"number","repairedTrackingAggregates":"number","scannedUserShows":"number","showId":"Id<\"shows\">"},{"clearedStaleEpisodeSignals":"number","matchedShow":"boolean","patchedFeedProjections":"number","patchedUserShows":"number","repairedTrackingAggregates":"number","scannedUserShows":"number"}]}
+    },
+    "scheduleConfidence.replaceUserScheduleProjectionWindow": {
+      "kind": "mutation", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"countWindowEndDate":"string","countWindowStartDate":"string","counts":[{"availableCount":"number","futureCount":"number","mediaFilter":{"$union":["\"all\"","\"anime\"","\"tv\""]},"projectionUpdatedAt":"number","reconciledAt":"number","routeId":"string","unavailableCount":"number","updatedAt":"number"}],"events":[{"airDate?":{"$union":["string","undefined"]},"airtimeMs":"number","anilistId?":{"$union":["number","undefined"]},"date":"string","episodeDedupeKey":"string","episodeName?":{"$union":["string","undefined"]},"episodeNumber":"number","feedProjectionId":"Id<\"feedProjections\">","imdbId?":{"$union":["string","undefined"]},"malId?":{"$union":["number","undefined"]},"matchConfidence":{"$union":["\"bridged_id\"","\"direct_id\"","\"title_fallback\"","\"verified_title\""]},"mediaType":{"$union":["\"anime\"","\"tv\""]},"posterUrl?":{"$union":["string","undefined"]},"projectionUpdatedAt":"number","reconciledAt":"number","routeId":"string","sameTrackedShowDayKey":"string","seasonNumber":"number","seriesDedupeKey":"string","showId":"Id<\"shows\">","showTitle":"string","sourceMatchesTracked":"boolean","sourceMediaType":{"$union":["\"anime\"","\"tv\""]},"sourceProvider?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]},"updatedAt":"number","userShowId":"Id<\"userShows\">"}],"generatedAt":"number","importToken":"string","runId":"string","scheduleEndDate":"string","scheduleStartDate":"string","userId":"Id<\"users\">"},
+      "returns": {"countWindowEndDate":"string","countWindowStartDate":"string","deletedCounts":"number","deletedEvents":"number","deletedWindows":"number","insertedCounts":"number","insertedEvents":"number","runId":"string","scheduleEndDate":"string","scheduleStartDate":"string","userId":"Id<\"users\">"}
+    },
+    "scheduleConfidence.seedSyntheticDevCases": {
+      "kind": "mutation", "calledBy": ["scripts/schedule-confidence.mjs"],
+      "args": {"importToken":"string","reset?":{"$union":["false","true","undefined"]}},
+      "returns": {"cleanup":{"$union":["null",{"cleanedScheduleRows":"number","deletedFeedProjections":"number","deletedShows":"number","deletedUserShows":"number","deletedWatchedEpisodes":"number"}]},"created":[{"key":"string","releasedEpisodes":"number","showId":"Id<\"shows\">","status":"string","title":"string","totalEpisodes":"number","userShowId":"Id<\"userShows\">","watchedEpisodesCount":"number"}],"userId":"Id<\"users\">"}
+    },
+    "sharedGameActions.create": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"mode":{"$union":["\"duel\"","\"shortlist\""]},"name":"string","note":"string","shows":[{"appUrl":"string","genres":["string"],"id":"string","kind":"string","poster":"string","runtime":{"$union":["null","number"]},"title":"string","url":"string","year":"string"}],"title":"string"},
+      "returns": {"expiresAt":"number","token":"string"}
+    },
+    "sharedGames.get": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"token":"string"},
+      "returns": {"$union":["null",{"expiresAt":"number","mode":{"$union":["\"duel\"","\"shortlist\""]},"name":"string","note":"string","shows":[{"appUrl":"string","genres":["string"],"id":"string","kind":"string","poster":"string","runtime":{"$union":["null","number"]},"title":"string","url":"string","year":"string"}],"title":"string"}]}
+    },
+    "sharedGames.revoke": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"token":"string"},
+      "returns": "null"
+    },
+    "shows.addAnimeToWatchlistWithRelations": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"autoTrackedInserted":"number","discoveredShows":"number","insertedUserShows":"number","rootAnilistId":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"synced":"boolean"}
+    },
+    "shows.addToWatchlist": {
+      "kind": "mutation", "calledBy": ["app 0.1.8-0.1.10"],
+      "args": {"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]}}
+    },
+    "shows.batchMarkEpisodesWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"episodes":[{"episode":"number","runtime?":{"$union":["number","undefined"]},"season":"number"}],"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"addedCount":"number","processedCount":"number","runtimeUpdatedCount":"number","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"watchedEpisodes":"number"}
+    },
+    "shows.batchMarkWatched": {
+      "kind": "mutation", "calledBy": [],
+      "args": {"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},"upToEpisode":"number","upToSeason":"number"},
+      "returns": {"addedCount":"number","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"totalWatched":"number"}
+    },
+    "shows.batchRewatchEpisodes": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"episodes":[{"episode":"number","runtime?":{"$union":["number","undefined"]},"season":"number"}],"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"insertedCount":"number","processedCount":"number","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"updatedCount":"number","watchedEpisodes":"number"}
+    },
+    "shows.clearRelatedAnimeWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"show":{"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"$union":[{"hitCap":"boolean","removedCount":"number","showsCleared":"number"},{"hitCap?":"undefined","removedCount":"number","showsCleared":"number"}]}
+    },
+    "shows.clearShowWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"removedCount":"number"}
+    },
+    "shows.getAnimeFranchiseHomeSettings": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"relationRootAnilistId":"number"},
+      "returns": {"completionBehavior":{"$union":["\"ask_every_time\"","\"auto_open_next\"","\"auto_pause_others_keep_next\""]},"effectiveRelationMode":{"$union":["\"all_relations\"","\"core_only\""]},"franchiseRelationMode":{"$union":["\"all_relations\"","\"core_only\"","null"]},"globalRelationMode":{"$union":["\"all_relations\"","\"core_only\""]},"lastRelationSyncAt":{"$union":["null","number"]}}
+    },
+    "shows.getEpisodeWatchCounts": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": [{"count":"number","episode":"number","season":"number"}]
+    },
+    "shows.getEpisodeWatchHistory": {
+      "kind": "query", "calledBy": [],
+      "args": {"episode":"number","season":"number","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"$union":["null",{"firstWatchedAt":"number","lastWatchedAt":"number","watchCount":"number","watchHistory":["number"]}]}
+    },
+    "shows.getHomeActiveFeed": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"homeSortAt":"number","id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"}]
+    },
+    "shows.getHomeDashboard": {
+      "kind": "query", "calledBy": [],
+      "args": {},
+      "returns": {"movies":[{"anilistFormat":{"$union":["null","string"]},"anilistId":{"$union":["null","number"]},"animeSeason":{"$union":["null","string"]},"animeSeasonYear":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"genres":["string"],"id":"string","imdbId":{"$union":["null","string"]},"lastActivityAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"rating":{"$union":["null","number"]},"relationRootAnilistId":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number"}],"shows":[{"anilistId":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"genres":["string"],"id":"string","imdbId":{"$union":["null","string"]},"lastActivityAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"rating":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number"}]}
+    },
+    "shows.getHomeFeed": {
+      "kind": "query", "calledBy": [],
+      "args": {},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"homeSortAt":"number","id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"}]
+    },
+    "shows.getHomeNotStartedFeed": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"homeSortAt":"number","id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"}]
+    },
+    "shows.getHomePausedFeed": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"homeSortAt":"number","id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"}]
+    },
+    "shows.getHomeWatchingWithOthersFeed": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaFilter?":{"$union":["\"anime\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"autoPausedAt":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"homeSortAt":"number","id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"newEpisodeSignalAt":{"$union":["null","number"]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":{"$union":["\"in_progress\"","\"not_started\"","\"tba\"","\"upcoming\""]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"}]
+    },
+    "shows.getLibrary": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"status?":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\"","undefined"]}},
+      "returns": [{"anilistFormat":{"$union":["null","string"]},"anilistId":{"$union":["null","number"]},"animeSeason":{"$union":["null","string"]},"animeSeasonYear":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"episodeRuntime":{"$union":["null","number"]},"firstAired":{"$union":["null","string"]},"genres":["string"],"id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastActivityAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"rating":{"$union":["null","number"]},"relationRootAnilistId":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number"}]
+    },
+    "shows.getLibraryCounts": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]}},
+      "returns": {"[string]":{"[string]":"number"}}
+    },
+    "shows.getMovieWatchHistory": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"$union":["null",{"firstWatchedAt":"number","lastWatchedAt":"number","watchCount":"number","watchHistory":["number"]}]}
+    },
+    "shows.getRecommendationSeedsByMedia": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limitPerType?":{"$union":["number","undefined"]}},
+      "returns": {"anime":[{"anilistId":{"$union":["number","undefined"]},"id":"string","lastWatchedAt":"number","malId":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["number","undefined"]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number","year":{"$union":["null","number"]}}],"movie":[{"anilistId":{"$union":["number","undefined"]},"id":"string","lastWatchedAt":"number","malId":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["number","undefined"]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number","year":{"$union":["null","number"]}}],"tv":[{"anilistId":{"$union":["number","undefined"]},"id":"string","lastWatchedAt":"number","malId":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["number","undefined"]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number","year":{"$union":["null","number"]}}]}
+    },
+    "shows.getRecommendations": {
+      "kind": "query", "calledBy": [],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["number","undefined"]},"id":"string","lastWatchedAt":"number","malId":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["number","undefined"]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number","year":{"$union":["null","number"]}}]
+    },
+    "shows.getRelatedAnimeForShow": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": [{"anilistFormat":{"$union":["null","string"]},"anilistId":{"$union":["null","number"]},"animeSeason":{"$union":["null","string"]},"animeSeasonYear":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"isAutoTracked":"boolean","isInWatchlist":"boolean","malId":{"$union":["null","number"]},"mediaType":"\"anime\"","posterUrl":{"$union":["null","string"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\"","null"]},"title":"string"}]
+    },
+    "shows.getShowIdByExternal": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"$union":["Id<\"shows\">","null"]}
+    },
+    "shows.getTrackedIds": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"lastWatchedAt":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"watchedEpisodesCount":"number","year":{"$union":["null","number"]}}]
+    },
+    "shows.getUserAnimeHomeSettings": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": {"completionBehavior":{"$union":["\"ask_every_time\"","\"auto_open_next\"","\"auto_pause_others_keep_next\""]},"pausedSectionMode":{"$union":["\"all_paused\"","\"auto_paused_only\""]},"relationMode":{"$union":["\"all_relations\"","\"core_only\""]},"updatedAt":"number","watchlistAirtimeMode":{"$union":["\"after_airtime\"","\"same_day\""]}}
+    },
+    "shows.getUserAutomationPreferences": {
+      "kind": "query", "calledBy": [],
+      "args": {},
+      "returns": {"autoCompleteEnabled":"boolean","autoPauseDays":"number","autoPauseEnabled":"boolean","droppedReminderDays":"number","droppedRemindersEnabled":"boolean","newSeasonNotifications":"boolean"}
+    },
+    "shows.getUserShowTracking": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"$union":[{"confirmedRelease":{"$union":["null",{"airTimestamp":"number","episodeNumber":"number","name":"string","releasedEpisodes":"number","seasonNumber":"number","tmdbAirDate":"string","verifiedAt":"number"}]},"inWatchlist":"boolean","isFavorite":"boolean","relationRootAnilistId":{"$union":["null","number"]},"showId":{"$union":["null","string"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\"","null"]},"watchedEpisodes":"number","watchingWithNames":["string"],"watchingWithOthers":"boolean"},{"confirmedRelease?":"undefined","inWatchlist":"boolean","isFavorite":"boolean","relationRootAnilistId":"null","showId":"null","status":"null","watchedEpisodes":"number","watchingWithNames":["never"],"watchingWithOthers":"boolean"}]}
+    },
+    "shows.getUserWatchlistShows": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": [{"id":"Id<\"shows\">","mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"posterUrl":{"$union":["null","string"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string"}]
+    },
+    "shows.getWatchedEpisodesForSeason": {
+      "kind": "query", "calledBy": ["app 0.1.2-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"season":"number","tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": ["string"]
+    },
+    "shows.getWatchedEpisodesForSeasonAction": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"season":"number","tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": ["string"]
+    },
+    "shows.getWatchedSeasonProgress": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": [{"season":"number","watchedEpisodes":"number"}]
+    },
+    "shows.getWatchlist": {
+      "kind": "query", "calledBy": [],
+      "args": {},
+      "returns": [{"anilistId":{"$union":["null","number"]},"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"id":"string","imdbId":{"$union":["null","string"]},"isAutoTracked":"boolean","lastWatchedAt":"number","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"tv\""]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"progressPercent":{"$union":["null","number"]},"remainingEpisodes":{"$union":["null","number"]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"title":"string","tmdbId":{"$union":["null","number"]},"totalEpisodes":{"$union":["null","number"]},"trackingState":"string","tvmazeId":{"$union":["null","number"]},"watchedEpisodes":"number"}]
+    },
+    "shows.importTrackedShows": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"items":[{"favorite?":{"$union":["false","true","undefined"]},"followedAt?":{"$union":["number","undefined"]},"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"watchedEpisodes":[{"episode":"number","importMatchMethod?":{"$union":["\"exact\"","\"ordinal\"","undefined"]},"isSpecial?":{"$union":["false","true","undefined"]},"providerEpisodeId?":{"$union":["string","undefined"]},"runtime?":{"$union":["number","undefined"]},"season":"number","sourceEpisode?":{"$union":["number","undefined"]},"sourceEpisodeId?":{"$union":["string","undefined"]},"sourceEpisodeIds?":{"$union":["undefined",["string"]]},"sourceSeason?":{"$union":["number","undefined"]},"unmatched?":{"$union":["false","true","undefined"]},"watchCount?":{"$union":["number","undefined"]},"watchHistory?":{"$union":["undefined",["number"]]},"watchedAt?":{"$union":["number","undefined"]}}]}]},
+      "returns": {"canonicalEpisodes":"number","favoritesAdded":"number","importedShows":"number","insertedEpisodes":"number","skippedEpisodes":"number","unmatchedEpisodes":"number","updatedEpisodes":"number"}
+    },
+    "shows.markSeasonWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"episodes":[{"episode":"number","runtime?":{"$union":["number","undefined"]}}],"season":"number","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"addedCount":"number","runtimeUpdatedCount":"number","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"watchedEpisodes":"number"}
+    },
+    "shows.pauseOtherRelatedAnimeEntries": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"keepNext?":{"$union":["undefined",{"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}]},"show":{"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"pausedCount":"number","relatedCount":"number"}
+    },
+    "shows.pruneAnimeFranchiseToCoreRelations": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"relationRootAnilistId":"number"},
+      "returns": {"removedCount":"number","scanned":"number"}
+    },
+    "shows.refreshTrackedShowMetadata": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"$union":[{"externalShowId":{"$union":["null","string"]},"reason":"\"ok\"","refreshed":"true","releasedEpisodes":{"$union":["null","number"]},"repairedUsers":"number","resumedUserShows":"number","status":{"$union":["null","string"]},"totalEpisodes":{"$union":["null","number"]},"totalSeasons":{"$union":["null","number"]}},{"externalShowId":{"$union":["null","string"]},"reason":{"$union":["\"not_tracked\"","\"show_not_found\"","\"superseded\"","\"throttled\"","\"unsupported_show_source\""]},"refreshed":"false","repairedUsers":"number","resumedUserShows":"number"}]}
+    },
+    "shows.removeFromWatchlist": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"removed":"boolean","watchedEpisodesRemoved":"number"}
+    },
+    "shows.repairMyShowsTrackingBatch": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"continueCursor?":{"$union":["string","undefined"]},"pageSize?":{"$union":["number","undefined"]}},
+      "returns": {"continueCursor":{"$union":["null","string"]},"isDone":"boolean","patched":"number","scanned":"number","watchedEpisodesCount":"number","watchedRuntimeMinutes":"number","watchedTotalCount":"number"}
+    },
+    "shows.repairShowMetadataByProvider": {
+      "kind": "action", "calledBy": [],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"force?":{"$union":["false","true","undefined"]},"importToken":"string","malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"$union":[{"externalShowId":{"$union":["null","string"]},"reason":"\"ok\"","refreshed":"true","releasedEpisodes":{"$union":["null","number"]},"repairedUsers":"number","resumedUserShows":"number","status":{"$union":["null","string"]},"totalEpisodes":{"$union":["null","number"]},"totalSeasons":{"$union":["null","number"]}},{"externalShowId":{"$union":["null","string"]},"reason":{"$union":["\"not_tracked\"","\"show_not_found\"","\"superseded\"","\"throttled\"","\"unsupported_show_source\""]},"refreshed":"false","repairedUsers":"number","resumedUserShows":"number"}]}
+    },
+    "shows.repairTrackingForShow": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistId?":{"$union":["number","undefined"]},"malId?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": {"patched":"boolean","projectionUpdated":"boolean","reason":{"$union":["\"invalid_lookup\"","\"not_tracked\"","\"ok\"","\"show_not_found\""]},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\"","null"]},"watchedEpisodesCount":"number","watchedRuntimeMinutes":"number","watchedTotalCount":"number"}
+    },
+    "shows.resetUserTrackingData": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": {"batches":"number","completed":"boolean","removedFavorites":"number","removedFeedProjections":"number","removedLists":"number","removedUserShows":"number","removedWatchedEpisodes":"number"}
+    },
+    "shows.setAnimeFranchiseRelationMode": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"relationMode":{"$union":["\"all_relations\"","\"core_only\"","\"inherit\""]},"relationRootAnilistId":"number"},
+      "returns": {"$union":[{"relationMode":"null"},{"relationMode":{"$union":["\"all_relations\"","\"core_only\""]}}]}
+    },
+    "shows.setFavoriteStatus": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"isFavorite":"boolean","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"isFavorite":"boolean"}
+    },
+    "shows.setUserAnimeHomeSettings": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"completionBehavior?":{"$union":["\"ask_every_time\"","\"auto_open_next\"","\"auto_pause_others_keep_next\"","undefined"]},"lastKnownUpdatedAt?":{"$union":["number","undefined"]},"pausedSectionMode?":{"$union":["\"all_paused\"","\"auto_paused_only\"","undefined"]},"relationMode?":{"$union":["\"all_relations\"","\"core_only\"","undefined"]},"watchlistAirtimeMode?":{"$union":["\"after_airtime\"","\"same_day\"","undefined"]}},
+      "returns": {"completionBehavior":{"$union":["\"ask_every_time\"","\"auto_open_next\"","\"auto_pause_others_keep_next\""]},"pausedSectionMode":{"$union":["\"all_paused\"","\"auto_paused_only\""]},"relationMode":{"$union":["\"all_relations\"","\"core_only\""]},"updatedAt":"number","watchlistAirtimeMode":{"$union":["\"after_airtime\"","\"same_day\""]}}
+    },
+    "shows.setWatchlistStatus": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},"status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"watchingWithNames?":{"$union":["undefined",["string"]]},"watchingWithOthers?":{"$union":["false","true","undefined"]}},
+      "returns": {"inWatchlist":"boolean","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]}}
+    },
+    "shows.syncAnimeRelationsForRoot": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"force?":{"$union":["false","true","undefined"]},"relationRootAnilistId":"number"},
+      "returns": {"autoTrackedInserted":"number","discoveredShows":"number","insertedUserShows":"number","relationMode":{"$union":["\"all_relations\"","\"core_only\""]},"rootAnilistId":"number","skipped?":{"$union":["false","true","undefined"]},"synced":"boolean"}
+    },
+    "shows.syncTrackedAnimeRelations": {
+      "kind": "action", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"force?":{"$union":["false","true","undefined"]}},
+      "returns": {"results":[{"autoTrackedInserted":"number","discoveredShows":"number","insertedUserShows":"number","rootAnilistId":"number","synced":"boolean"}],"scannedRoots":"number","syncedRoots":"number"}
+    },
+    "shows.toggleEpisodeWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"action":{"$union":["\"rewatch\"","\"toggle\""]},"episode":"number","runtime?":{"$union":["number","undefined"]},"season":"number","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},"watched?":{"$union":["false","true","undefined"]}},
+      "returns": {"$union":[{"isRewatch":"boolean","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\""]},"watchCount":"number","watched":"boolean","watchedEpisodes":"number"},{"isRewatch":"boolean","status?":"undefined","watchCount":"number","watched":"boolean","watchedEpisodes?":"undefined"},{"isRewatch?":"undefined","status?":"undefined","watchCount":"number","watched":"boolean","watchedEpisodes":"number"},{"isRewatch?":"undefined","status?":"undefined","watchCount?":"undefined","watched":"boolean","watchedEpisodes":"number"}]}
+    },
+    "shows.toggleMovieWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"action":{"$union":["\"rewatch\"","\"toggle\""]},"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"$union":[{"isRewatch":"boolean","watchCount":"number","watched":"boolean"},{"isRewatch?":"undefined","watchCount":"number","watched":"boolean"}]}
+    },
+    "shows.undoRemoveFromWatchlist": {
+      "kind": "mutation", "calledBy": ["app 0.1.9-0.1.10"],
+      "args": {"show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": "boolean"
+    },
+    "shows.unmarkEpisodesWatchedFrom": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"episode":"number","season":"number","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"removedCount":"number","status":{"$union":["\"completed\"","\"dropped\"","\"paused\"","\"plan_to_watch\"","\"watching\"","undefined"]},"watchedEpisodes":"number"}
+    },
+    "shows.unmarkSeasonWatched": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"season":"number","show":{"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}}},
+      "returns": {"removedCount":"number","watchedEpisodes":"number"}
+    },
+    "shows.upsertShow": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"anilistFormat?":{"$union":["string","undefined"]},"anilistId?":{"$union":["number","undefined"]},"animeSeason?":{"$union":["string","undefined"]},"animeSeasonYear?":{"$union":["number","undefined"]},"backdropUrl?":{"$union":["string","undefined"]},"episodeRuntime?":{"$union":["number","undefined"]},"firstAired?":{"$union":["string","undefined"]},"genres?":{"$union":["undefined",["string"]]},"imdbId?":{"$union":["string","undefined"]},"lastRelationSyncAt?":{"$union":["number","undefined"]},"lastUpdated":"number","malId?":{"$union":["number","undefined"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"rating?":{"$union":["number","undefined"]},"relatedAnilistIds?":{"$union":["undefined",["number"]]},"releasedEpisodes?":{"$union":["number","undefined"]},"rootAnilistId?":{"$union":["number","undefined"]},"status?":{"$union":["string","undefined"]},"title":"string","titleLower?":{"$union":["string","undefined"]},"tmdbId?":{"$union":["number","undefined"]},"totalEpisodes?":{"$union":["number","undefined"]},"totalSeasons?":{"$union":["number","undefined"]},"tvdbId?":{"$union":["number","undefined"]},"tvmazeId?":{"$union":["number","undefined"]}},
+      "returns": "Id<\"shows\">"
+    },
+    "stats.getProfileIdentity": {
+      "kind": "query", "calledBy": ["app 0.1.6-0.1.10"],
+      "args": {},
+      "returns": {"avatarUrl":{"$union":["string","undefined"]},"bannerUrl":{"$union":["string","undefined"]},"bio":"string","username":"string"}
+    },
+    "stats.getUserFavorites": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"limit?":{"$union":["number","undefined"]},"mediaType?":{"$union":["\"anime\"","\"movie\"","\"tv\"","undefined"]}},
+      "returns": [{"anilistId":{"$union":["null","number"]},"backdropUrl":{"$union":["string","undefined"]},"id":"Id<\"shows\">","malId":{"$union":["null","number"]},"mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"posterUrl":{"$union":["string","undefined"]},"title":"string","tmdbId":{"$union":["null","number"]}}]
+    },
+    "stats.getUserProfileSummary": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.6"],
+      "args": {},
+      "returns": {"avatarUrl":{"$union":["string","undefined"]},"bannerUrl":{"$union":["string","undefined"]},"bio":"string","completedShows":"number","currentStreak":"number","longestStreak":"number","movieCount":"number","totalEpisodesWatched":"number","totalTrackedShows":"number","username":"string"}
+    },
+    "stats.getUserStats": {
+      "kind": "query", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": {"$union":["null",{"animeEpisodes":"number","animeWatchTimeBreakdown":{"days":"number","hours":"number","minutes":"number","months":"number"},"animeWatchTimeFormatted":"string","animeWatchTimeMinutes":"number","avatarUrl":{"$union":["string","undefined"]},"bannerUrl":{"$union":["string","undefined"]},"bio":"string","commentsCount":"number","completedShows":"number","currentStreak":"number","followersCount":"number","followingCount":"number","longestStreak":"number","movieCount":"number","movieWatchTimeBreakdown":{"days":"number","hours":"number","minutes":"number","months":"number"},"movieWatchTimeFormatted":"string","movieWatchTimeMinutes":"number","statsRebuiltAt":"number","statsSource":"\"cached\"","statsStale":"boolean","topRewatchedShows":[{"title":"string","watchCount":"number"}],"totalEpisodesWatched":"number","totalRewatches":"number","totalTrackedShows":"number","totalWatchTimeBreakdown":{"days":"number","hours":"number","minutes":"number","months":"number"},"totalWatchTimeFormatted":"string","totalWatchTimeMinutes":"number","tvEpisodes":"number","tvWatchTimeBreakdown":{"days":"number","hours":"number","minutes":"number","months":"number"},"tvWatchTimeFormatted":"string","tvWatchTimeMinutes":"number","uniqueEpisodesWatched":"number","username":"string"}]}
+    },
+    "stats.getWatchHistory": {
+      "kind": "query", "calledBy": [],
+      "args": {"limit?":{"$union":["number","undefined"]}},
+      "returns": [{"episode":"number","id":"Id<\"watchedEpisodes\">","mediaType":{"$union":["\"anime\"","\"movie\"","\"tv\""]},"season":"number","showTitle":"string","watchCount":"number","watchHistory":["number"],"watchedAt":"number"}]
+    },
+    "stats.rebuildUserStats": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": {"scheduled":"boolean"}
+    },
+    "stats.requestUserStatsRebuild": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {},
+      "returns": {"scheduled":"boolean"}
+    },
+    "stats.upsertUserProfile": {
+      "kind": "mutation", "calledBy": ["app 0.1.0-0.1.10"],
+      "args": {"avatarUrl?":{"$union":["string","undefined"]},"bannerUrl?":{"$union":["string","undefined"]},"bio?":{"$union":["string","undefined"]},"username?":{"$union":["string","undefined"]}},
+      "returns": {"avatarUrl":"string","bannerUrl":"string","bio":"string","username":"string"}
+    },
+    "suggestions.getPassed": {
+      "kind": "query", "calledBy": ["app 0.1.8-0.1.10"],
+      "args": {},
+      "returns": {"at":{"$union":["null","number"]},"passed":"string"}
+    },
+    "suggestions.notePassed": {
+      "kind": "mutation", "calledBy": ["app 0.1.8-0.1.10"],
+      "args": {"keys":["string"],"opened?":{"$union":["undefined",["string"]]}},
+      "returns": "null"
+    },
+    "trailers.getSeen": {
+      "kind": "query", "calledBy": ["app 0.1.9-0.1.10"],
+      "args": {},
+      "returns": "string"
+    },
+    "trailers.listLikes": {
+      "kind": "query", "calledBy": ["app 0.1.8-0.1.10"],
+      "args": {},
+      "returns": [{"backdropUrl":{"$union":["null","string"]},"firstAired":{"$union":["null","string"]},"likedAt":"number","mediaType":{"$union":["\"movie\"","\"tv\""]},"overview":{"$union":["null","string"]},"posterUrl":{"$union":["null","string"]},"title":"string","tmdbId":"number","videoKey":"string","videoName":{"$union":["null","string"]}}]
+    },
+    "trailers.noteSeen": {
+      "kind": "mutation", "calledBy": ["app 0.1.9-0.1.10"],
+      "args": {"seen":"string"},
+      "returns": "null"
+    },
+    "trailers.setLike": {
+      "kind": "mutation", "calledBy": ["app 0.1.8-0.1.10"],
+      "args": {"backdropUrl?":{"$union":["string","undefined"]},"firstAired?":{"$union":["string","undefined"]},"liked":"boolean","mediaType":{"$union":["\"movie\"","\"tv\""]},"overview?":{"$union":["string","undefined"]},"posterUrl?":{"$union":["string","undefined"]},"title":"string","tmdbId":"number","videoKey":"string","videoName?":{"$union":["string","undefined"]}},
+      "returns": {"liked":"boolean"}
+    },
+    "watchlistPush.preferences": {
+      "kind": "query", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {},
+      "returns": {"enabled":"boolean"}
+    },
+    "watchlistPush.registerDevice": {
+      "kind": "mutation", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"timeZone":"string","token":"string"},
+      "returns": "void"
+    },
+    "watchlistPush.setEnabled": {
+      "kind": "mutation", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"enabled":"boolean"},
+      "returns": "void"
+    },
+    "watchlistPush.unregisterDevice": {
+      "kind": "mutation", "calledBy": ["app 0.1.1-0.1.10"],
+      "args": {"token":"string"},
+      "returns": "void"
+    },
+    "watchlistWidget.issue": {
+      "kind": "action", "calledBy": ["app 0.1.2-0.1.10"],
+      "args": {"rows":[{"episodes":[{"episode":"number","season":"number"}],"routeId":"string"}]},
+      "returns": {"expiresAt":"number","token":"string"}
+    },
+    "watchlistWidget.mark": {
+      "kind": "action", "calledBy": ["targets/watchlist-widget/_shared/MarkWatchedIntent.swift"],
+      "args": {"episode":"number","routeId":"string","season":"number","token":"string"},
+      "returns": {"next":{"$union":["null",{"episode":"number","season":"number"}]},"saved":"boolean"}
+    }
+  },
+  "sdk": {
+    "auth.signIn": {
+      "kind": "action", "calledBy": ["@convex-dev/auth"],
+      "args": {"calledBy?":{"$union":["string","undefined"]},"params?":"any","provider?":{"$union":["string","undefined"]},"refreshToken?":{"$union":["string","undefined"]},"verifier?":{"$union":["string","undefined"]}},
+      "returns": {"redirect?":{"$union":["string","undefined"]},"started?":{"$union":["false","true","undefined"]},"tokens?":{"$union":["null","undefined",{"refreshToken":"string","token":"string"}]},"verifier?":{"$union":["string","undefined"]}}
+    },
+    "auth.signOut": {
+      "kind": "action", "calledBy": ["@convex-dev/auth"],
+      "args": {},
+      "returns": "void"
+    }
+  }
+}

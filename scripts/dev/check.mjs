@@ -20,7 +20,7 @@ const SOURCE_EXT = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".d.t
 const PLATFORM = ["", ".ios", ".android", ".native", ".web"];
 const TEST_FILE = /\.test\.(ts|tsx|mjs|js)$/;
 // `npm run lint` lints these directories and nothing else, so the changed-only lint does the same.
-const LINT_DIRS = ["app", "components"];
+const LINT_DIRS = ["app", "components", "hooks", "convex", "lib"];
 const LINT_FILE = /\.(js|jsx|ts|tsx)$/;
 // The `include` list of tsconfig.json.
 const APP_DIRS = ["app", "components", "constants", "convex", "hooks", "lib", "store", "types"];
@@ -116,7 +116,7 @@ export function listFiles(root) {
  * Every repo file a source file names: imports, requires, and quoted paths that exist (tests read sources as text).
  * `known` is the set of files that count as existing; a deleted file belongs in it so its importers are still found.
  */
-export function references(root, file, known = new Set(listFiles(root))) {
+export function references(root, file, known = new Set(listFiles(root)), { importsOnly = false } = {}) {
   let text;
   try {
     text = readFileSync(path.join(root, file), "utf8");
@@ -145,6 +145,7 @@ export function references(root, file, known = new Set(listFiles(root))) {
     if (spec.startsWith("@/")) resolve(spec.slice(2));
     else if (spec.startsWith(".")) resolve(path.posix.join(dir, spec));
   }
+  if (importsOnly) return [...found];
   const quotedPaths = /["'`]((?:\.{1,2}\/)*[\w@()[\]-][\w@()[\]./-]*\.(?:tsx?|mjs|cjs|jsx?|json|sh|html|css))["'`]/g;
   for (const match of text.matchAll(quotedPaths)) {
     add(path.posix.join(dir, match[1]));
@@ -333,7 +334,7 @@ async function main(argv) {
     for (const file of change.changed) console.log(`  changed  ${file}`);
     for (const file of change.deleted) console.log(`  deleted  ${file}`);
     if (packages) console.log("  installed packages changed: checking everything");
-    console.log(`  lint       ${todo.lint.length ? todo.lint.join(" ") : "nothing under app/ or components/"}`);
+    console.log(`  lint       ${todo.lint.length ? todo.lint.join(" ") : "no changed files in linted directories"}`);
     console.log(`  typecheck  ${projects.length ? projects.join(" + ") : "no TypeScript project includes these files"}`);
     for (const group of todo.tests) console.log(`  tests      ${group.runner.join(" ")} ${group.files.join(" ")}`);
     console.log(`  (${todo.testCount} of ${todo.totalTests} test files)`);
