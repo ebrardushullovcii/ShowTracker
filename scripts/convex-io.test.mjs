@@ -10,10 +10,11 @@ import { watchlistDayStart } from "../lib/tracking/watchlist-episode-timing.ts";
 import { getWatchlistNotificationBody } from "../lib/tracking/watchlist-notification-copy.ts";
 import { backfillPage } from "../convex/watchedEpisodeRanges.ts";
 import {
+  findShowByLookupForRefresh,
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
-  addToWatchlist, applyAnimeRelationSync, removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress,
+  addToWatchlist, applyAnimeRelationSync, removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress, getRelatedAnimeForShow,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -413,6 +414,13 @@ test("a removed title comes back exactly as it was, once, and only while it is k
     ...Array.from({ length: 3200 }, (_, i) => ({ _id: `w${i}`, _creationTime: i, userId: "u", showId, season: 1, episode: i + 1, watchedAt: 1000 + i, runtime: 24,
       ...(i % 3 ? {} : { watchCount: 2, watchHistory: [i, 1000 + i], sourceSeason: 2, importMatchMethod: "title" }) })),
   ];
+  // Undo counts the restored episodes, so the numbers saved with the title have to describe them.
+  Object.assign(ctx.tables.shows.find(row => row._id === showId), { totalEpisodes: 4000, releasedEpisodes: 4000 });
+  Object.assign(ctx.tables.userShows.find(mine), {
+    watchedEpisodesCount: 3200, watchedTotalCount: 4267, watchedRuntimeMinutes: 4267 * 24,
+    watchedHistoryEpisodesCount: 3200, watchedHistoryTotalCount: 4267, watchedHistoryRuntimeMinutes: 4267 * 24,
+    watchedEpisodeRanges: "[[1,1,3200]]", lastWatchedAt: 4199,
+  });
   const own = ({ _id, _creationTime, ...row }) => row;
   const state = () => ({
     library: ctx.tables.userShows.filter(mine).map(own),
@@ -888,4 +896,200 @@ test("nightly reconciliation keeps unfinished viewers on Home when a season fina
       }
     } finally { cache.close(); }
   }
+});
+
+test("findShowByLookup returns early on ID-only misses without scanning by_mediaType while preserving IMDb and title lookups", async () => {
+  const fillerShows = Array.from({ length: 120 }, (_, i) => ({
+    _id: `filler-${i}`,
+    _creationTime: i + 1,
+    title: `Filler Show ${i}`,
+    mediaType: "tv",
+    tmdbId: 5000 + i,
+    lastUpdated: 1,
+  }));
+  const instance = database({
+    shows: [
+      ...fillerShows,
+      {
+        _id: "show-imdb",
+        _creationTime: 200,
+        title: "Imdb Target",
+        mediaType: "tv",
+        tmdbId: 101,
+        imdbId: "tt1234567",
+        firstAired: "2020-05-01",
+        lastUpdated: 1,
+      },
+      {
+        _id: "show-remake-old",
+        _creationTime: 201,
+        title: "The Office",
+        mediaType: "tv",
+        tmdbId: 201,
+        firstAired: "2001-07-09",
+        lastUpdated: 1,
+      },
+      {
+        _id: "show-remake-new",
+        _creationTime: 202,
+        title: "The Office",
+        mediaType: "tv",
+        tmdbId: 202,
+        firstAired: "2005-03-24",
+        lastUpdated: 1,
+      },
+    ],
+  });
+
+  const queriedIndexes = [];
+  const wrappedDb = {
+    ...instance.db,
+    query(table) {
+      const builder = instance.db.query(table);
+      const origWithIndex = builder.withIndex.bind(builder);
+      builder.withIndex = (name, callback) => {
+        queriedIndexes.push(`${table}:${name}`);
+        return origWithIndex(name, callback);
+      };
+      return builder;
+    },
+  };
+  const ctx = { db: wrappedDb };
+  const resetTelemetry = () => {
+    queriedIndexes.length = 0;
+    for (const key of Object.keys(instance.reads)) delete instance.reads[key];
+  };
+
+  // (a) ID-only misses skip by_mediaType scan completely (0 reads)
+  for (const args of [
+    { tmdbId: 999999, mediaType: "tv" },
+    { tvdbId: 999999, mediaType: "tv", title: "   ", imdbId: "   " },
+    { anilistId: 999999, malId: 999999, tvmazeId: 999999, mediaType: "tv" },
+  ]) {
+    resetTelemetry();
+    const hit = await findShowByLookupForRefresh._handler(ctx, args);
+    assert.equal(hit, null, JSON.stringify(args));
+    assert.equal(queriedIndexes.includes("shows:by_mediaType"), false, JSON.stringify(args));
+    assert.equal(instance.reads.shows ?? 0, 0, JSON.stringify(args));
+  }
+
+  // (b) Direct ID hit still resolves without scanning by_mediaType
+  resetTelemetry();
+  const direct = await findShowByLookupForRefresh._handler(ctx, { tmdbId: 101, mediaType: "tv" });
+  assert.equal(direct?._id, "show-imdb");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), false);
+
+  // (c) IMDb lookup still scans by_mediaType (case/whitespace normalized) and takes priority over title
+  resetTelemetry();
+  const byImdb = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    imdbId: "  TT1234567 ",
+    title: "The Office",
+  });
+  assert.equal(byImdb?._id, "show-imdb");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+
+  // (d) Title lookup preserves normalization, year tie-breaking, and ID conflict protection
+  resetTelemetry();
+  const byTitleYear = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    title: "  THE: Office ",
+    firstAired: "2005-03-24",
+  });
+  assert.equal(byTitleYear?._id, "show-remake-new");
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+
+  resetTelemetry();
+  const conflictMiss = await findShowByLookupForRefresh._handler(ctx, {
+    mediaType: "tv",
+    tmdbId: 999999,
+    title: "The Office",
+    firstAired: "2005-03-24",
+  });
+  assert.equal(conflictMiss, null);
+  assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+});
+
+async function relatedAnime(relatedAnilistIds, entries, userShows = []) {
+  const store = database({
+    users: [{ _id: "u" }], userShows,
+    shows: [
+      { _id: "source", mediaType: "anime", tmdbId: 42, anilistId: 1, title: "Source", relatedAnilistIds },
+      ...entries.map(entry => ({ mediaType: "anime", ...entry })),
+    ],
+  });
+  const lookups = [];
+  let pending = 0, peak = 0;
+  const query = store.db.query;
+  store.db.query = table => {
+    const builder = query(table);
+    const withIndex = builder.withIndex;
+    builder.withIndex = (index, filter) => {
+      if (index === "by_anilistId") {
+        filter({ eq: (_, id) => lookups.push(id) });
+        const take = builder.take;
+        builder.take = async limit => {
+          assert.equal(limit, 2);
+          peak = Math.max(peak, ++pending);
+          const rows = await take(limit);
+          pending--;
+          return rows;
+        };
+      }
+      return withIndex(index, filter);
+    };
+    return builder;
+  };
+  // Resolve the source via TMDB to isolate fallback AniList reads.
+  const ctx = { db: store.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  const cards = await getRelatedAnimeForShow._handler(ctx, { tmdbId: 42, mediaType: "anime" });
+  return { cards, lookups, peak, reads: store.reads };
+}
+
+test("related anime skips loaded IDs including an unlinked source and limits hydration to 40 sorted cards", async () => {
+  const entries = Array.from({ length: 42 }, (_, i) => ({
+    _id: "s" + i, anilistId: i + 2, rootAnilistId: 1, title: "Part " + i, animeSeasonYear: 2050 - i,
+  }));
+  const result = await relatedAnime([1, ...entries.map(row => row.anilistId)], entries);
+  assert.deepEqual(result.lookups, []);
+  assert.equal(result.reads.shows, 43);
+  assert.deepEqual(result.cards.map(card => card.anilistId), entries.reverse().slice(0, 40).map(row => row.anilistId));
+});
+
+test("related anime overlaps only distinct missing lookups and preserves card fields and order", async () => {
+  const result = await relatedAnime([2, 3, 4, 3, 5, 6], [
+    { _id: "linked", title: "Alpha", anilistId: 2, rootAnilistId: 1, animeSeasonYear: 2022 },
+    { _id: "earlier", title: "Zulu", anilistId: 3, animeSeasonYear: 2020 },
+    { _id: "extra", title: "Beta", anilistId: 4, animeSeasonYear: 2022, animeSeason: "FALL",
+      firstAired: "2022-10-01", posterUrl: "poster", backdropUrl: "backdrop", malId: 99, anilistFormat: "OVA" },
+    { _id: "tv", mediaType: "tv", anilistId: 5 },
+  ], [{ userId: "u", showId: "extra", status: "watching", isAutoTracked: true }]);
+  assert.deepEqual(result.lookups, [3, 4, 5, 6]);
+  assert.equal(result.peak, 4);
+  const base = { mediaType: "anime", posterUrl: null, backdropUrl: null, firstAired: null, malId: null,
+    anilistFormat: null, status: null, isInWatchlist: false, isAutoTracked: false, animeSeason: null };
+  assert.deepEqual(result.cards, [
+    { ...base, title: "Zulu", anilistId: 3, animeSeasonYear: 2020 },
+    { ...base, title: "Alpha", anilistId: 2, animeSeasonYear: 2022 },
+    { ...base, title: "Beta", anilistId: 4, animeSeasonYear: 2022, animeSeason: "FALL",
+      firstAired: "2022-10-01", posterUrl: "poster", backdropUrl: "backdrop", malId: 99, anilistFormat: "OVA",
+      status: "watching", isInWatchlist: true, isAutoTracked: true },
+  ]);
+});
+
+test("related anime keeps first anime duplicates, excludes source aliases and retains distinct missing IDs", async () => {
+  const result = await relatedAnime([1, 2, 3, 4, 4], [
+    { _id: "alias", anilistId: 1, rootAnilistId: 1, title: "Source alias" },
+    { _id: "later", anilistId: 2, rootAnilistId: 1, title: "A duplicate", _creationTime: 2 },
+    { _id: "first", anilistId: 2, rootAnilistId: 1, title: "First", _creationTime: 1 },
+    { _id: "tv", anilistId: 3, mediaType: "tv" },
+    { _id: "anime", anilistId: 3, title: "Second" },
+    { _id: "third", anilistId: 4, title: "Third" },
+    { _id: "duplicate", anilistId: 4, title: "Another duplicate" },
+    { _id: "x", rootAnilistId: 1, title: "X" },
+    { _id: "y", rootAnilistId: 1, title: "Y" },
+  ]);
+  assert.deepEqual(result.lookups, [3, 4]);
+  assert.deepEqual(result.cards.map(card => [card.anilistId, card.title]),
+    [[2, "First"], [3, "Second"], [4, "Third"], [null, "X"], [null, "Y"]]);
 });

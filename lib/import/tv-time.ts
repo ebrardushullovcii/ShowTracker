@@ -648,12 +648,15 @@ function maybeParseItem(value: unknown): ParsedImportItem | null {
 export function parseTvTimeImportJson(raw: string) {
   const parsed = JSON.parse(raw) as unknown;
   const queue: unknown[] = [parsed];
+  let queueHead = 0;
   const visited = new Set<unknown>();
   const candidates: ParsedImportItem[] = [];
   let visitedCount = 0;
 
-  while (queue.length > 0 && visitedCount < MAX_VISIT_NODES) {
-    const current = queue.shift();
+  while (queueHead < queue.length && visitedCount < MAX_VISIT_NODES) {
+    const current = queue[queueHead];
+    queue[queueHead] = undefined;
+    queueHead += 1;
     if (current === undefined || current === null) {
       continue;
     }

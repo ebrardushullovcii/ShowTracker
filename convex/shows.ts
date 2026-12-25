@@ -3047,13 +3047,18 @@ async function findShowByLookup(
   }
   const mediaType = args.mediaType;
 
+  const normalizedImdbId = args.imdbId?.trim().toLowerCase();
+  const normalizedTitle = normalizeLookupTitle(args.title);
+  if (!normalizedImdbId && !normalizedTitle) {
+    return null;
+  }
+
   const byMediaTypeCandidates = await ctx.db
     .query("shows")
     .withIndex("by_mediaType", (q) => q.eq("mediaType", mediaType))
     .order("desc")
     .take(500);
 
-  const normalizedImdbId = args.imdbId?.trim().toLowerCase();
   if (normalizedImdbId) {
     const byImdb = byMediaTypeCandidates.find(
       (candidate) => candidate.imdbId?.trim().toLowerCase() === normalizedImdbId
@@ -3063,7 +3068,6 @@ async function findShowByLookup(
     }
   }
 
-  const normalizedTitle = normalizeLookupTitle(args.title);
   if (!normalizedTitle) {
     return null;
   }
@@ -5249,26 +5253,31 @@ export const getRelatedAnimeForShow = query({
       .withIndex("by_rootAnilistId", (q) => q.eq("rootAnilistId", rootAnilistId))
       .collect();
 
-    const candidateMap = new Map<Doc<"shows">["_id"], Doc<"shows">>();
+    // Keep the source and then the first anime in index order for each AniList
+    // ID. Entries without one are distinct shows, even when both IDs are absent.
+    const candidateMap = new Map<number | Id<"shows">, Doc<"shows">>();
+    candidateMap.set(sourceShow.anilistId ?? sourceShow._id, sourceShow);
     for (const candidate of relatedCandidates) {
-      if (candidate.mediaType !== "anime") {
-        continue;
+      const key = candidate.anilistId ?? candidate._id;
+      if (candidate.mediaType === "anime" && !candidateMap.has(key)) {
+        candidateMap.set(key, candidate);
       }
-      candidateMap.set(candidate._id, candidate);
     }
 
-    if (!candidateMap.has(sourceShow._id)) {
-      candidateMap.set(sourceShow._id, sourceShow);
-    }
-
-    for (const relatedAnilistId of new Set(sourceShow.relatedAnilistIds ?? [])) {
-      const related = await ctx.db
-        .query("shows")
-        .withIndex("by_anilistId", (q) => q.eq("anilistId", relatedAnilistId))
-        .unique();
-      if (related && related.mediaType === "anime") {
-        candidateMap.set(related._id, related);
-      }
+    const missingIds = [...new Set(sourceShow.relatedAnilistIds)].filter(
+      (id) => !candidateMap.has(id)
+    );
+    const fallbackRows = await Promise.all(
+      missingIds.map((id) =>
+        ctx.db
+          .query("shows")
+          .withIndex("by_anilistId", (q) => q.eq("anilistId", id))
+          .take(2)
+      )
+    );
+    for (const rows of fallbackRows) {
+      const related = rows.find((row) => row.mediaType === "anime");
+      if (related) candidateMap.set(related.anilistId ?? related._id, related);
     }
 
     const relatedShows = Array.from(candidateMap.values())
@@ -6043,13 +6052,14 @@ export const undoRemoveFromWatchlist = mutation({
       .unique();
     if (!userShow || tracked) return false;
 
-    const userShowId = await ctx.db.insert("userShows", userShow);
+    await ctx.db.insert("userShows", userShow);
     for (const { episodes } of parts) {
       for (const episode of episodes) await ctx.db.insert("watchedEpisodes", episode);
     }
     for (const row of kept) await ctx.db.delete(row._id);
-    await upsertFeedProjectionForUserShow(ctx, userShowId);
-    await invalidateUserStatsCache(ctx, userId);
+    // Counts come from the restored episodes, not the saved copy. This also writes the feed row and
+    // marks the stats stale. The status stays exactly as it was saved.
+    await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false });
     return true;
   },
 });
@@ -7708,9 +7718,15 @@ export const clearRelatedAnimeWatched = mutation({
             autoPausedAt: undefined,
           });
         }
-
-        await refreshUserShowTrackingAggregates(ctx, userId, userShow.showId);
         showsCleared += 1;
+      }
+
+      // The cap can stop halfway through a title. Its counts, ranges and feed row must still
+      // match the episodes that are left, and paused or dropped titles stay that way.
+      if (!remainingEpisodes || removedForShow > 0) {
+        await refreshUserShowTrackingAggregates(ctx, userId, userShow.showId, {
+          deriveStatus: false,
+        });
       }
 
       removedCount += removedForShow;
@@ -9111,6 +9127,26 @@ export const getMovieWatchHistory = query({
   },
 });
 
+/**
+ * Whether a tracking row's totals rule out any rewatch. Both are counted over every
+ * history row of the show whenever one of them changes: all watches, and the episodes
+ * they belong to. A row counts at least once, so the two are equal only when each row
+ * counts exactly once. Rows from before these totals existed do not say.
+ */
+function hasNoRewatchInSummary(
+  userShow: Pick<Doc<"userShows">, "watchedHistoryEpisodesCount" | "watchedHistoryTotalCount">
+) {
+  const episodes = userShow.watchedHistoryEpisodesCount;
+  const watches = userShow.watchedHistoryTotalCount;
+  return (
+    typeof episodes === "number" &&
+    typeof watches === "number" &&
+    Number.isInteger(episodes) &&
+    episodes >= 0 &&
+    watches === episodes
+  );
+}
+
 // Get rewatch counts for a show. Count 1 is visually equivalent to no count.
 export const getEpisodeWatchCounts = query({
   args: showLookupInput,
@@ -9123,6 +9159,16 @@ export const getEpisodeWatchCounts = query({
 
     const show = await findShowByLookup(ctx, args);
     if (!show) {
+      return [];
+    }
+
+    // Most shows have no rewatch at all, and the tracking row can say so by itself.
+    // The history rows are read only where it cannot.
+    const trackingRows = await ctx.db
+      .query("userShows")
+      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
+      .take(2);
+    if (trackingRows.length === 1 && hasNoRewatchInSummary(trackingRows[0])) {
       return [];
     }
 
@@ -9698,6 +9744,42 @@ export const getWatchedEpisodesForSeasonAction = action({
   },
   handler: async (ctx, args): Promise<string[]> => {
     return ctx.runQuery(api.shows.getWatchedEpisodesForSeason, args);
+  },
+});
+
+const WATCHED_SEASONS_PER_CALL = 50;
+
+// Match the single-season query's row order and duplicates, even for legacy
+// seasons that cannot be represented by the compact episode ranges.
+export const getWatchedEpisodesForSeasons = query({
+  args: {
+    ...showLookupInput,
+    seasons: v.array(v.number()),
+  },
+  returns: v.array(v.object({ season: v.number(), keys: v.array(v.string()) })),
+  handler: async (ctx, { seasons: requested, ...lookup }) => {
+    const userId = await getCurrentUserId(ctx);
+    const seasons = Array.from(new Set(requested));
+    if (seasons.length > WATCHED_SEASONS_PER_CALL) {
+      throw new Error(`Ask for at most ${WATCHED_SEASONS_PER_CALL} seasons at a time.`);
+    }
+
+    const show = hasLookupArgs(lookup) ? await findShowByLookup(ctx, lookup) : null;
+    if (!show) {
+      return seasons.map((season) => ({ season, keys: [] as string[] }));
+    }
+
+    return await Promise.all(
+      seasons.map(async (season) => {
+        const watchedEpisodes = await ctx.db
+          .query("watchedEpisodes")
+          .withIndex("by_user_show_season_episode", (q) =>
+            q.eq("userId", userId).eq("showId", show._id).eq("season", season)
+          )
+          .collect();
+        return { season, keys: watchedEpisodes.map((entry) => `${entry.season}:${entry.episode}`) };
+      })
+    );
   },
 });
 

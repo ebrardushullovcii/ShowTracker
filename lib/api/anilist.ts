@@ -9,7 +9,7 @@ import {
   type ShowCredits,
 } from "./credits";
 import { normalizeAniListMedia } from "./normalize";
-import { getJikanAnime } from "./jikan";
+import { getJikanAnime, getJikanRecommendationBackoffMs } from "./jikan";
 import type { NormalizedShow } from "./types";
 
 const anilistUrl =
@@ -171,36 +171,46 @@ function hasRequiredAnimeFields(show: NormalizedShow) {
 /** Jikan only fills gaps here, and it can be slow. The title itself does not wait longer for it than this. */
 const GAPS_WAIT_MS = 1500;
 
+/** Jikan does not know the title. Anything else that fails may work the next time. */
+function isJikanNotFound(error: unknown) {
+  return (error as { status?: unknown } | null | undefined)?.status === 404;
+}
+
+/** `degraded` means Jikan could not answer for now, so gaps may remain that a later try can fill. */
 async function patchAniListWithJikanFallback(
   show: NormalizedShow,
   malId?: number,
   options?: { recommendation: true; signal?: AbortSignal }
-) {
+): Promise<{ show: NormalizedShow; degraded: boolean }> {
   const resolvedMalId = show.malId ?? malId;
   if (!resolvedMalId || hasRequiredAnimeFields(show)) {
-    return show;
+    return { show, degraded: false };
   }
 
   try {
     const jikanShow = await getJikanAnime(resolvedMalId, { ...options, timeoutMs: GAPS_WAIT_MS });
     return {
-      ...show,
-      malId: show.malId ?? jikanShow.malId,
-      firstAired: show.firstAired ?? jikanShow.firstAired,
-      totalEpisodes: show.totalEpisodes ?? jikanShow.totalEpisodes,
-      episodeRuntime: show.episodeRuntime ?? jikanShow.episodeRuntime,
-      status: show.status ?? jikanShow.status,
-      releasedEpisodes: show.releasedEpisodes ?? jikanShow.releasedEpisodes,
+      show: {
+        ...show,
+        malId: show.malId ?? jikanShow.malId,
+        firstAired: show.firstAired ?? jikanShow.firstAired,
+        totalEpisodes: show.totalEpisodes ?? jikanShow.totalEpisodes,
+        episodeRuntime: show.episodeRuntime ?? jikanShow.episodeRuntime,
+        status: show.status ?? jikanShow.status,
+        releasedEpisodes: show.releasedEpisodes ?? jikanShow.releasedEpisodes,
+      },
+      degraded: false,
     };
-  } catch {
+  } catch (error) {
     if (options?.signal?.aborted) throw createAbortError();
-    return show;
+    return { show, degraded: !isJikanNotFound(error) };
   }
 }
 
 async function normalizeAniListMediaWithFallback(media: AniListMedia) {
   const normalized = normalizeAniListMedia(media);
-  return patchAniListWithJikanFallback(normalized, media.idMal ?? undefined);
+  const { show } = await patchAniListWithJikanFallback(normalized, media.idMal ?? undefined);
+  return show;
 }
 
 /** AniList allows 30 requests a minute. Searching leaves some of them for what has no other source. */
@@ -724,7 +734,7 @@ export async function getAniListRecommendations(
   }
 
   const recommendations = media.recommendations?.nodes ?? [];
-  const items = await Promise.all(recommendations.flatMap((node) => {
+  const patched = await Promise.all(recommendations.flatMap((node) => {
     const media = node?.mediaRecommendation;
     return media?.type === "ANIME"
       ? [patchAniListWithJikanFallback(normalizeAniListMedia(media), media.idMal ?? undefined, {
@@ -733,6 +743,7 @@ export async function getAniListRecommendations(
       : [];
   }));
   if (options?.signal?.aborted) throw createAbortError();
+  const items = patched.map(({ show }) => show);
 
   const pageInfo = media.recommendations?.pageInfo ?? {
     total: items.length,
@@ -745,7 +756,10 @@ export async function getAniListRecommendations(
     pageInfo,
   };
 
-  setCached(cacheKey, result, cacheTtlMs);
+  // Keep a page with unfilled gaps only while Jikan turns us away. The next call after that fills them.
+  const degraded = patched.some((entry) => entry.degraded);
+  const ttlMs = degraded ? Math.min(getJikanRecommendationBackoffMs(), cacheTtlMs) : cacheTtlMs;
+  if (ttlMs > 0) setCached(cacheKey, result, ttlMs);
   return result;
 }
 

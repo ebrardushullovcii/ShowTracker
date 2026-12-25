@@ -442,15 +442,31 @@ export const getStatsShowPage = internalQuery({
       .query("userShows")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .paginate({ cursor, numItems: STATS_SHOW_PAGE_SIZE });
-    const shows = await Promise.all(page.page.map((userShow) => ctx.db.get(userShow.showId)));
+    const histories = page.page.map(getUserShowHistoryTotals);
+    const needed = new Set<Id<"shows">>();
+    page.page.forEach((userShow, index) => {
+      const history = histories[index];
+      // Only rewatches use the title. Legacy rows may need type or runtime.
+      if (
+        !userShow.mediaType ||
+        history.runtimeMinutes === null ||
+        history.totalWatches > history.uniqueEpisodes
+      ) {
+        needed.add(userShow.showId);
+      }
+    });
+    const shows = new Map(await Promise.all(
+      Array.from(needed, async (id) => [id, await ctx.db.get(id)] as const),
+    ));
 
     const items = page.page.map((userShow, index): StatsShowRow => {
-      const show = shows[index];
-      const history = getUserShowHistoryTotals(userShow);
+      const show = shows.get(userShow.showId);
+      const history = histories[index];
       return {
         showId: userShow.showId,
         title: show?.title ?? "Unknown",
-        mediaType: show?.mediaType ?? null,
+        // Match getUserProfileSummary even when a fallback doc disagrees.
+        mediaType: userShow.mediaType ?? show?.mediaType ?? null,
         episodeRuntime: Math.max(0, show?.episodeRuntime ?? 0),
         status: userShow.status,
         uniqueEpisodes: history.uniqueEpisodes,

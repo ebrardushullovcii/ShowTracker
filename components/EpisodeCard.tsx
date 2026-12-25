@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Pressable, View, Text, Image, Platform } from "react-native";
-import { toHttpsImageUrl } from "@/lib/image-url";
 import { BrandLoader } from "@/components/BrandLoader";
+import { toEpisodeThumbUrl } from "./episode-thumb";
 
 interface EpisodeAvailability {
   isReleased: boolean;
@@ -42,6 +42,7 @@ export function EpisodeCard({
   const title = name || `Episode ${episodeNumber}`;
   const count = watchCount && watchCount > 1 ? ` · ${watchCount}×` : "";
   const status = watched ? "Watched" + count : canToggle ? "Unwatched" : "Upcoming";
+  const thumbUrl = toEpisodeThumbUrl(stillUrl);
 
   return (
     <Pressable
@@ -54,9 +55,9 @@ export function EpisodeCard({
       className="bg-bg-surface px-4 py-3.5 active:bg-bg-elevated"
     >
       <View className="flex-row items-center gap-3">
-        {stillUrl ? (
+        {thumbUrl ? (
           <Image
-            source={{ uri: toHttpsImageUrl(stillUrl) }}
+            source={{ uri: thumbUrl }}
             className="h-[54px] w-[82px] rounded-[10px] bg-bg-elevated"
             resizeMode="cover"
             {...(Platform.OS === "web" ? { loading: "lazy", decoding: "async" } : {})}

@@ -8,6 +8,7 @@ import { createContext, useContext, useEffect, useState, type PropsWithChildren 
 import { AppState, Linking, Pressable, Switch, Text, View } from "react-native";
 import { switchColors } from "@/constants/selection";
 import { api } from "@/convex/_generated/api";
+import { createWatchlistPushSync, type DeviceStatus } from "@/lib/watchlist-push-sync";
 import { parseShowRouteId } from "@/lib/show-route";
 import type { WatchlistAirtimeMode } from "@/lib/tracking/home-watchlist-visibility";
 
@@ -31,8 +32,7 @@ if (supported) {
   });
 }
 
-type DeviceStatus = "allowed" | "blocked" | "error" | null;
-const PushPreference = createContext<{ enabled: boolean; deviceStatus: DeviceStatus } | null>(null);
+const PushPreference = createContext<{ enabled: boolean; deviceStatus: DeviceStatus | null } | null>(null);
 
 function canShowNotifications(permission: Notifications.NotificationPermissionsStatus) {
   return permission.granted ||
@@ -45,7 +45,7 @@ export function WatchlistPushProvider({ canReceive, children }: PropsWithChildre
   const registerDevice = useMutation(api.watchlistPush.registerDevice);
   const unregisterDevice = useMutation(api.watchlistPush.unregisterDevice);
   const enabled = preference?.enabled;
-  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>(null);
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus | null>(null);
   const router = useRouter();
   const navigationReady = !!useRootNavigationState()?.key;
   const response = Notifications.useLastNotificationResponse();
@@ -61,50 +61,38 @@ export function WatchlistPushProvider({ canReceive, children }: PropsWithChildre
   useEffect(() => {
     if (!supported || !canReceive || enabled !== true) return;
     let disposed = false;
-    let syncing = false;
-    const synchronize = async () => {
-      if (syncing || AppState.currentState !== "active") return;
-      syncing = true;
-      try {
+    const sync = createWatchlistPushSync({
+      now: Date.now,
+      timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+      isDevice: Device.isDevice,
+      permissionAllowed: async () => {
         let permission = await Notifications.getPermissionsAsync();
-        if (disposed) return;
-        if (permission.ios?.status === Notifications.IosAuthorizationStatus.NOT_DETERMINED) {
+        if (!disposed && permission.ios?.status === Notifications.IosAuthorizationStatus.NOT_DETERMINED) {
           permission = await Notifications.requestPermissionsAsync({
             ios: { allowAlert: true, allowSound: true },
           });
         }
-        if (disposed) return;
-        const oldToken = await SecureStore.getItemAsync(TOKEN_KEY);
-        if (disposed) return;
-        if (!canShowNotifications(permission)) {
-          setDeviceStatus("blocked");
-          if (oldToken) await unregisterDevice({ token: oldToken });
-          return;
-        }
-        if (!Device.isDevice) {
-          setDeviceStatus("allowed");
-          return;
-        }
+        return canShowNotifications(permission);
+      },
+      readToken: () => SecureStore.getItemAsync(TOKEN_KEY),
+      requestToken: async () => {
         if (!projectId) throw new Error("Missing Expo project ID.");
-        const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
-        if (disposed) return;
-        await registerDevice({ token, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-        if (oldToken && oldToken !== token) await unregisterDevice({ token: oldToken });
-        await SecureStore.setItemAsync(TOKEN_KEY, token);
-        if (!disposed) setDeviceStatus("allowed");
-      } catch {
-        if (!disposed) setDeviceStatus("error");
-      } finally {
-        syncing = false;
-      }
-    };
+        return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+      },
+      writeToken: (token) => SecureStore.setItemAsync(TOKEN_KEY, token),
+      deleteToken: () => SecureStore.deleteItemAsync(TOKEN_KEY),
+      registerDevice,
+      unregisterDevice,
+      setStatus: setDeviceStatus,
+    });
 
-    void synchronize();
+    if (AppState.currentState === "active") void sync.synchronize();
     const foreground = AppState.addEventListener("change", state => {
-      if (state === "active") void synchronize();
+      if (state === "active") void sync.synchronize();
     });
     return () => {
       disposed = true;
+      sync.dispose();
       foreground.remove();
     };
   }, [canReceive, enabled, registerDevice, unregisterDevice]);
