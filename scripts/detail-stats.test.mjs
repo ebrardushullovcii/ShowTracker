@@ -46,7 +46,7 @@ test("a title nobody has tracked is looked up for a list by its ids alone, with 
   assert.equal(instance.reads.shows, before + 500);
 });
 
-test("related anime reads each input ID once, keeping ordering, tracked status and missing fields", async () => {
+test("related anime reads each missing ID once, keeping ordering, tracked status and missing fields", async () => {
   const ctx = viewerCtx(database({
     users: [{ _id: "u" }],
     shows: [
@@ -65,10 +65,10 @@ test("related anime reads each input ID once, keeping ordering, tracked status a
     { ...common, title: "C", anilistId: 3, animeSeasonYear: 2020, status: null, isInWatchlist: false, isAutoTracked: false },
     { ...common, title: "B", anilistId: 2, animeSeasonYear: 2023, status: "paused", isInWatchlist: true, isAutoTracked: true },
   ]);
-  assert.equal(ctx.reads.shows, 6); // source, root candidate, and four matching input IDs
+  assert.equal(ctx.reads.shows, 4); // source, root candidate, and two matching fallback IDs
 });
 
-test("a root candidate cannot hide a duplicate document from the unique AniList lookup", async () => {
+test("a root candidate takes precedence over a duplicate unlinked AniList row", async () => {
   const ctx = viewerCtx(database({
     users: [{ _id: "u" }],
     shows: [
@@ -77,8 +77,9 @@ test("a root candidate cannot hide a duplicate document from the unique AniList 
       { _id: "other", title: "Duplicate", mediaType: "anime", anilistId: 2 },
     ],
   }));
-  // Like Convex, the fixture's .unique() rejects multiple matching documents.
-  await assert.rejects(getRelatedAnimeForShow._handler(ctx, { anilistId: 1 }), { code: "ERR_ASSERTION" });
+  const cards = await getRelatedAnimeForShow._handler(ctx, { anilistId: 1 });
+  assert.deepEqual(cards.map(card => [card.anilistId, card.title]), [[2, "Sequel"]]);
+  assert.equal(ctx.reads.shows, 2); // source and root candidate only
 });
 
 test("watch history hydrates each show once without dropping rewatches, deleted shows or row order", async () => {

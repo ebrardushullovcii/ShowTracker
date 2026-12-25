@@ -5253,26 +5253,31 @@ export const getRelatedAnimeForShow = query({
       .withIndex("by_rootAnilistId", (q) => q.eq("rootAnilistId", rootAnilistId))
       .collect();
 
-    const candidateMap = new Map<Doc<"shows">["_id"], Doc<"shows">>();
+    // Keep the source and then the first anime in index order for each AniList
+    // ID. Entries without one are distinct shows, even when both IDs are absent.
+    const candidateMap = new Map<number | Id<"shows">, Doc<"shows">>();
+    candidateMap.set(sourceShow.anilistId ?? sourceShow._id, sourceShow);
     for (const candidate of relatedCandidates) {
-      if (candidate.mediaType !== "anime") {
-        continue;
+      const key = candidate.anilistId ?? candidate._id;
+      if (candidate.mediaType === "anime" && !candidateMap.has(key)) {
+        candidateMap.set(key, candidate);
       }
-      candidateMap.set(candidate._id, candidate);
     }
 
-    if (!candidateMap.has(sourceShow._id)) {
-      candidateMap.set(sourceShow._id, sourceShow);
-    }
-
-    for (const relatedAnilistId of new Set(sourceShow.relatedAnilistIds ?? [])) {
-      const related = await ctx.db
-        .query("shows")
-        .withIndex("by_anilistId", (q) => q.eq("anilistId", relatedAnilistId))
-        .unique();
-      if (related && related.mediaType === "anime") {
-        candidateMap.set(related._id, related);
-      }
+    const missingIds = [...new Set(sourceShow.relatedAnilistIds)].filter(
+      (id) => !candidateMap.has(id)
+    );
+    const fallbackRows = await Promise.all(
+      missingIds.map((id) =>
+        ctx.db
+          .query("shows")
+          .withIndex("by_anilistId", (q) => q.eq("anilistId", id))
+          .take(2)
+      )
+    );
+    for (const rows of fallbackRows) {
+      const related = rows.find((row) => row.mediaType === "anime");
+      if (related) candidateMap.set(related.anilistId ?? related._id, related);
     }
 
     const relatedShows = Array.from(candidateMap.values())

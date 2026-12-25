@@ -14,7 +14,7 @@ import {
   getHomeActiveFeed, getHomePausedFeed, getHomeWatchingWithOthersFeed, getHomeNotStartedFeed,
   getLibrary, getLibraryCounts, getRecommendations, getRecommendationSeedsByMedia, getTrackedIds,
   toggleEpisodeWatched, unmarkEpisodesWatchedFrom, resetUserTrackingDataBatch,
-  addToWatchlist, applyAnimeRelationSync, removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress,
+  addToWatchlist, applyAnimeRelationSync, removeFromWatchlist, undoRemoveFromWatchlist, forgetRemovedTitle, setWatchlistStatus, setFavoriteStatus, getUserShowTracking, getWatchedSeasonProgress, getRelatedAnimeForShow,
 } from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -1008,4 +1008,88 @@ test("findShowByLookup returns early on ID-only misses without scanning by_media
   });
   assert.equal(conflictMiss, null);
   assert.equal(queriedIndexes.includes("shows:by_mediaType"), true);
+});
+
+async function relatedAnime(relatedAnilistIds, entries, userShows = []) {
+  const store = database({
+    users: [{ _id: "u" }], userShows,
+    shows: [
+      { _id: "source", mediaType: "anime", tmdbId: 42, anilistId: 1, title: "Source", relatedAnilistIds },
+      ...entries.map(entry => ({ mediaType: "anime", ...entry })),
+    ],
+  });
+  const lookups = [];
+  let pending = 0, peak = 0;
+  const query = store.db.query;
+  store.db.query = table => {
+    const builder = query(table);
+    const withIndex = builder.withIndex;
+    builder.withIndex = (index, filter) => {
+      if (index === "by_anilistId") {
+        filter({ eq: (_, id) => lookups.push(id) });
+        const take = builder.take;
+        builder.take = async limit => {
+          assert.equal(limit, 2);
+          peak = Math.max(peak, ++pending);
+          const rows = await take(limit);
+          pending--;
+          return rows;
+        };
+      }
+      return withIndex(index, filter);
+    };
+    return builder;
+  };
+  // Resolve the source via TMDB to isolate fallback AniList reads.
+  const ctx = { db: store.db, auth: { getUserIdentity: async () => ({ subject: "u|session" }) } };
+  const cards = await getRelatedAnimeForShow._handler(ctx, { tmdbId: 42, mediaType: "anime" });
+  return { cards, lookups, peak, reads: store.reads };
+}
+
+test("related anime skips loaded IDs including an unlinked source and limits hydration to 40 sorted cards", async () => {
+  const entries = Array.from({ length: 42 }, (_, i) => ({
+    _id: "s" + i, anilistId: i + 2, rootAnilistId: 1, title: "Part " + i, animeSeasonYear: 2050 - i,
+  }));
+  const result = await relatedAnime([1, ...entries.map(row => row.anilistId)], entries);
+  assert.deepEqual(result.lookups, []);
+  assert.equal(result.reads.shows, 43);
+  assert.deepEqual(result.cards.map(card => card.anilistId), entries.reverse().slice(0, 40).map(row => row.anilistId));
+});
+
+test("related anime overlaps only distinct missing lookups and preserves card fields and order", async () => {
+  const result = await relatedAnime([2, 3, 4, 3, 5, 6], [
+    { _id: "linked", title: "Alpha", anilistId: 2, rootAnilistId: 1, animeSeasonYear: 2022 },
+    { _id: "earlier", title: "Zulu", anilistId: 3, animeSeasonYear: 2020 },
+    { _id: "extra", title: "Beta", anilistId: 4, animeSeasonYear: 2022, animeSeason: "FALL",
+      firstAired: "2022-10-01", posterUrl: "poster", backdropUrl: "backdrop", malId: 99, anilistFormat: "OVA" },
+    { _id: "tv", mediaType: "tv", anilistId: 5 },
+  ], [{ userId: "u", showId: "extra", status: "watching", isAutoTracked: true }]);
+  assert.deepEqual(result.lookups, [3, 4, 5, 6]);
+  assert.equal(result.peak, 4);
+  const base = { mediaType: "anime", posterUrl: null, backdropUrl: null, firstAired: null, malId: null,
+    anilistFormat: null, status: null, isInWatchlist: false, isAutoTracked: false, animeSeason: null };
+  assert.deepEqual(result.cards, [
+    { ...base, title: "Zulu", anilistId: 3, animeSeasonYear: 2020 },
+    { ...base, title: "Alpha", anilistId: 2, animeSeasonYear: 2022 },
+    { ...base, title: "Beta", anilistId: 4, animeSeasonYear: 2022, animeSeason: "FALL",
+      firstAired: "2022-10-01", posterUrl: "poster", backdropUrl: "backdrop", malId: 99, anilistFormat: "OVA",
+      status: "watching", isInWatchlist: true, isAutoTracked: true },
+  ]);
+});
+
+test("related anime keeps first anime duplicates, excludes source aliases and retains distinct missing IDs", async () => {
+  const result = await relatedAnime([1, 2, 3, 4, 4], [
+    { _id: "alias", anilistId: 1, rootAnilistId: 1, title: "Source alias" },
+    { _id: "later", anilistId: 2, rootAnilistId: 1, title: "A duplicate", _creationTime: 2 },
+    { _id: "first", anilistId: 2, rootAnilistId: 1, title: "First", _creationTime: 1 },
+    { _id: "tv", anilistId: 3, mediaType: "tv" },
+    { _id: "anime", anilistId: 3, title: "Second" },
+    { _id: "third", anilistId: 4, title: "Third" },
+    { _id: "duplicate", anilistId: 4, title: "Another duplicate" },
+    { _id: "x", rootAnilistId: 1, title: "X" },
+    { _id: "y", rootAnilistId: 1, title: "Y" },
+  ]);
+  assert.deepEqual(result.lookups, [3, 4]);
+  assert.deepEqual(result.cards.map(card => [card.anilistId, card.title]),
+    [[2, "First"], [3, "Second"], [4, "Third"], [null, "X"], [null, "Y"]]);
 });
