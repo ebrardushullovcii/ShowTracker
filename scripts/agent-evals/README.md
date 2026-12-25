@@ -1,15 +1,19 @@
 # History to evals
 
-Run `npm run test:agent-evals` to replay failures from the ShowTracker history audit.
+Run `npm run agent:evals` to replay failures from the ShowTracker history audit.
 The harness copies source into a temporary directory, links the current dependencies,
 runs the test stage of `npm run check` on a clean control, then introduces one defect
 at a time. A mutation must fail the expected check. The harness cleans up the copy.
 Guidance checks only establish that the instructions are present.
 
-- `npm run test:agent-evals -- --list` lists cases and their historical frequency.
-- `npm run test:agent-evals -- --only home-logic-regression-is-stopped` focuses on visibility and schedule signals.
-- `npm run test:agent-evals -- --ref origin/main` scores a trusted local revision with today's harness and installed dependencies.
-- `npm run test:agent-evals -- --tooling-only --base origin/main` also checks the diff for runtime changes.
+- `npm run agent:evals -- --list` lists cases and their historical frequency.
+- `npm run agent:evals -- --only home-logic-regression-is-stopped` focuses on visibility and schedule signals.
+- `npm run agent:evals -- --ref origin/main` scores a trusted local revision with today's harness and installed dependencies.
+- `npm run agent:evals -- --tooling-only --base origin/main` also checks the diff for runtime changes.
+
+`npm run check` runs the original guardrails, the Convex and tooling tests
+(`test:shield`) and the Home suite (`test:watchlist`). EAS post-install keeps
+the original guardrails and account tests. It skips both new suites.
 
 ## Working on Home
 

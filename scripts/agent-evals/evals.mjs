@@ -187,7 +187,7 @@ export const EVALS = [
     id: "new-home-test-runs",
     kind: "guard",
     failure: "home-tests-never-run",
-    title: "An unlisted regression test importing Home fails the actual guardrail run",
+    title: "An unlisted regression test importing Home fails the test stage of npm run check",
     run: subject => killAll(subject, [{
       name: "a newly added test is skipped",
       file: "tests/regression-probe.test.mjs",
@@ -343,12 +343,12 @@ export const EVALS = [
     id: "fresh-worktree-says-what-to-do",
     kind: "tooling",
     failure: "worktree-without-dependencies",
-    title: "In a worktree without node_modules, the guardrails say `npm ci` instead of crashing",
+    title: "In a worktree without node_modules, npm run check says `npm ci` instead of crashing",
     run(subject) {
       subject.unlinkDependencies();
       try {
-        const result = subject.npm("test:guardrails");
-        if (result.code === 0) return pass("guardrails pass without dependencies");
+        const result = subject.npm("check");
+        if (result.code === 0) return fail("check succeeded without installed dependencies");
         if (/\bnpm ci\b/.test(result.output) && !/ENOENT/.test(result.output)) return pass("fails by naming the fix: npm ci");
         return fail(`fails with ${/ENOENT/.test(result.output) ? "a raw ENOENT on a path inside node_modules" : "no mention of npm ci"}: ${lastLines(result.output, 2)}`);
       } finally {

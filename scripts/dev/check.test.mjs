@@ -165,5 +165,8 @@ test("in this repo, the watchlist visibility rules always bring their own tests 
   const tests = todo.tests.flatMap(group => group.files);
   assert.ok(tests.includes("lib/tracking/home-watchlist-visibility.test.ts"));
   assert.ok(tests.includes(GUARDRAILS));
+  const shield = ["scripts", "guardrails", "shield.test.mjs"].join("/");
+  assert.deepEqual(todo.tests.find(group => group.files.includes(shield)).runner, ["node", "--test"]);
+  assert.ok(!plan(repo, { changed: ["README.md"] }).tests.some(group => group.files.includes(shield)));
   assert.deepEqual(todo.typecheck, { app: true, convex: true });
 });

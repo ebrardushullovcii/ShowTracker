@@ -1,5 +1,5 @@
 // Share Metro resolution with check:changed. Walk the filesystem so this also works
-// in source archives without git, including EAS build workers and eval copies.
+// in source archives without git, including eval copies.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, posix } from "node:path";
 import { references } from "../dev/check.mjs";

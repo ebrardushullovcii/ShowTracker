@@ -1,10 +1,35 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { compareWithContract, updateContract, readContract, formatContract } from "./convex-public-api.mjs";
+import { CONTRACT_FILE, compareWithContract, updateContract, readContract, readPreviousContract, formatContract } from "./convex-public-api.mjs";
 
 const feed = { kind: "query", args: { "limit?": "number", filter: "string" }, returns: [{ id: "string", title: "string" }] };
 const contract = { endpoints: { "shows.feed": { ...feed, calledBy: ["app 0.1.7-0.1.10"] } } };
 const code = entry => new Map(entry ? [["shows.feed", entry]] : []);
+
+test("caller history follows the branch point even when main gains new callers", t => {
+  const root = mkdtempSync(join(tmpdir(), "caller-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  const commit = snapshot => {
+    writeFileSync(join(root, CONTRACT_FILE), JSON.stringify(snapshot));
+    git("add", CONTRACT_FILE);
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "snapshot");
+  };
+  git("init", "-q", "-b", "main");
+  mkdirSync(join(root, dirname(CONTRACT_FILE)), { recursive: true });
+  commit(contract);
+  assert.deepEqual(readPreviousContract(root), contract); // local main only
+  git("branch", "feature");
+  commit({ endpoints: { ...contract.endpoints, "shows.new": feed } });
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("checkout", "-q", "feature");
+  commit({ endpoints: {} });
+  assert.deepEqual(readPreviousContract(root), contract);
+});
 
 test("removed and renamed endpoints identify the affected builds", () => {
   const { breaking } = compareWithContract(contract, code());

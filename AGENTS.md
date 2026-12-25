@@ -1,10 +1,10 @@
 # ShowTracker
 
-Expo + Convex tracker. Run `npm run check` (`lint`, `typecheck`, then `test:guardrails`). Never push directly to `main`; bug reports ship via PR + production deploy unless scoped read-only/local.
+Expo + Convex tracker. Run `npm run check` (`lint`, `typecheck`, `test:guardrails`, `test:shield`, `test:watchlist`). EAS skips the last two suites. Never push directly to `main`; bug reports ship via PR + production deploy unless scoped read-only/local.
 
 ## Home Watchlist
 
-Changes to which shows appear on Home are especially fragile. Leave `app/(tabs)/home/`, watchlist and feed queries in `convex/shows.ts`, schedule logic in `convex/schedule*.ts`, `scripts/schedule-confidence.mjs`, `scripts/release-timing.mjs`, and related filters, sorting, projections and tests alone unless the task explicitly requires them. Run `npm run watchlist:zone` to check the branch and working tree. For intentional changes, run `npm run test:guardrails` and verify visibility and ordering in the running app with relevant data.
+Changes to which shows appear on Home are especially fragile. Leave `app/(tabs)/home/`, watchlist and feed queries in `convex/shows.ts`, schedule logic in `convex/schedule*.ts`, `scripts/schedule-confidence.mjs`, `scripts/release-timing.mjs`, and related filters, sorting, projections and tests alone unless the task explicitly requires them. Run `npm run watchlist:zone` to check the branch and working tree. For intentional changes, run `npm run check` and verify visibility and ordering in the running app with relevant data.
 
 Recover the 85 historical ADRs with `git show 968d72f^:docs/` and append a filename to read it.
 
@@ -17,7 +17,7 @@ Recover the 85 historical ADRs with `git show 968d72f^:docs/` and append a filen
 
 ## Faster tool calls
 
-- While editing, `npm run check:changed` selects lint targets, TypeScript projects and tests from branch and working-tree changes. It follows imports. Use `-- --list` to inspect the plan or `-- path/to/file` to focus it. Dynamic dependencies can be missed. Run `npm run check` before a PR. `npm test` discovers all unit tests. `npm run test:agent-evals` replays regressions in a temporary copy.
+- While editing, `npm run check:changed` selects lint targets, TypeScript projects and tests from branch and working-tree changes. It follows imports. Use `-- --list` to inspect the plan or `-- path/to/file` to focus it. Dynamic dependencies can be missed. Run `npm run check` before a PR. `npm test` discovers all unit tests. `npm run agent:evals` replays regressions in a temporary copy.
 - `npm run dev:env` shows Git state, the public Convex URL, local listeners, binaries and caches. Add `-- --json` for scripts or `-- --sim` for booted simulators.
 - `npm run wait-for -- --url http://127.0.0.1:8081/status --text running` checks Metro readiness. For new log lines use `--log metro.log --match Bundled --fail 'Unable to resolve'`. Timeouts are in seconds.
 - `npm run -s brief -- --find title=Severance --pick title,status` summarizes piped JSON. Append `--data userShows --limit 50` for a table or `--run --inline-query 'await ctx.db.query("userShows").take(5)'` for a read-only query. Named functions passed to `--run` can write data.

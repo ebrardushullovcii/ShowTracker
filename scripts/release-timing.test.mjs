@@ -102,11 +102,13 @@ test("ambiguous or oversized projection buckets refuse correction", async (t) =>
   await assert.rejects(() => applyConfirmedReleasePage._handler({ db: oversized.db }, args), /intraday budget/);
 });
 
-test("idle VPS pass has zero provider or Convex work", async () => {
+test("idle VPS pass skips unmatched library items and only checks a matching TV episode", async t => {
   const dir = mkdtempSync(join(tmpdir(), "showtracker-release-timing-"));
   const dbPath = join(dir, "validation.sqlite");
+  const ledgerPath = join(dir, "ledger.sqlite");
+  const requests = t.mock.method(globalThis, "fetch", async () => Response.json([]));
+  const seed = new DatabaseSync(dbPath);
   try {
-    const seed = new DatabaseSync(dbPath);
     seed.exec(`
       CREATE TABLE provider_events (
         source_provider TEXT NOT NULL,
@@ -123,13 +125,27 @@ test("idle VPS pass has zero provider or Convex work", async () => {
         tvmaze_id INTEGER,
         media_type TEXT
       );
+      INSERT INTO provider_events VALUES
+        ('tvmaze', 94664, 52279, 3, 13, ${stamp}, 'The Diary', NULL),
+        ('tmdb', 94664, NULL, 3, 13, ${Date.parse(tomorrow)}, 'The Diary', 'Example');
+      INSERT INTO library_items VALUES (94664, 52279, 'movie'), (94664, 999, 'tv');
     `);
-    seed.close();
-    const result = await runReleaseTiming({ dbPath, dryRun: true, now });
+    // Exercise the real idle exit, past the dry-run return, against a disposable ledger.
+    const result = await runReleaseTiming({ dbPath, ledgerPath, dryRun: false, now });
+    assert.equal(result.candidates, 0);
     assert.equal(result.providerAttempts, 0);
     assert.equal(result.mutationCalls, 0);
     assert.equal(result.writes, 0);
+    assert.equal(requests.mock.callCount(), 0);
+
+    // The same provider rows must produce work once both IDs and the media type match.
+    seed.exec("INSERT INTO library_items VALUES (94664, 52279, 'tv')");
+    const match = await runReleaseTiming({ dbPath, dryRun: true, now });
+    assert.equal(match.candidates, 1);
+    assert.equal(match.providerAttempts, 1);
+    assert.ok(requests.mock.callCount() > 0);
   } finally {
+    seed.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

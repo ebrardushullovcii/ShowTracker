@@ -20,7 +20,7 @@ module.exports = {
     {
       // The Convex CLI rewrites convex/tsconfig.json without the @/ alias when it configures a
       // new project or local deployment, so everything bundled into Convex uses relative imports.
-      // The lib/ entries are exactly the files Convex imports; `npm run test:guardrails` fails,
+      // The lib/ entries are exactly the files Convex imports; `npm run test:shield` fails,
       // and prints the list to paste here, when that set changes.
       files: [
         "convex/**/*.ts",

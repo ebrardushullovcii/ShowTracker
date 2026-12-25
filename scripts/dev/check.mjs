@@ -32,6 +32,7 @@ const PACKAGE_FILES = ["package.json", "package-lock.json"];
 // The guardrail tests read sources by building paths, so no import shows what they cover: always run them.
 // (Joined, because a quoted repo path would make every test of this file look like it reads the guardrails.)
 const ALWAYS_TESTS = [["scripts", "guardrails.test.mjs"].join("/")];
+const SHIELD = ["scripts", "guardrails", "shield.test.mjs"].join("/");
 const DEFAULT_RUNNERS = { ts: ["tsx", "--test"], mjs: ["node", "--conditions=import", "--import", "tsx", "--test"] };
 
 const posix = file => file.split(path.sep).join("/");
@@ -225,6 +226,11 @@ export function plan(root, { changed, deleted = [], all = false, packages = true
   }
 
   const selected = new Set(ALWAYS_TESTS.filter(file => tests.includes(file)));
+  // The shield reads the Convex program, UI sources and test inventory dynamically.
+  // Keep documentation-only edits out of that compiler pass.
+  if (tests.includes(SHIELD) && [...touched].some(file =>
+    under(file, LINT_DIRS) || TEST_FILE.test(file) || file === "package.json" || file === ".eslintrc.js"
+  )) selected.add(SHIELD);
   for (const test of tests) {
     if (all || global || touched.has(test)) {
       selected.add(test);

@@ -14,6 +14,13 @@ import { homeWatchlistTests, listTestFiles } from "./guardrails/repo-graph.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
+if (!args.includes("--list") && !existsSync(join(root, "node_modules", "tsx"))) {
+  console.error("Dependencies are not installed in this checkout (a new worktree starts without node_modules).\nRun: npm ci --prefer-offline --no-audit --no-fund");
+  process.exit(1);
+}
+
+if (args.includes("--check-deps")) process.exit(0);
+
 const zone = args.includes("--zone") ? args[args.indexOf("--zone") + 1] : null;
 const named = args.filter((arg, index) => !arg.startsWith("--") && args[index - 1] !== "--zone");
 
@@ -31,11 +38,6 @@ if (args.includes("--list")) {
   console.log(files.join("\n"));
   process.exit(0);
 }
-if (!existsSync(join(root, "node_modules", "tsx"))) {
-  console.error("Dependencies are not installed in this checkout (a new worktree starts without node_modules).\nRun: npm ci --prefer-offline --no-audit --no-fund");
-  process.exit(1);
-}
-
 // The guardrails load metro.config.js as plain CommonJS; everything else needs the TypeScript loader.
 const plain = files.filter(file => file.startsWith("scripts/guardrails") && file.endsWith(".mjs"));
 const typed = files.filter((file) => !plain.includes(file));

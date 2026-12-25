@@ -44,7 +44,7 @@ if (args.includes("--json")) {
   console.log([
     `Home Watchlist zone: ${touched.length} changed file(s) can change what shows on Home:`,
     ...touched.map((file) => `  ${file}`),
-    "Before shipping: the Home tests must pass (npm run test:guardrails runs them), and Home must be",
+    "Before shipping: the Home tests must pass (npm run check runs them), and Home must be",
     "checked in the running app with real data - which shows appear, their counts, and today's releases.",
   ].join("\n"));
 }

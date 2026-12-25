@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Installed apps, widget extensions and background jobs call Convex by name. Use the
 // project's compiler to follow validator aliases, imported helpers and inferred returns.
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
@@ -10,6 +11,19 @@ import { isTestFile, walk } from "./repo-graph.mjs";
 export const CONTRACT_FILE = "scripts/guardrails/convex-public-api.json";
 const SDK_ACTIONS = new Set(["auth.signIn", "auth.signOut"]);
 const byName = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
+
+export function readPreviousContract(root) {
+  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const shared = git("merge-base", "HEAD", "origin/main");
+  // A shared commit predating the manifest has no callers to preserve. Never
+  // fall through to a newer main tip just because that file didn't exist yet.
+  const refs = shared.status === 0 ? [shared.stdout.trim()] : ["origin/main", "main"];
+  for (const ref of refs) {
+    const shown = git("show", `${ref}:${CONTRACT_FILE}`);
+    if (shown.status === 0) return JSON.parse(shown.stdout);
+  }
+  return null; // Source archive or first introduction of the manifest.
+}
 
 export function readPublicEndpoints(root) {
   const ts = createRequire(import.meta.url)("typescript");
