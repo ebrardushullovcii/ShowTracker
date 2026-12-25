@@ -96,6 +96,11 @@ function normalizeDateString(value?: string | null) {
 const recommendationSpacing = createCooldown();
 const recommendationBackoff = createCooldown();
 
+/** How much longer Jikan turns recommendation requests away, 0 when it does not. */
+export function getJikanRecommendationBackoffMs() {
+  return recommendationBackoff.left();
+}
+
 async function waitForRecommendationSlot(signal?: AbortSignal) {
   for (;;) {
     if (signal?.aborted) throw createAbortError();
