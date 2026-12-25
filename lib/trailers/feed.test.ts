@@ -34,6 +34,12 @@ function pages(...batches: NormalizedShow[][]): TrailerCandidateSource & { asked
 
 const keys = (feed: TrailerFeed) => feed.snapshot().items.map((item) => item.key);
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
 test("watched and dropped titles leave the feed, the watchlist and shows in progress stay", () => {
   const tracked: TrackedTitle[] = [
     { mediaType: "movie", tmdbId: 1, status: "completed", watchedEpisodesCount: 1, totalEpisodes: 1 },
@@ -53,17 +59,15 @@ test("watched and dropped titles leave the feed, the watchlist and shows in prog
 
 test("only titles with a trailer enter the feed, in candidate order", async () => {
   const source = pages([movie(1), movie(2), series(3), movie(4), movie(5)]);
-  const secondLookup = Promise.withResolvers<void>();
+  const thirdLookup = deferred<void>();
   const feed = new TrailerFeed({
     source,
-    concurrency: 2,
-    // Finishing out of order must not reorder the feed.
+    // Start the next playable title while the first is still pending.
+    concurrency: 3,
     resolve: async (show) => {
-      if (show.tmdbId === 1) await secondLookup.promise;
-      if (show.tmdbId === 2) {
-        secondLookup.resolve();
-        return null;
-      }
+      if (show.tmdbId === 1) await thirdLookup.promise;
+      if (show.tmdbId === 2) return null;
+      if (show.tmdbId === 3) thirdLookup.resolve();
       if (show.tmdbId === 4) return { ...playable(show), videos: [] };
       return playable(show);
     },
@@ -195,9 +199,9 @@ test("a trailer keeps the reason its title was picked for", async () => {
 });
 
 test("a slow lookup does not change the order, and a slow page does not hold back ready trailers", async () => {
-  const thirdLookup = Promise.withResolvers<void>();
-  const firstPageReady = Promise.withResolvers<void>();
-  const secondPage = Promise.withResolvers<void>();
+  const thirdLookup = deferred<void>();
+  const firstPageReady = deferred<boolean>();
+  const secondPage = deferred<void>();
   const source: TrailerCandidateSource = {
     async loadPage(page) {
       if (page === 1) return { items: [movie(1), movie(2), movie(3)].map((show) => ({ show })), hasMore: true };
@@ -213,13 +217,16 @@ test("a slow lookup does not change the order, and a slow page does not hold bac
       return playable(show);
     },
     onChange: () => {
-      if (feed.snapshot().items.length === 3) firstPageReady.resolve();
+      if (feed.snapshot().items.length === 3) firstPageReady.resolve(true);
     },
   });
   const all = feed.ensure(4);
-  await firstPageReady.promise;
-  assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3"]);
-  secondPage.resolve();
+  try {
+    assert.ok(await Promise.race([firstPageReady.promise, all]), "ensure finished before page one was ready");
+    assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3"]);
+  } finally {
+    secondPage.resolve();
+  }
   await all;
   assert.deepEqual(keys(feed), ["movie:1", "movie:2", "movie:3", "movie:4"]);
 });
