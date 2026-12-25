@@ -413,6 +413,13 @@ test("a removed title comes back exactly as it was, once, and only while it is k
     ...Array.from({ length: 3200 }, (_, i) => ({ _id: `w${i}`, _creationTime: i, userId: "u", showId, season: 1, episode: i + 1, watchedAt: 1000 + i, runtime: 24,
       ...(i % 3 ? {} : { watchCount: 2, watchHistory: [i, 1000 + i], sourceSeason: 2, importMatchMethod: "title" }) })),
   ];
+  // Undo counts the restored episodes, so the numbers saved with the title have to describe them.
+  Object.assign(ctx.tables.shows.find(row => row._id === showId), { totalEpisodes: 4000, releasedEpisodes: 4000 });
+  Object.assign(ctx.tables.userShows.find(mine), {
+    watchedEpisodesCount: 3200, watchedTotalCount: 4267, watchedRuntimeMinutes: 4267 * 24,
+    watchedHistoryEpisodesCount: 3200, watchedHistoryTotalCount: 4267, watchedHistoryRuntimeMinutes: 4267 * 24,
+    watchedEpisodeRanges: "[[1,1,3200]]", lastWatchedAt: 4199,
+  });
   const own = ({ _id, _creationTime, ...row }) => row;
   const state = () => ({
     library: ctx.tables.userShows.filter(mine).map(own),

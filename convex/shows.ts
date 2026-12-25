@@ -6043,13 +6043,14 @@ export const undoRemoveFromWatchlist = mutation({
       .unique();
     if (!userShow || tracked) return false;
 
-    const userShowId = await ctx.db.insert("userShows", userShow);
+    await ctx.db.insert("userShows", userShow);
     for (const { episodes } of parts) {
       for (const episode of episodes) await ctx.db.insert("watchedEpisodes", episode);
     }
     for (const row of kept) await ctx.db.delete(row._id);
-    await upsertFeedProjectionForUserShow(ctx, userShowId);
-    await invalidateUserStatsCache(ctx, userId);
+    // Counts come from the restored episodes, not the saved copy. This also writes the feed row and
+    // marks the stats stale. The status stays exactly as it was saved.
+    await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false });
     return true;
   },
 });
@@ -7708,9 +7709,15 @@ export const clearRelatedAnimeWatched = mutation({
             autoPausedAt: undefined,
           });
         }
-
-        await refreshUserShowTrackingAggregates(ctx, userId, userShow.showId);
         showsCleared += 1;
+      }
+
+      // The cap can stop halfway through a title. Its counts, ranges and feed row must still
+      // match the episodes that are left, and paused or dropped titles stay that way.
+      if (!remainingEpisodes || removedForShow > 0) {
+        await refreshUserShowTrackingAggregates(ctx, userId, userShow.showId, {
+          deriveStatus: false,
+        });
       }
 
       removedCount += removedForShow;

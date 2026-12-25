@@ -1,4 +1,5 @@
 import { useDrawerBottomInset } from "@/components/DialogBackdrop";
+import { clearUntilDone } from "@/lib/clear-until-done";
 import { applyConfirmedRelease } from "@/lib/tracking/confirmed-release";
 import { isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
 import { findUnloadedRailSeason } from "@/lib/tracking/rail-season";
@@ -3589,15 +3590,16 @@ export function ShowDetailScreen() {
             return next;
           });
 
+          let statusAfterClear: ShowTrackingStatus | null = "plan_to_watch";
           try {
             if (
               choice === "not_watched_related" &&
               show.mediaType === "anime" &&
               showLookupArgs !== "skip"
             ) {
-              await clearRelatedAnimeWatched({
-                show: showLookupArgs,
-              });
+              // Paused and dropped titles keep their status, so show what the server has.
+              statusAfterClear = null;
+              await clearUntilDone(() => clearRelatedAnimeWatched({ show: showLookupArgs }));
             } else {
               await clearShowWatched({
                 show: buildShowPayload(show),
@@ -3617,8 +3619,7 @@ export function ShowDetailScreen() {
               }
               return next;
             });
-            // Clear all episodes - status becomes plan_to_watch
-            setOptimisticTrackingStatus("plan_to_watch");
+            setOptimisticTrackingStatus(statusAfterClear);
           } catch (mutationError) {
             setPendingOverrides(previousPendingOverrides);
             setEpisodeWatchCounts(previousEpisodeWatchCounts);
