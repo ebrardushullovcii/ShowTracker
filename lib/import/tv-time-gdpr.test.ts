@@ -212,3 +212,30 @@ test("rejects changed required CSV headers before importing", () => {
     /missing required columns/
   );
 });
+
+test("matches fallback rewatch rows by title preserving first-match semantics at scale", () => {
+  const trackingRows = [
+    "s_id,series_name,ep_id,season_number,episode_number,created_at",
+    "1,Shared Title,101,1,1,2024-01-01 00:00:00",
+    "2,Shared Title,201,1,1,2024-01-01 00:00:00",
+    "3,Other Show,301,1,1,2024-01-01 00:00:00",
+  ];
+  const rewatchRows = [
+    "episode_id,cpt,episode_season_number,episode_number,tv_show_name",
+    "9991,2,1,2,shared title",
+    "9992,1,1,3,OTHER SHOW",
+  ];
+  const result = parseTvTimeGdprFiles({
+    [TV_TIME_GDPR_FILES.trackingV2]: trackingRows.join("\n"),
+    [TV_TIME_GDPR_FILES.rewatches]: rewatchRows.join("\n"),
+  });
+
+  const firstShared = result.items.find((item) => item.tvdbId === 1);
+  const secondShared = result.items.find((item) => item.tvdbId === 2);
+  const other = result.items.find((item) => item.tvdbId === 3);
+  assert.equal(firstShared?.watchedEpisodes.length, 2);
+  assert.equal(firstShared?.watchedEpisodes[1]?.watchCount, 3);
+  assert.equal(secondShared?.watchedEpisodes.length, 1);
+  assert.equal(other?.watchedEpisodes.length, 2);
+  assert.equal(other?.watchedEpisodes[1]?.watchCount, 2);
+});

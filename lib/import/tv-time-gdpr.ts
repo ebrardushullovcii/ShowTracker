@@ -415,6 +415,7 @@ function applyRewatches(
   series: Map<string, SeriesAccumulator>,
   episodeBySourceId: Map<string, EpisodeAccumulator>
 ) {
+  let seriesByTitleLower: Map<string, SeriesAccumulator> | null = null;
   for (const row of rows) {
     const sourceEpisodeId = normalizeSourceId(row.episode_id);
     const rewatchCount = parseNonNegativeInteger(row.cpt);
@@ -434,10 +435,16 @@ function applyRewatches(
     const season = parseNonNegativeInteger(row.episode_season_number);
     const episode = parsePositiveInteger(row.episode_number);
     if (!title || season === undefined || episode === undefined) continue;
-    const titleKey = title.toLowerCase();
-    const target = Array.from(series.values()).find(
-      (entry) => entry.title.toLowerCase() === titleKey
-    );
+    if (!seriesByTitleLower) {
+      seriesByTitleLower = new Map<string, SeriesAccumulator>();
+      for (const entry of series.values()) {
+        const key = entry.title.toLowerCase();
+        if (!seriesByTitleLower.has(key)) {
+          seriesByTitleLower.set(key, entry);
+        }
+      }
+    }
+    const target = seriesByTitleLower.get(title.toLowerCase());
     if (!target) continue;
     addEpisode(target, {
       season,
