@@ -1778,8 +1778,7 @@ export function ShowDetailScreen() {
     try {
       const seasonDetails = await getTmdbSeasonDetails(
         parsedId.externalId,
-        season.seasonNumber,
-        { cache: true }
+        season.seasonNumber
       );
       const normalizedSeason = normalizeTmdbSeason(seasonDetails);
       if (normalizedSeason.episodes === undefined) {
@@ -1935,7 +1934,6 @@ export function ShowDetailScreen() {
           const tmdbMediaType = parsedId.mediaType === "movie" ? "movie" : "tv";
           const details = await getTmdbShowDetails(tmdbMediaType, parsedId.externalId, {
             includeCredits: true,
-            cache: true,
           });
           if (isCancelled) return;
 
@@ -1986,7 +1984,6 @@ export function ShowDetailScreen() {
             const tmdbMediaType = tmdbMatch.mediaType === "movie" ? "movie" : "tv";
             const details = await getTmdbShowDetails(tmdbMediaType, tmdbMatch.tmdbId, {
               includeCredits: true,
-              cache: true,
             });
             if (isCancelled) return;
 
