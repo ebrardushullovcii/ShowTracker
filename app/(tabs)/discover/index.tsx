@@ -28,7 +28,8 @@ import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
 import { getTrendingAniList, searchAniList } from "@/lib/api/anilist";
-import { discoverTmdb, getTrendingTmdb, type TmdbFilterParams } from "@/lib/api/tmdb";
+import { INITIAL_ITEMS_PER_PAGE, loadDiscoverPages } from "@/lib/api/discover";
+import { discoverTmdb, getTrendingTmdb } from "@/lib/api/tmdb";
 import { collectAnswers } from "@/lib/search/collect";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
@@ -54,7 +55,6 @@ type TrackedDisplayState = {
   totalEpisodes: number | null;
 };
 
-const INITIAL_ITEMS_PER_PAGE = 20;
 const LOAD_MORE_THRESHOLD = 0.5;
 
 const tabOptions = [
@@ -174,7 +174,7 @@ export function DiscoverScreen() {
   const isWeb = Platform.OS === "web";
   const isDesktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const [gridWidth, setGridWidth] = useState(0);
-  const loadMoreRequestRef = useRef(0);
+  const loadMoreRef = useRef<AbortController | null>(null);
   const searchField = useRef<View>(null);
   const openSearch = useCallback(() => {
     // Use the field's current position even when Discover is partway scrolled.
@@ -354,7 +354,7 @@ export function DiscoverScreen() {
     const tv = load(setTvState, "Could not load TV shows.", async () => {
       const result = hasActiveFilters
         ? await discoverTmdb("tv", 1, { with_genres: genres, first_air_date_year: year, vote_average_gte: rating }, { signal })
-        : await getTrendingTmdb("tv", "week", 1);
+        : await getTrendingTmdb("tv", "week", 1, { signal });
       return { items: result.items, hasMore: result.page < result.totalPages };
     });
     const anime = load(setAnimeState, "Could not load anime.", async () => {
@@ -370,7 +370,7 @@ export function DiscoverScreen() {
     const movies = load(setMovieState, "Could not load movies.", async () => {
       const result = hasActiveFilters
         ? await discoverTmdb("movie", 1, { with_genres: genres, primary_release_year: year, vote_average_gte: rating }, { signal })
-        : await getTrendingTmdb("movie", "week", 1);
+        : await getTrendingTmdb("movie", "week", 1, { signal });
       return { items: result.items, hasMore: result.page < result.totalPages };
     });
     collectAnswers([tv, anime, movies], {
@@ -383,198 +383,63 @@ export function DiscoverScreen() {
   }, [hasActiveFilters, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
 
   useEffect(() => {
-    loadMoreRequestRef.current += 1;
     setTvState((prev) => ({ ...prev, isLoadingMore: false }));
     setAnimeState((prev) => ({ ...prev, isLoadingMore: false }));
     setMovieState((prev) => ({ ...prev, isLoadingMore: false }));
-  }, [activeTab, selectedGenres, selectedRating, selectedYear]);
+    return () => {
+      loadMoreRef.current?.abort();
+      loadMoreRef.current = null;
+    };
+  }, [activeTab, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
 
   const loadMoreItems = useCallback(async () => {
     if (activeState.isLoading || activeState.isLoadingMore || !activeState.hasMore) {
       return;
     }
 
+    if (loadMoreRef.current || !isTrackedLibraryReady) return;
+    const controller = new AbortController();
+    loadMoreRef.current = controller;
+    const { signal } = controller;
     setActiveState((prev) => ({ ...prev, isLoadingMore: true }));
-    const requestId = ++loadMoreRequestRef.current;
-
-    const tvNextPage = tvState.currentPage + 1;
-    const animeNextPage = animeState.currentPage + 1;
-    const movieNextPage = movieState.currentPage + 1;
 
     try {
-      if (activeTab === "all") {
-        // Fetch each category independently with error handling for partial success
-        let tvResult: { items: NormalizedShow[]; page: number; totalPages: number } | null = null;
-        let animeResult: {
-          items: NormalizedShow[];
-          pageInfo: { currentPage: number; lastPage: number };
-        } | null = null;
-        let movieResult: { items: NormalizedShow[]; page: number; totalPages: number } | null = null;
+      const next = (state: TabState) => state.hasMore && !state.isLoading ? state.currentPage + 1 : null;
+      const [tv, anime, movie] = await loadDiscoverPages(
+        { tv: next(tvState), anime: next(animeState), movie: next(movieState) },
+        hasActiveFilters ? {
+          genres: selectedGenres,
+          year: selectedYear ? Number(selectedYear) : undefined,
+          rating: selectedRating ? Number(selectedRating) : undefined,
+        } : undefined,
+        signal,
+        activeTab
+      );
+      if (signal.aborted) return;
 
-        // Only fetch TV if hasMore is true
-        if (tvState.hasMore) {
-          try {
-            tvResult = hasActiveFilters
-              ? await discoverTmdb("tv", tvNextPage, {
-                  with_genres: selectedGenres.join(","),
-                  first_air_date_year: selectedYear ? Number(selectedYear) : undefined,
-                  vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-                })
-              : await getTrendingTmdb("tv", "week", tvNextPage);
-          } catch (err) {
-            console.warn("Failed to fetch TV shows:", err);
-          }
-        }
-
-        // Only fetch Anime if hasMore is true. The rest does not wait for it when AniList turns us away.
-        if (animeState.hasMore) {
-          try {
-            animeResult = hasActiveFilters
-              ? await searchAniList("", animeNextPage, INITIAL_ITEMS_PER_PAGE, {
-                  genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-                  seasonYear: selectedYear ? Number(selectedYear) : undefined,
-                  minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
-                }, { optional: true })
-              : await getTrendingAniList(animeNextPage, INITIAL_ITEMS_PER_PAGE, undefined, { optional: true });
-          } catch (err) {
-            console.warn("Failed to fetch anime:", err);
-          }
-        }
-
-        // Only fetch Movies if hasMore is true
-        if (movieState.hasMore) {
-          try {
-            movieResult = hasActiveFilters
-              ? await discoverTmdb("movie", movieNextPage, {
-                  with_genres: selectedGenres.join(","),
-                  primary_release_year: selectedYear ? Number(selectedYear) : undefined,
-                  vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-                })
-              : await getTrendingTmdb("movie", "week", movieNextPage);
-          } catch (err) {
-            console.warn("Failed to fetch movies:", err);
-          }
-        }
-
-        if (requestId !== loadMoreRequestRef.current) {
-          return;
-        }
-
-        const hiddenTrackedItems = trackedStateByKeyRef.current;
-        const newTvItems = filterTrackedItems(tvResult?.items ?? [], hiddenTrackedItems);
-        const newAnimeItems = filterTrackedItems(animeResult?.items ?? [], hiddenTrackedItems);
-        const newMovieItems = filterTrackedItems(movieResult?.items ?? [], hiddenTrackedItems);
-
-        // Update state for each category that returned results
-        if (tvResult) {
-          setTvState((prev) => ({
-            ...prev,
-            items: appendUniqueItems(prev.items, newTvItems),
-            currentPage: tvResult.page,
-            hasMore: tvResult!.page < tvResult!.totalPages,
-          }));
-        }
-
-        if (animeResult) {
-          setAnimeState((prev) => ({
-            ...prev,
-            items: appendUniqueItems(prev.items, newAnimeItems),
-            currentPage: animeResult.pageInfo.currentPage,
-            hasMore: animeResult!.pageInfo.currentPage < animeResult!.pageInfo.lastPage,
-          }));
-        }
-
-        if (movieResult) {
-          setMovieState((prev) => ({
-            ...prev,
-            items: appendUniqueItems(prev.items, newMovieItems),
-            currentPage: movieResult.page,
-            hasMore: movieResult!.page < movieResult!.totalPages,
-          }));
-        }
-
-        setAllItems((prev) =>
-          appendUniqueItems(prev, interleaveDiscoverItems(newTvItems, newAnimeItems, newMovieItems))
-        );
-
-        setActiveState((prev) => ({
+      const append = (
+        setState: Dispatch<SetStateAction<TabState>>,
+        page: { items: NormalizedShow[]; page: number; totalPages: number } | null
+      ) => {
+        if (!page) return [];
+        const items = filterTrackedItems(page.items, trackedStateByKeyRef.current);
+        setState((prev) => ({
           ...prev,
-          isLoadingMore: false,
+          items: appendUniqueItems(prev.items, items),
+          currentPage: page.page,
+          hasMore: page.page < page.totalPages,
         }));
-      } else if (activeTab === "anime") {
-        let result;
-        if (hasActiveFilters) {
-          const filters = {
-            genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-            seasonYear: selectedYear ? Number(selectedYear) : undefined,
-            minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
-          };
-          result = await searchAniList("", animeNextPage, INITIAL_ITEMS_PER_PAGE, filters);
-        } else {
-          result = await getTrendingAniList(animeNextPage, INITIAL_ITEMS_PER_PAGE);
-        }
-        if (requestId !== loadMoreRequestRef.current) {
-          return;
-        }
-        const newItems = filterTrackedItems(result.items, trackedStateByKeyRef.current);
-        setAnimeState((prev) => ({
-          ...prev,
-          items: appendUniqueItems(prev.items, newItems),
-          isLoadingMore: false,
-          currentPage: result.pageInfo.currentPage,
-          hasMore: result.pageInfo.currentPage < result.pageInfo.lastPage,
-        }));
-        setAllItems((prev) => appendUniqueItems(prev, newItems));
-      } else if (activeTab === "movie") {
-        let result;
-        if (hasActiveFilters) {
-          const filters: TmdbFilterParams = {
-            with_genres: selectedGenres.join(","),
-            primary_release_year: selectedYear ? Number(selectedYear) : undefined,
-            vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-          };
-          result = await discoverTmdb("movie", movieNextPage, filters);
-        } else {
-          result = await getTrendingTmdb("movie", "week", movieNextPage);
-        }
-        if (requestId !== loadMoreRequestRef.current) {
-          return;
-        }
-        const newItems = filterTrackedItems(result.items, trackedStateByKeyRef.current);
-        setMovieState((prev) => ({
-          ...prev,
-          items: appendUniqueItems(prev.items, newItems),
-          isLoadingMore: false,
-          currentPage: result.page,
-          hasMore: result.page < result.totalPages,
-        }));
-        setAllItems((prev) => appendUniqueItems(prev, newItems));
-      } else {
-        let result;
-        if (hasActiveFilters) {
-          const filters: TmdbFilterParams = {
-            with_genres: selectedGenres.join(","),
-            first_air_date_year: selectedYear ? Number(selectedYear) : undefined,
-            vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
-          };
-          result = await discoverTmdb("tv", tvNextPage, filters);
-        } else {
-          result = await getTrendingTmdb("tv", "week", tvNextPage);
-        }
-        if (requestId !== loadMoreRequestRef.current) {
-          return;
-        }
-        const newItems = filterTrackedItems(result.items, trackedStateByKeyRef.current);
-        setTvState((prev) => ({
-          ...prev,
-          items: appendUniqueItems(prev.items, newItems),
-          isLoadingMore: false,
-          currentPage: result.page,
-          hasMore: result.page < result.totalPages,
-        }));
-        setAllItems((prev) => appendUniqueItems(prev, newItems));
-      }
+        return items;
+      };
+      const tvItems = append(setTvState, tv);
+      const animeItems = append(setAnimeState, anime && {
+        items: anime.items, page: anime.pageInfo.currentPage, totalPages: anime.pageInfo.lastPage,
+      });
+      const movies = append(setMovieState, movie);
+      setAllItems((prev) => appendUniqueItems(prev, interleaveDiscoverItems(tvItems, animeItems, movies)));
+      setActiveState((prev) => ({ ...prev, isLoadingMore: false }));
     } catch (error) {
+      if (signal.aborted) return;
       setActiveState((prev) => ({
         ...prev,
         isLoadingMore: false,
@@ -591,24 +456,12 @@ export function DiscoverScreen() {
           }.`
         ),
       }));
+    } finally {
+      if (loadMoreRef.current === controller) loadMoreRef.current = null;
     }
   }, [
-    activeState,
-    activeTab,
-    animeState.hasMore,
-    hasActiveFilters,
-    movieState.hasMore,
-    selectedGenres,
-    selectedRating,
-    selectedYear,
-    setActiveState,
-    setTvState,
-    setAnimeState,
-    setMovieState,
-    tvState.currentPage,
-    tvState.hasMore,
-    animeState.currentPage,
-    movieState.currentPage,
+    activeState, activeTab, animeState, hasActiveFilters, isTrackedLibraryReady, movieState,
+    selectedGenres, selectedRating, selectedYear, setActiveState, tvState,
   ]);
 
   const heroShow = activeState.items[0] ?? null;

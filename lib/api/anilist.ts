@@ -173,17 +173,16 @@ const GAPS_WAIT_MS = 1500;
 
 async function patchAniListWithJikanFallback(
   show: NormalizedShow,
-  malId?: number
+  malId?: number,
+  options?: { recommendation: true; signal?: AbortSignal }
 ) {
   const resolvedMalId = show.malId ?? malId;
   if (!resolvedMalId || hasRequiredAnimeFields(show)) {
     return show;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GAPS_WAIT_MS);
   try {
-    const jikanShow = await getJikanAnime(resolvedMalId, { signal: controller.signal });
+    const jikanShow = await getJikanAnime(resolvedMalId, { ...options, timeoutMs: GAPS_WAIT_MS });
     return {
       ...show,
       malId: show.malId ?? jikanShow.malId,
@@ -194,9 +193,8 @@ async function patchAniListWithJikanFallback(
       releasedEpisodes: show.releasedEpisodes ?? jikanShow.releasedEpisodes,
     };
   } catch {
+    if (options?.signal?.aborted) throw createAbortError();
     return show;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -726,15 +724,15 @@ export async function getAniListRecommendations(
   }
 
   const recommendations = media.recommendations?.nodes ?? [];
-  const items: NormalizedShow[] = [];
-
-  for (const node of recommendations) {
-    const recMedia = node?.mediaRecommendation;
-    if (recMedia && recMedia.type === "ANIME") {
-      const normalized = await normalizeAniListMediaWithFallback(recMedia);
-      items.push(normalized);
-    }
-  }
+  const items = await Promise.all(recommendations.flatMap((node) => {
+    const media = node?.mediaRecommendation;
+    return media?.type === "ANIME"
+      ? [patchAniListWithJikanFallback(normalizeAniListMedia(media), media.idMal ?? undefined, {
+          recommendation: true, signal: options?.signal,
+        })]
+      : [];
+  }));
+  if (options?.signal?.aborted) throw createAbortError();
 
   const pageInfo = media.recommendations?.pageInfo ?? {
     total: items.length,

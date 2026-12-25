@@ -287,7 +287,10 @@ export async function loadReturningSoon(): Promise<ReadonlySet<number>> {
  * The trailer for the season a viewer of this show has ahead, if one came out
  * lately. Season trailers are filed under the season, not under the series.
  */
-export async function loadReturningTrailer(row: ReturningRow): Promise<TrailerFeedItem | null> {
+export async function loadReturningTrailer(
+  row: ReturningRow,
+  options?: { cache?: boolean }
+): Promise<TrailerFeedItem | null> {
   const id = row.tmdbId;
   if (id === null) return null;
   const now = Date.now();
@@ -295,7 +298,7 @@ export async function loadReturningTrailer(row: ReturningRow): Promise<TrailerFe
     append_to_response: "images",
     include_image_language: "en,null",
     language: "en-US",
-  });
+  }, options);
   const returns = whatReturns(details, row.watchedEpisodesCount, now);
   if (!returns) return null;
 
@@ -304,7 +307,7 @@ export async function loadReturningTrailer(row: ReturningRow): Promise<TrailerFe
   for (const season of returns.seasons) {
     const listed = await requestTmdb<TmdbVideosPayload>(`/tv/${id}/season/${season.number}/videos`, {
       include_video_language: [...languages, "null"].join(","),
-    });
+    }, options);
     const videos = await embeddableVideos(rankTrailerVideos(freshVideos(listed.results, now), languages, { strict: true }));
     if (!videos.length) continue;
     return {

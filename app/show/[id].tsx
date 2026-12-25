@@ -1044,9 +1044,11 @@ export function ShowDetailScreen() {
     rawSeasons,
     show?.episodeRuntime
   );
+  // Keep episode data live before the first Track or watched action.
+  const episodeArgs = show?.mediaType === "movie" ? "skip" : trackingArgs;
   const watchedSeasonProgress = useQuery(
     api.shows.getWatchedSeasonProgress,
-    trackingArgs
+    episodeArgs
   );
   const canTrackShow = trackingArgs !== "skip";
   const trackingLoaded = tracking !== undefined || !canTrackShow;
@@ -1232,7 +1234,7 @@ export function ShowDetailScreen() {
   // Fetch episode watch counts for rewatch functionality
   const episodeWatchCountsData = useQuery(
     api.shows.getEpisodeWatchCounts,
-    show?.mediaType !== "movie" ? trackingArgs : "skip"
+    episodeArgs
   );
 
   // Build watched keys from loaded season data + optimistic overrides
@@ -1776,7 +1778,8 @@ export function ShowDetailScreen() {
     try {
       const seasonDetails = await getTmdbSeasonDetails(
         parsedId.externalId,
-        season.seasonNumber
+        season.seasonNumber,
+        { cache: true }
       );
       const normalizedSeason = normalizeTmdbSeason(seasonDetails);
       if (normalizedSeason.episodes === undefined) {
@@ -1816,7 +1819,7 @@ export function ShowDetailScreen() {
   // watched, keep the list collapsed and load only the last season so the quick
   // rail opens at the end of the show instead of inside season 1.
   // Wait for tracking data so we know which episodes are watched
-  const seasonProgressLoaded = watchedSeasonProgress !== undefined || !canTrackShow;
+  const seasonProgressLoaded = watchedSeasonProgress !== undefined || episodeArgs === "skip";
 
   useEffect(() => {
     if (
@@ -1932,6 +1935,7 @@ export function ShowDetailScreen() {
           const tmdbMediaType = parsedId.mediaType === "movie" ? "movie" : "tv";
           const details = await getTmdbShowDetails(tmdbMediaType, parsedId.externalId, {
             includeCredits: true,
+            cache: true,
           });
           if (isCancelled) return;
 
@@ -1982,6 +1986,7 @@ export function ShowDetailScreen() {
             const tmdbMediaType = tmdbMatch.mediaType === "movie" ? "movie" : "tv";
             const details = await getTmdbShowDetails(tmdbMediaType, tmdbMatch.tmdbId, {
               includeCredits: true,
+              cache: true,
             });
             if (isCancelled) return;
 
