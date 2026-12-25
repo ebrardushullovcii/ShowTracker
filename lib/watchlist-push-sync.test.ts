@@ -254,12 +254,28 @@ test("overlapping allowed foregrounds coalesce without re-registering, and dispo
   const { state, sync } = fixture();
   await Promise.all([sync.synchronize(), sync.synchronize()]);
   assert.deepEqual(state.calls, [...register, "permission"]);
-  const other = fixture(null);
-  const pending = other.sync.synchronize();
-  other.sync.dispose();
-  await pending;
-  assert.deepEqual(other.state.calls, ["permission"]);
-  assert.deepEqual(other.state.statuses, []);
+
+  // Disposed synchronously before queued turn starts: skips even permission check.
+  const immediate = fixture(null);
+  const immediatePending = immediate.sync.synchronize();
+  immediate.sync.dispose();
+  await immediatePending;
+  assert.deepEqual(immediate.state.calls, []);
+  assert.deepEqual(immediate.state.statuses, []);
+
+  // Disposed while permission check is in flight: stops before reading or registering.
+  const midFlight = fixture(null);
+  const permGate = deferred();
+  midFlight.state.hold.set("permission", permGate.promise);
+  const midPending = midFlight.sync.synchronize();
+  while (!midFlight.state.calls.includes("permission")) {
+    await Promise.resolve();
+  }
+  midFlight.sync.dispose();
+  permGate.resolve();
+  await midPending;
+  assert.deepEqual(midFlight.state.calls, ["permission"]);
+  assert.deepEqual(midFlight.state.statuses, []);
 });
 
 test("simulators report permission without trying to obtain a physical push token", async () => {
@@ -267,4 +283,49 @@ test("simulators report permission without trying to obtain a physical push toke
   await createWatchlistPushSync({ ...deps, isDevice: false }).synchronize();
   assert.deepEqual(state.calls, ["permission"]);
   assert.deepEqual(state.statuses, ["allowed"]);
+});
+
+test("disposed blocked cleanup serializes ahead of a replacement instance sharing Keychain", async () => {
+  const { state, deps, sync: oldInstance } = fixture("T");
+  state.token = "T";
+  state.allowed = false;
+  const gate = deferred();
+  state.hold.set("unregister T", gate.promise);
+
+  // Old blocked instance starts unregistering T, then gets disposed (e.g., toggle off/on or account switch).
+  const oldRun = oldInstance.synchronize();
+  while (!state.calls.includes("unregister T")) {
+    await Promise.resolve();
+  }
+  oldInstance.dispose();
+
+  // Replacement instance starts with notifications allowed while old cleanup is still in flight.
+  state.allowed = true;
+  const replacement = createWatchlistPushSync(deps);
+  const newRun = replacement.synchronize();
+
+  // Release the old cleanup: it finishes unregister + delete BEFORE the replacement reads Keychain.
+  gate.resolve();
+  await Promise.all([oldRun, newRun]);
+
+  assert.equal(state.stored, "T");
+  assert.equal(state.statuses.at(-1), "allowed");
+  assert.deepEqual(state.calls, [
+    "permission",
+    "read",
+    "unregister T",
+    "delete",
+    "permission",
+    "read",
+    "request",
+    "write T",
+    "register T Europe/Belgrade",
+  ]);
+
+  // A subsequent blocked sync still finds T in Keychain and unregisters it cleanly.
+  state.allowed = false;
+  state.calls.length = 0;
+  await replacement.synchronize();
+  assert.deepEqual(state.calls, ["permission", "read", "unregister T", "delete"]);
+  assert.equal(state.stored, null);
 });

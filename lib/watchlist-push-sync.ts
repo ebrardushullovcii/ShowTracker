@@ -2,6 +2,25 @@ export type DeviceStatus = "allowed" | "blocked" | "error";
 
 const RESYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+export type PushSyncQueue = {
+  run: (task: () => Promise<void>) => Promise<void>;
+};
+
+export function createPushSyncQueue(): PushSyncQueue {
+  let tail: Promise<void> = Promise.resolve();
+  return {
+    run(task) {
+      const next = tail.then(task, task);
+      tail = next.then(() => undefined, () => undefined);
+      return next;
+    },
+  };
+}
+
+// All WatchlistPushProvider effect instances share one Keychain key, so serialize
+// token reconciliation across instances even when a disposed instance is still cleaning up.
+const sharedPushSyncQueue = createPushSyncQueue();
+
 type PushSyncDependencies = {
   now: () => number;
   timeZone: () => string;
@@ -14,6 +33,7 @@ type PushSyncDependencies = {
   registerDevice: (args: { token: string; timeZone: string }) => Promise<unknown>;
   unregisterDevice: (args: { token: string }) => Promise<unknown>;
   setStatus: (status: DeviceStatus) => void;
+  queue?: PushSyncQueue;
 };
 
 /**
@@ -45,6 +65,7 @@ function sameTokenList(a: readonly string[], b: readonly string[]): boolean {
 // One instance per enabled effect. Nothing about a successful registration
 // should carry over to a new account or a newly enabled preference.
 export function createWatchlistPushSync(deps: PushSyncDependencies) {
+  const queue = deps.queue ?? sharedPushSyncQueue;
   let lastSynced: { timeZone: string; at: number } | null = null;
   let disposed = false;
   let syncing = false;
@@ -149,7 +170,10 @@ export function createWatchlistPushSync(deps: PushSyncDependencies) {
     try {
       do {
         pendingSync = false;
-        await runOnce();
+        await queue.run(async () => {
+          if (disposed) return;
+          await runOnce();
+        });
       } while (pendingSync && !disposed);
     } finally {
       syncing = false;
