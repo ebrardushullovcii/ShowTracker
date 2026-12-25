@@ -10,10 +10,6 @@
   .dialog-panel {
     @apply overlay-outline max-h-full w-full bg-bg-surface;
   }
-
-  .dialog-header {
-    @apply border-b border-border-default px-dialog-gutter pb-3 pt-dialog-gutter;
-  }
 }
 
 /* Midnight Pulse - base styles */
@@ -63,11 +59,6 @@
   .poster-with-actions > button {
     transition: opacity 140ms ease;
   }
-}
-
-:root {
-  --gradient-brand: linear-gradient(135deg, #ef4444, #f97316);
-  --gradient-cool: linear-gradient(135deg, #0ea5e9, #38bdf8);
 }
 
 html,

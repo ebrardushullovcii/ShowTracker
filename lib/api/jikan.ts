@@ -1,4 +1,5 @@
 import { getCached, setCached } from "./cache";
+import { readErrorBody } from "./error-body";
 import { waitWithAbort } from "./cooldown";
 import type {
   JikanAnimeEpisodesPage,
@@ -53,16 +54,6 @@ export type JikanAnimeEpisode = {
   duration?: string | null;
 };
 
-export type JikanAnimeRelation = {
-  relation: string;
-  entry: {
-    mal_id: number;
-    type: string;
-    name: string;
-    url: string;
-  }[];
-};
-
 type JikanSearchResponse = {
   data: JikanAnime[];
   pagination?: {
@@ -79,10 +70,6 @@ type JikanAnimeEpisodesResponse = {
     last_visible_page?: number;
     current_page?: number;
   };
-};
-
-type JikanAnimeRelationsResponse = {
-  data: JikanAnimeRelation[];
 };
 
 function normalizeDateString(value?: string | null) {
@@ -114,14 +101,6 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
   }
   const maxAttempts = 4;
   const baseDelayMs = 700;
-  const parseResponseBody = async (response: Response) => {
-    try {
-      return await response.json();
-    } catch {
-      return await response.text();
-    }
-  };
-
   type JikanError = {
     status: number;
     body: unknown;
@@ -132,13 +111,8 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
     if (response.ok) {
       return (await response.json()) as T;
     }
-    if (response.status !== 429) {
-      const body = await parseResponseBody(response);
-      const error: JikanError = { status: response.status, body };
-      throw error;
-    }
-    if (attempt === maxAttempts) {
-      const body = await parseResponseBody(response);
+    if (response.status !== 429 || attempt === maxAttempts) {
+      const body = await readErrorBody(response);
       const error: JikanError = { status: response.status, body };
       throw error;
     }
@@ -259,31 +233,4 @@ export async function getJikanAnimeEpisodesPage(
 
   setCached(cacheKey, result, cacheTtlMs);
   return result;
-}
-
-export async function getJikanAnimeRelations(
-  malId: number
-): Promise<NormalizedShow[]> {
-  const cacheKey = `jikan-anime-relations:${malId}`;
-  const cached = getCached<NormalizedShow[]>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const response = await request<JikanAnimeRelationsResponse>(
-    `/anime/${malId}/relations`
-  );
-
-  // Map raw Jikan relation entries to NormalizedShow stubs
-  const normalized: NormalizedShow[] = response.data.flatMap((relation) =>
-    relation.entry.map((entry) => ({
-      id: String(entry.mal_id),
-      title: entry.name,
-      malId: entry.mal_id,
-      mediaType: "anime" as const,
-    }))
-  );
-
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
 }

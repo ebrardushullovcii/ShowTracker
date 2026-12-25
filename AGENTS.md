@@ -32,4 +32,4 @@ Recover the 85 historical ADRs with `git show 968d72f^:docs/` and append a filen
 - Reuse Metro and Convex servers for this checkout. Run `expo start` and `convex dev` in the background and stop servers you started when you finish. Each Metro server can hold 0.7–1.2 GB.
 - Reserve `--clear` for suspected cache corruption. It clears Metro's shared cache across projects.
 - Rebuild the native app for changes to native code, native dependencies or app configuration. Metro loads JS changes into the installed build.
-- When sharing the machine, use `xcodebuild -jobs 2` and `npm run ui:inspect:quick`. Prefer EAS or CI for full iOS archives.
+- When sharing the machine, use `xcodebuild -jobs 2`. Prefer EAS or CI for full iOS archives.

@@ -1,4 +1,6 @@
 import { getCached, setCached } from "./cache";
+import { waitWithAbort } from "./cooldown";
+import { readErrorBody } from "./error-body";
 import {
   normalizeTvMazeCredits,
   type ShowCredits,
@@ -71,14 +73,6 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
   }
   const maxAttempts = 4;
   const baseDelayMs = 500;
-  const parseResponseBody = async (response: Response) => {
-    try {
-      return await response.json();
-    } catch {
-      return await response.text();
-    }
-  };
-
   type TvMazeError = {
     status: number;
     body: unknown;
@@ -90,17 +84,8 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
     if (response.ok) {
       return (await response.json()) as T;
     }
-    if (response.status !== 429) {
-      const body = await parseResponseBody(response);
-      const error: TvMazeError = {
-        status: response.status,
-        body,
-        message: "TVMaze request failed",
-      };
-      throw error;
-    }
-    if (attempt === maxAttempts) {
-      const body = await parseResponseBody(response);
+    if (response.status !== 429 || attempt === maxAttempts) {
+      const body = await readErrorBody(response);
       const error: TvMazeError = {
         status: response.status,
         body,
@@ -114,7 +99,7 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
       ? retryAfterMs
       : baseDelayMs * 2 ** (attempt - 1);
     const jitter = Math.random() * 200;
-    await new Promise((resolve) => setTimeout(resolve, delayMs + jitter));
+    await waitWithAbort(delayMs + jitter, signal);
   }
 
   const error: TvMazeError = {
@@ -262,10 +247,6 @@ export async function searchTvMazeShows(query: string) {
   });
   setCached(cacheKey, data, cacheTtlMs);
   return data;
-}
-
-export async function getTvMazeEpisode(id: number) {
-  return request<TvMazeEpisode>(`/episodes/${id}`);
 }
 
 export { request as requestTvMaze };
