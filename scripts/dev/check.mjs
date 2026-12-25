@@ -20,7 +20,7 @@ const SOURCE_EXT = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".d.t
 const PLATFORM = ["", ".ios", ".android", ".native", ".web"];
 const TEST_FILE = /\.test\.(ts|tsx|mjs|js)$/;
 // `npm run lint` lints these directories and nothing else, so the changed-only lint does the same.
-const LINT_DIRS = ["app", "components"];
+const LINT_DIRS = ["app", "components", "hooks", "convex", "lib"];
 const LINT_FILE = /\.(js|jsx|ts|tsx)$/;
 // The `include` list of tsconfig.json.
 const APP_DIRS = ["app", "components", "constants", "convex", "hooks", "lib", "store", "types"];
@@ -32,6 +32,7 @@ const PACKAGE_FILES = ["package.json", "package-lock.json"];
 // The guardrail tests read sources by building paths, so no import shows what they cover: always run them.
 // (Joined, because a quoted repo path would make every test of this file look like it reads the guardrails.)
 const ALWAYS_TESTS = [["scripts", "guardrails.test.mjs"].join("/")];
+const SHIELD = ["scripts", "guardrails", "shield.test.mjs"].join("/");
 const DEFAULT_RUNNERS = { ts: ["tsx", "--test"], mjs: ["node", "--conditions=import", "--import", "tsx", "--test"] };
 
 const posix = file => file.split(path.sep).join("/");
@@ -116,7 +117,7 @@ export function listFiles(root) {
  * Every repo file a source file names: imports, requires, and quoted paths that exist (tests read sources as text).
  * `known` is the set of files that count as existing; a deleted file belongs in it so its importers are still found.
  */
-export function references(root, file, known = new Set(listFiles(root))) {
+export function references(root, file, known = new Set(listFiles(root)), { importsOnly = false } = {}) {
   let text;
   try {
     text = readFileSync(path.join(root, file), "utf8");
@@ -145,6 +146,7 @@ export function references(root, file, known = new Set(listFiles(root))) {
     if (spec.startsWith("@/")) resolve(spec.slice(2));
     else if (spec.startsWith(".")) resolve(path.posix.join(dir, spec));
   }
+  if (importsOnly) return [...found];
   const quotedPaths = /["'`]((?:\.{1,2}\/)*[\w@()[\]-][\w@()[\]./-]*\.(?:tsx?|mjs|cjs|jsx?|json|sh|html|css))["'`]/g;
   for (const match of text.matchAll(quotedPaths)) {
     add(path.posix.join(dir, match[1]));
@@ -224,6 +226,11 @@ export function plan(root, { changed, deleted = [], all = false, packages = true
   }
 
   const selected = new Set(ALWAYS_TESTS.filter(file => tests.includes(file)));
+  // The shield reads the Convex program, UI sources and test inventory dynamically.
+  // Keep documentation-only edits out of that compiler pass.
+  if (tests.includes(SHIELD) && [...touched].some(file =>
+    under(file, LINT_DIRS) || TEST_FILE.test(file) || file === "package.json" || file === ".eslintrc.js"
+  )) selected.add(SHIELD);
   for (const test of tests) {
     if (all || global || touched.has(test)) {
       selected.add(test);
@@ -333,7 +340,7 @@ async function main(argv) {
     for (const file of change.changed) console.log(`  changed  ${file}`);
     for (const file of change.deleted) console.log(`  deleted  ${file}`);
     if (packages) console.log("  installed packages changed: checking everything");
-    console.log(`  lint       ${todo.lint.length ? todo.lint.join(" ") : "nothing under app/ or components/"}`);
+    console.log(`  lint       ${todo.lint.length ? todo.lint.join(" ") : "no changed files in linted directories"}`);
     console.log(`  typecheck  ${projects.length ? projects.join(" + ") : "no TypeScript project includes these files"}`);
     for (const group of todo.tests) console.log(`  tests      ${group.runner.join(" ")} ${group.files.join(" ")}`);
     console.log(`  (${todo.testCount} of ${todo.totalTests} test files)`);

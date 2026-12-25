@@ -81,7 +81,7 @@ test("a change selects the lint files, TypeScript projects and tests that depend
   const tests = todo => todo.tests.flatMap(group => group.files).sort();
 
   const leaf = plan(root, { changed: ["lib/fixture-unit.ts"] });
-  assert.deepEqual(leaf.lint, []);
+  assert.deepEqual(leaf.lint, ["lib/fixture-unit.ts"]);
   assert.deepEqual(leaf.typecheck, { app: true, convex: false });
   // scripts/fixture-text.test.mjs reads components/FixtureCard.tsx as text, and Card imports lib/fixture-math: selected to be safe.
   assert.deepEqual(tests(leaf), ["lib/fixture-math.test.ts", GUARDRAILS, "scripts/fixture-text.test.mjs"].sort());
@@ -116,8 +116,8 @@ test("a change selects the lint files, TypeScript projects and tests that depend
     assert.equal(everything.testCount, everything.totalTests);
     assert.equal(everything.totalTests, 6);
   }
-  assert.deepEqual(plan(root, { changed: [], all: true }).lint, ["app", "components"]);
-  assert.deepEqual(plan(root, { changed: [".eslintignore"] }).lint, ["app", "components"]);
+  assert.deepEqual(plan(root, { changed: [], all: true }).lint, ["app", "components", "convex", "lib"]);
+  assert.deepEqual(plan(root, { changed: [".eslintignore"] }).lint, ["app", "components", "convex", "lib"]);
 
   const scriptOnly = plan(root, { changed: ["package.json"], packages: false });
   assert.deepEqual(scriptOnly.typecheck, { app: false, convex: false });
@@ -165,5 +165,8 @@ test("in this repo, the watchlist visibility rules always bring their own tests 
   const tests = todo.tests.flatMap(group => group.files);
   assert.ok(tests.includes("lib/tracking/home-watchlist-visibility.test.ts"));
   assert.ok(tests.includes(GUARDRAILS));
+  const shield = ["scripts", "guardrails", "shield.test.mjs"].join("/");
+  assert.deepEqual(todo.tests.find(group => group.files.includes(shield)).runner, ["node", "--test"]);
+  assert.ok(!plan(repo, { changed: ["README.md"] }).tests.some(group => group.files.includes(shield)));
   assert.deepEqual(todo.typecheck, { app: true, convex: true });
 });

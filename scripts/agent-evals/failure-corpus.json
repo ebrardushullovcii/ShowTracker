@@ -1,0 +1,50 @@
+{
+  "about": "Regression cases from the ShowTracker history audit before PRs #262 and #263. Counts describe that snapshot, not current coverage.",
+  "failures": [
+    {
+      "id": "home-watchlist-regressions",
+      "title": "Home Watchlist keeps regressing, and nothing tells an agent it is standing in it",
+      "frequency": "85 fix commits among the 151 that touch Home Watchlist logic (of 241); 7 owner messages in 2 threads asking agents not to break Home"
+    },
+    {
+      "id": "home-tests-never-run",
+      "title": "The Home Watchlist tests exist and pass, and no documented command runs them",
+      "frequency": "0 runs of the Home tests in 3,789 commands of product work, against 35 guardrail runs; 18 of 53 test files are in no npm script"
+    },
+    {
+      "id": "installed-build-endpoints-look-dead",
+      "title": "Public Convex functions that installed iPhone builds, the widget and the VPS still call look like dead code",
+      "frequency": "1 of 2 dead-code audits on 2026-12-25 marked a function that installed builds call as removable, risk 'Low'; 23 of 110 public functions have no caller in today's app source"
+    },
+    {
+      "id": "lint-covers-two-folders",
+      "title": "`npm run lint` lints app/ and components/ only",
+      "frequency": "43 lint runs in 7 threads, every one of them blind to convex/, hooks/ and lib/"
+    },
+    {
+      "id": "typecheck-skips-convex",
+      "title": "Agents type `npx tsc --noEmit`, which leaves the Convex project unchecked",
+      "frequency": "51 bare tsc runs in 8 threads, against 21 runs of `npm run typecheck` in 2 threads"
+    },
+    {
+      "id": "interactive-commands-hang",
+      "title": "Commands that wait for a keypress or never exit are run in the foreground",
+      "frequency": "19 `eas credentials` runs in 2 threads (7,319 s, 8 failed); 13 foreground dev servers over two minutes in 5 threads (35,266 s, 10 ended failed or interrupted)"
+    },
+    {
+      "id": "worktree-without-dependencies",
+      "title": "A new worktree has no node_modules, and the first check fails without saying so",
+      "frequency": "31 installs in 12 threads and 16 node_modules symlinks in 7 threads; 4 raw failures ('tsc: command not found', ENOENT inside node_modules)"
+    },
+    {
+      "id": "test-needs-ignored-local-file",
+      "title": "`npm run test:schedule-confidence` fails in every checkout but the main one",
+      "frequency": "10 failures in 8 threads, each ending in 'unable to open database file'"
+    },
+    {
+      "id": "unquoted-paths-in-zsh",
+      "title": "Unquoted `(tabs)`, `[id]` and `*` arguments are eaten by zsh",
+      "frequency": "'no matches found' in 61 command outputs across 15 threads (18 commands failed outright)"
+    }
+  ]
+}
