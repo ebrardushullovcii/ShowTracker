@@ -32,12 +32,3 @@ export function getMainContentWidth(
     : SIDEBAR_WIDTH_EXPANDED;
   return Math.max(360, windowWidth - sidebarWidth - SIDEBAR_CONTENT_GAP);
 }
-
-/** Legacy aliases for gradual migration */
-export const DESKTOP_TAB_RAIL_BREAKPOINT = DESKTOP_SIDEBAR_BREAKPOINT;
-export const DESKTOP_TAB_RAIL_WIDTH = SIDEBAR_WIDTH_COLLAPSED;
-export const DESKTOP_TAB_RAIL_GAP = SIDEBAR_CONTENT_GAP;
-
-export function getTabContentWidth(windowWidth: number, isWeb: boolean) {
-  return getMainContentWidth(windowWidth, isWeb, false);
-}

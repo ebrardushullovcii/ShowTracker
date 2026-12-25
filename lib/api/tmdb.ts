@@ -1,8 +1,10 @@
 import { plainBio, type Person } from "../people";
 import { getCached, setCached } from "./cache";
+import { waitWithAbort } from "./cooldown";
+import { readErrorBody } from "./error-body";
 import type { TmdbCreditsPayload } from "./credits";
-import { normalizeTmdbEpisode, normalizeTmdbMedia } from "./normalize";
-import type { NormalizedEpisode, NormalizedShow } from "./types";
+import { normalizeTmdbMedia } from "./normalize";
+import type { NormalizedShow } from "./types";
 import {
   lookupTvMazeShowByImdb,
   searchTvMazeShows,
@@ -284,14 +286,6 @@ async function request<T>(
         Authorization: `Bearer ${tmdbReadAccessToken}`,
       }
     : {};
-  const parseResponseBody = async (response: Response) => {
-    try {
-      return await response.json();
-    } catch {
-      return await response.text();
-    }
-  };
-
   type TmdbError = {
     status: number;
     body: unknown;
@@ -305,13 +299,8 @@ async function request<T>(
     if (response.ok) {
       return (await response.json()) as T;
     }
-    if (response.status !== 429) {
-      const body = await parseResponseBody(response);
-      const error: TmdbError = { status: response.status, body };
-      throw error;
-    }
-    if (attempt === maxAttempts) {
-      const body = await parseResponseBody(response);
+    if (response.status !== 429 || attempt === maxAttempts) {
+      const body = await readErrorBody(response);
       const error: TmdbError = { status: response.status, body };
       throw error;
     }
@@ -321,7 +310,7 @@ async function request<T>(
       ? retryAfterMs
       : baseDelayMs * 2 ** (attempt - 1);
     const jitter = Math.random() * 200;
-    await new Promise((resolve) => setTimeout(resolve, delayMs + jitter));
+    await waitWithAbort(delayMs + jitter, options?.signal);
   }
 
   const error: TmdbError = {
@@ -605,109 +594,6 @@ export async function getTmdbSeasonRuntimes(id: number, seasonNumber: number): P
   const runtimes = (season.episodes ?? []).map((episode) => episode.runtime ?? 0);
   setCached(cacheKey, runtimes, cacheTtlMs);
   return runtimes;
-}
-
-export async function getTmdbEpisodeDetails(
-  id: number,
-  seasonNumber: number,
-  episodeNumber: number
-): Promise<NormalizedEpisode> {
-  const response = await request<TmdbEpisode>(
-    `/tv/${id}/season/${seasonNumber}/episode/${episodeNumber}`
-  );
-  return normalizeTmdbEpisode(response);
-}
-
-// Get recommendations based on a movie
-export async function getMovieRecommendations(
-  movieId: number,
-  page = 1,
-  options?: RequestOptions
-): Promise<NormalizedShow[]> {
-  const cacheKey = `tmdb-movie-recommendations:${movieId}:${page}`;
-  const cached = getCached<NormalizedShow[]>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const data = await request<TmdbSearchResult>(
-    `/movie/${movieId}/recommendations`,
-    { page },
-    options
-  );
-  const normalized = data.results
-    .filter((item) => item.media_type !== "person")
-    .map((item) => normalizeTmdbMedia(item));
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
-}
-
-// Get recommendations based on a TV show
-export async function getTvRecommendations(
-  tvId: number,
-  page = 1,
-  options?: RequestOptions
-): Promise<NormalizedShow[]> {
-  const cacheKey = `tmdb-tv-recommendations:${tvId}:${page}`;
-  const cached = getCached<NormalizedShow[]>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const data = await request<TmdbSearchResult>(
-    `/tv/${tvId}/recommendations`,
-    { page },
-    options
-  );
-  const normalized = data.results
-    .filter((item) => item.media_type !== "person")
-    .map((item) => normalizeTmdbMedia(item));
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
-}
-
-// Get similar movies
-export async function getSimilarMovies(
-  movieId: number,
-  page = 1,
-  options?: RequestOptions
-): Promise<NormalizedShow[]> {
-  const cacheKey = `tmdb-similar-movies:${movieId}:${page}`;
-  const cached = getCached<NormalizedShow[]>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const data = await request<TmdbSearchResult>(
-    `/movie/${movieId}/similar`,
-    { page },
-    options
-  );
-  const normalized = data.results
-    .filter((item) => item.media_type !== "person")
-    .map((item) => normalizeTmdbMedia(item));
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
-}
-
-// Get similar TV shows
-export async function getSimilarTv(
-  tvId: number,
-  page = 1,
-  options?: RequestOptions
-): Promise<NormalizedShow[]> {
-  const cacheKey = `tmdb-similar-tv:${tvId}:${page}`;
-  const cached = getCached<NormalizedShow[]>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const data = await request<TmdbSearchResult>(
-    `/tv/${tvId}/similar`,
-    { page },
-    options
-  );
-  const normalized = data.results
-    .filter((item) => item.media_type !== "person")
-    .map((item) => normalizeTmdbMedia(item));
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
 }
 
 // What list endpoints say about a title beyond its card: enough to judge it

@@ -20,7 +20,7 @@ _The home watchlist. More views: [episode tracking](public/landing/reel-tracking
 
 ## How it is built
 
-One Expo codebase targets web, iOS and Android. Convex stores and syncs user data; provider clients normalize TMDB, TVMaze, AniList and Jikan data before it reaches the screens. The [architecture overview](docs/ARCHITECTURE.md) explains provider identity, watch state and schedule projections.
+One Expo codebase targets web, iOS and Android. Convex stores and syncs user data. Provider clients normalize TMDB, TVMaze, AniList and Jikan data before it reaches the screens.
 
 ### Tech stack
 
@@ -29,7 +29,7 @@ One Expo codebase targets web, iOS and Android. Convex stores and syncs user dat
 - **Language**: TypeScript 5.9 in strict mode
 - **Styling**: NativeWind 4
 - **Backend**: Convex with Convex Auth
-- **Client state**: Convex realtime data plus small Zustand stores for client/UI state
+- **Client state**: Convex realtime data and local React state
 - **Providers**: TMDB, TVMaze, AniList, and Jikan/MAL fallback
 
 ## Building from source
@@ -86,12 +86,6 @@ Run `npx convex env remove IOS_UPDATE_POLICY --prod` to turn prompts off. Invali
 `npm run check` runs lint, both TypeScript projects and the guardrail tests one after another.
 
 In a fresh checkout, run `npm run schedule-confidence:validate` before `npm run test:schedule-confidence`. It builds and checks the local fixture database used by the release timing tests. See [package.json](package.json) for the Convex I/O and TV Time import suites. Live-provider validation and browser inspection run separately.
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md)
-- [Product goals](docs/GOALS.md)
-- [Documentation index](docs/README.md)
 
 ## Contributing
 

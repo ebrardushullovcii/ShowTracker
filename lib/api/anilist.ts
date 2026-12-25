@@ -1,4 +1,5 @@
 import { getCached, setCached } from "./cache";
+import { readErrorBody } from "./error-body";
 import { getProviderAccessToken } from "./auth-token";
 import { createAbortError, createAllowance, createCooldown, waitWithAbort } from "./cooldown";
 import {
@@ -229,14 +230,6 @@ async function request<T>(
   const baseDelayMs = 750;
   const tooMany = { status: 429, body: "AniList is turning requests away for now." };
 
-  const parseResponseBody = async (response: Response) => {
-    try {
-      return await response.json();
-    } catch {
-      return await response.text();
-    }
-  };
-
   type AniListError = {
     status: number;
     body: unknown;
@@ -305,7 +298,7 @@ async function request<T>(
           break;
         }
 
-        const body = await parseResponseBody(response);
+        const body = await readErrorBody(response);
         const error: AniListError = { status: response.status, body };
         throw error;
       }
@@ -315,7 +308,7 @@ async function request<T>(
           break;
         }
 
-        const body = await parseResponseBody(response);
+        const body = await readErrorBody(response);
         const error: AniListError = { status: response.status, body };
         throw error;
       }

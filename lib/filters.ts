@@ -1,12 +1,3 @@
-import { getCached, setCached } from "@/lib/api/cache";
-
-const cacheTtlMs = 24 * 60 * 60 * 1000; // 24 hours for genres
-
-export type TmdbGenre = {
-  id: number;
-  name: string;
-};
-
 export type GenreMap = Record<number, string>;
 
 // TMDB Genre IDs
@@ -86,13 +77,6 @@ export type FilterConfig = {
   options?: FilterOption[];
   min?: number;
   max?: number;
-};
-
-export type ActiveFilters = {
-  genres?: string[];
-  year?: number;
-  minRating?: number;
-  status?: string;
 };
 
 // Get genres for a specific media type
@@ -223,29 +207,4 @@ export function getFiltersForMediaType(
   }
 
   return baseFilters;
-}
-
-// Check if filters are active
-export function hasActiveFilters(filters: ActiveFilters): boolean {
-  return (
-    (filters.genres && filters.genres.length > 0) ||
-    filters.year !== undefined ||
-    filters.minRating !== undefined ||
-    filters.status !== undefined
-  );
-}
-
-// Clear all filters
-export function clearFilters(): ActiveFilters {
-  return {};
-}
-
-// Get filter count for badge
-export function getActiveFilterCount(filters: ActiveFilters): number {
-  let count = 0;
-  if (filters.genres?.length) count += filters.genres.length;
-  if (filters.year !== undefined) count += 1;
-  if (filters.minRating !== undefined) count += 1;
-  if (filters.status !== undefined) count += 1;
-  return count;
 }

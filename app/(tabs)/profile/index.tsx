@@ -814,14 +814,7 @@ export default function ProfileScreen() {
       setIsEditingProfile(false);
     } catch (error) {
       console.error("Failed to update profile", error);
-      const errorMessage = error instanceof Error ? error.message : String(error ?? "");
-      if (errorMessage.includes("Could not find public function")) {
-        setProfileError(
-          "Profile update is not loaded in Convex yet. Run npx convex dev (or restart it) and try again."
-        );
-      } else {
-        setProfileError("Could not save profile changes.");
-      }
+      setProfileError("Could not save profile changes. Please try again later.");
     } finally {
       setIsSavingProfile(false);
     }

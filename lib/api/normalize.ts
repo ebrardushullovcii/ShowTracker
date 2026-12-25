@@ -16,7 +16,7 @@ import type {
   TvMazeScheduleEntry,
   TvMazeShow,
 } from "./tvmaze";
-import type { JikanAnime, JikanAnimeEpisode } from "./jikan";
+import type { JikanAnime } from "./jikan";
 import {
   normalizeStatus,
   getEpisodeRuntime,
@@ -549,27 +549,5 @@ export function normalizeJikanAnime(anime: JikanAnime): NormalizedShow {
     malId: anime.mal_id,
     // Anime typically has 1 season per show entry
     totalSeasons: 1,
-  };
-}
-
-export function normalizeJikanEpisode(
-  episode: JikanAnimeEpisode,
-  malId: number,
-  episodeNumber: number
-): NormalizedEpisode {
-  const parsedRuntime = parseJikanDurationToMinutes(episode.duration);
-  const runtime = parsedRuntime && parsedRuntime > 0
-    ? parsedRuntime
-    : undefined; // Will use show-level fallback
-
-  return {
-    id: `jikan-episode:${malId}:${episodeNumber}`,
-    seasonNumber: 1,
-    episodeNumber,
-    name: episode.title?.trim() || episode.title_romanji?.trim() || `Episode ${episodeNumber}`,
-    overview: undefined, // Jikan doesn't provide episode descriptions
-    stillUrl: undefined, // Jikan doesn't provide episode images - will use show poster fallback
-    airDate: normalizeDateString(episode.aired),
-    runtime,
   };
 }

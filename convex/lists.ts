@@ -155,11 +155,12 @@ export const reorderListItems = mutation({
       throw new Error("Unauthorized");
     }
 
-    // Validate that all shows in new order exist in original list
+    // A set comparison alone would allow extra copies of a valid show.
     const originalSet = new Set(list.showIds);
-    const newSet = new Set(args.showIds);
-    
-    if (originalSet.size !== newSet.size) {
+    if (new Set(args.showIds).size !== args.showIds.length) {
+      throw new Error("Invalid reorder: duplicate item");
+    }
+    if (originalSet.size !== args.showIds.length) {
       throw new Error("Invalid reorder: item count mismatch");
     }
     

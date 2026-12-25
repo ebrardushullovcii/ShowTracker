@@ -29,6 +29,7 @@ module.exports = {
         "lib/api/cache.ts",
         "lib/api/cooldown.ts",
         "lib/api/credits.ts",
+        "lib/api/error-body.ts",
         "lib/api/jikan.ts",
         "lib/api/normalize.ts",
         "lib/api/tmdb.ts",

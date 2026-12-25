@@ -59,10 +59,6 @@
     "test:search": "tsx --test --test-concurrency=2 lib/search/collect.test.ts lib/api/anilist.test.ts",
     "test:trailers": "tsx --test --test-concurrency=2 lib/trailers/pick.test.ts lib/trailers/feed.test.ts lib/trailers/personal.test.ts lib/trailers/returning.test.ts lib/trailers/player.test.ts lib/trailers/stage.test.ts lib/trailers/taps.test.ts lib/trailers/clear-away.test.ts lib/trailers/landing.test.ts lib/trailers/sound.test.ts lib/profile-link.test.ts",
     "test:tv-time-import": "tsx --test --test-concurrency=2 lib/metadata-utils.test.ts lib/import/tv-time-gdpr.test.ts lib/import/gdpr-resolver.test.ts lib/import/provider-runtime.test.ts lib/import/episode-merge.test.ts lib/tracking/history-aggregates.test.ts",
-    "ui:inspect": "node scripts/ui-inspect.mjs",
-    "ui:inspect:quick": "cross-env UI_INSPECT_PRESET=quick node scripts/ui-inspect.mjs",
-    "ui:inspect:headed": "cross-env PW_HEADLESS=false node scripts/ui-inspect.mjs",
-    "ui:inspect:quick:headed": "cross-env UI_INSPECT_PRESET=quick PW_HEADLESS=false node scripts/ui-inspect.mjs",
     "ui:inspect:open": "npx playwright open http://localhost:8081",
     "android": "expo run:android",
     "ios": "expo run:ios"
@@ -109,8 +105,7 @@
     "react-native-web": "^0.21.0",
     "react-native-webview": "13.15.0",
     "react-native-worklets": "0.5.1",
-    "vaul": "^1.1.2",
-    "zustand": "^4.5.2"
+    "vaul": "^1.1.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",

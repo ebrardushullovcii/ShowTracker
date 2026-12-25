@@ -20,7 +20,3 @@ export function getCached<T>(key: string): T | undefined {
 export function setCached<T>(key: string, value: T, ttlMs: number) {
   cache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
-
-export function clearCache() {
-  cache.clear();
-}
