@@ -2,14 +2,13 @@ import { type Href, useRouter } from "expo-router";
 import { useState } from "react";
 import { Platform } from "react-native";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 
 // Form state and submit logic shared by the native auth screens and the web ticket pages.
 
 export function useSignInForm() {
   const { signIn } = useAuthActions();
-  const checkPasswordAccount = useMutation(api.auth.checkPasswordAccount);
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -57,10 +56,6 @@ export function useSignInForm() {
     setSuccess(null);
 
     try {
-      // Account check now returns generic response to prevent enumeration
-      // Proceed with sign-in attempt directly
-      await checkPasswordAccount({ email });
-
       const result = await signIn("password", {
         flow: "signIn",
         email: email.trim().toLowerCase(),

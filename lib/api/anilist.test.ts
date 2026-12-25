@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { getAniListMediaById, searchAniList } from "./anilist";
+import { getAniListMediaById, getAniListRecommendations, searchAniList } from "./anilist";
 
 const found = { data: { Page: { pageInfo: { total: 0, currentPage: 1, lastPage: 1 }, media: [] } } };
 let asked = 0;
@@ -99,4 +99,100 @@ test("a title does not wait for the source that only fills its gaps", async (t) 
   t.mock.timers.tick(600);
   await page;
   assert.deepEqual([title, gaveUp], ["One Piece", true]);
+});
+
+test("a page of anime suggestions has its gaps filled side by side, no faster than Jikan allows, and keeps its order", async (t) => {
+  time(t);
+  const whole = (id: number) => ({ id, idMal: id, type: "ANIME", title: { english: `Whole ${id}` }, episodes: 12, duration: 24, startDate: { year: 2020, month: 1, day: 1 } });
+  const airing = (id: number) => ({ ...whole(id), title: { english: `Airing ${id}` }, episodes: null });
+  const media = [airing(901), whole(902), airing(903), airing(904), { ...whole(905), type: "MANGA" }, airing(906), airing(907), whole(908), airing(909)];
+  const began = Date.now();
+  const asked: { id: number; at: number }[] = [];
+  t.mock.method(globalThis, "fetch", (url: unknown, init?: RequestInit) => {
+    if (/anilist/.test(String(url))) {
+      const nodes = media.map((mediaRecommendation) => ({ mediaRecommendation }));
+      const recommendations = { pageInfo: { total: nodes.length, currentPage: 1, lastPage: 1 }, nodes };
+      return Promise.resolve(new Response(JSON.stringify({ data: { Media: { recommendations } } }), { status: 200 }));
+    }
+    // Jikan, never answering: each title waits for it as long as it is allowed to.
+    asked.push({ id: Number(String(url).split("/").pop()), at: Date.now() - began });
+    return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("Aborted"))));
+  });
+  let titles: string[] | undefined;
+  let took = 0;
+  const page = getAniListRecommendations(900, 1, 10).then((result) => {
+    titles = result.items.map((show) => show.title);
+    took = Date.now() - began;
+  });
+  for (let waited = 0; waited < 4000 && !titles; waited += 20) {
+    await settle();
+    t.mock.timers.tick(20);
+  }
+  await page;
+  assert.deepEqual(titles, ["Airing 901", "Whole 902", "Airing 903", "Airing 904", "Airing 906", "Airing 907", "Whole 908", "Airing 909"]);
+  assert.deepEqual(asked.map(({ id }) => id), [901, 903, 904, 906, 907, 909]);
+  for (const { at } of asked) assert.ok(asked.filter((other) => other.at >= at && other.at < at + 1000).length <= 3, `${at}ms`);
+  // One after the other these six held the page for nine seconds.
+  assert.ok(took <= 3300, `${took}ms`);
+});
+
+test("a title Jikan has already answered for does not take a turn", async (t) => {
+  time(t);
+  const airing = (id: number) => ({ id, idMal: id, type: "ANIME", title: { english: `Airing ${id}` }, episodes: null, duration: 24, startDate: { year: 2020, month: 1, day: 1 } });
+  const media = [airing(921), airing(922), airing(923)];
+  let jikan = 0;
+  t.mock.method(globalThis, "fetch", (url: unknown) => {
+    if (/anilist/.test(String(url))) {
+      const nodes = media.map((mediaRecommendation) => ({ mediaRecommendation }));
+      const recommendations = { pageInfo: { total: 3, currentPage: 1, lastPage: 1 }, nodes };
+      return Promise.resolve(new Response(JSON.stringify({ data: { Media: { recommendations } } }), { status: 200 }));
+    }
+    jikan += 1;
+    const id = Number(String(url).split("/").pop());
+    return Promise.resolve(new Response(JSON.stringify({ data: { mal_id: id, title: `Airing ${id}`, episodes: 24 } }), { status: 200 }));
+  });
+  const load = async (seed: number) => {
+    let items: { totalEpisodes?: number }[] | undefined;
+    const page = getAniListRecommendations(seed, 1, 10).then((result) => (items = result.items));
+    let waited = 0;
+    for (; waited < 4000 && !items; waited += 20) {
+      await settle();
+      t.mock.timers.tick(20);
+    }
+    await page;
+    return { waited, episodes: items?.map((show) => show.totalEpisodes) };
+  };
+  const first = await load(920);
+  assert.deepEqual([first.episodes, jikan], [[24, 24, 24], 3]);
+  // Another seed suggests the same three. Nothing is asked, and nothing is waited for.
+  const again = await load(930);
+  assert.deepEqual([again.episodes, jikan], [[24, 24, 24], 3]);
+  assert.ok(again.waited <= 40, `${again.waited}ms`);
+});
+
+test("overlapping recommendations share Jikan spacing, respect Retry-After and cancel queued work", async (t) => {
+  time(t);
+  const starts: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+    if (/anilist/.test(String(url))) {
+      const nodes = [951, 952, 953].map(id => ({
+        mediaRecommendation: { id, idMal: id, type: "ANIME", title: { english: "Airing" } },
+      }));
+      return Response.json({ data: { Media: { recommendations: { nodes } } } });
+    }
+    starts.push(Date.now());
+    return new Response("{}", { status: 429, headers: { "Retry-After": "60" } });
+  });
+  const controller = new AbortController();
+  const first = getAniListRecommendations(950, 1, 10, { signal: controller.signal });
+  const second = getAniListRecommendations(960);
+  await settle();
+  t.mock.timers.tick(340);
+  await settle();
+  controller.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  await second;
+  t.mock.timers.tick(61_000);
+  await settle();
+  assert.equal(starts.length, 1);
 });

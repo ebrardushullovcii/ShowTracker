@@ -266,8 +266,14 @@ function buildUrl(path: string, params: Record<string, string | number> = {}) {
   return url;
 }
 
+// Keep detail responses out of the shared provider cache. Only explicit
+// display requests participate, and a hit refreshes recency but not expiry.
+const DETAIL_CACHE_LIMIT = 64;
+const detailCache = new Map<string, { value: unknown; expiresAt: number }>();
+
 type RequestOptions = {
   signal?: AbortSignal;
+  cache?: boolean;
 };
 
 async function request<T>(
@@ -275,6 +281,17 @@ async function request<T>(
   params?: Record<string, string | number>,
   options?: RequestOptions
 ) {
+  const cacheKey = options?.cache ? JSON.stringify([path, params]) : null;
+  if (cacheKey) {
+    const entry = detailCache.get(cacheKey);
+    if (entry) {
+      detailCache.delete(cacheKey);
+      if (entry.expiresAt > Date.now()) {
+        detailCache.set(cacheKey, entry);
+        return entry.value as T;
+      }
+    }
+  }
   assertTmdbCredentials();
   const url = buildUrl(path, params);
   const maxAttempts = 4;
@@ -297,7 +314,16 @@ async function request<T>(
       signal: options?.signal,
     });
     if (response.ok) {
-      return (await response.json()) as T;
+      const value = (await response.json()) as T;
+      if (cacheKey) {
+        detailCache.delete(cacheKey);
+        if (detailCache.size >= DETAIL_CACHE_LIMIT) {
+          const oldest = detailCache.keys().next().value;
+          if (oldest !== undefined) detailCache.delete(oldest);
+        }
+        detailCache.set(cacheKey, { value, expiresAt: Date.now() + cacheTtlMs });
+      }
+      return value;
     }
     if (response.status !== 429 || attempt === maxAttempts) {
       const body = await readErrorBody(response);
@@ -489,7 +515,8 @@ export async function discoverTmdb(
 export async function getTrendingTmdb(
   mediaType: "all" | "tv" | "movie" = "all",
   timeWindow: "day" | "week" = "week",
-  page = 1
+  page = 1,
+  options?: RequestOptions
 ) {
   const cacheKey = `tmdb-trending:${mediaType}:${timeWindow}:${page}`;
   const cached = getCached<TmdbNormalizedResult>(cacheKey);
@@ -498,7 +525,8 @@ export async function getTrendingTmdb(
   }
   const data = await request<TmdbSearchResult>(
     `/trending/${mediaType}/${timeWindow}`,
-    { page }
+    { page },
+    options
   );
   const normalized = normalizeTmdbSearchResult(data);
   setCached(cacheKey, normalized, cacheTtlMs);
@@ -554,6 +582,7 @@ export async function getTmdbShowDetails(
     includeAlternativeTitles?: boolean;
     includeCredits?: boolean;
     resolveRuntimeFallback?: boolean;
+    cache?: boolean;
   } = {}
 ) {
   const appended = [
@@ -563,7 +592,8 @@ export async function getTmdbShowDetails(
   ].filter(Boolean);
   const details = await request<TmdbShowDetails>(
     `/${mediaType}/${id}`,
-    appended.length > 0 ? { append_to_response: appended.join(",") } : undefined
+    appended.length > 0 ? { append_to_response: appended.join(",") } : undefined,
+    { cache: options.cache }
   );
 
   if (mediaType === "tv" && options.resolveRuntimeFallback !== false) {
@@ -573,7 +603,7 @@ export async function getTmdbShowDetails(
         details.episode_run_time?.find((value) => pickPositiveRuntime(value)) ??
         pickPositiveRuntime(details.runtime);
       if (typeof existingRuntime !== "number") {
-        details.episode_run_time = [fallbackRuntime];
+        return { ...details, episode_run_time: [fallbackRuntime] };
       }
     }
   }
@@ -581,8 +611,12 @@ export async function getTmdbShowDetails(
   return details;
 }
 
-export async function getTmdbSeasonDetails(id: number, seasonNumber: number) {
-  return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`);
+export async function getTmdbSeasonDetails(
+  id: number,
+  seasonNumber: number,
+  options?: { cache?: boolean }
+) {
+  return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`, undefined, options);
 }
 
 /** Only how long a season's episodes are, 0 where nobody knows. Small enough to keep. */

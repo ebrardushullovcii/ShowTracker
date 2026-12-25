@@ -1,6 +1,6 @@
 import { getCached, setCached } from "./cache";
 import { readErrorBody } from "./error-body";
-import { waitWithAbort } from "./cooldown";
+import { createAbortError, createCooldown, waitWithAbort } from "./cooldown";
 import type {
   JikanAnimeEpisodesPage,
   NormalizedEpisode,
@@ -91,7 +91,26 @@ function normalizeDateString(value?: string | null) {
   return parsed.toISOString().slice(0, 10);
 }
 
-async function request<T>(path: string, params?: Record<string, string>, signal?: AbortSignal) {
+// Recommendation pages can overlap. Space actual starts (including retries)
+// across pages, even when a suspended app wakes several timers together.
+const recommendationSpacing = createCooldown();
+const recommendationBackoff = createCooldown();
+
+async function waitForRecommendationSlot(signal?: AbortSignal) {
+  while (recommendationSpacing.left() > 0) {
+    await waitWithAbort(recommendationSpacing.left(), signal);
+  }
+  if (signal?.aborted) throw createAbortError();
+  if (recommendationBackoff.left() > 0) throw new Error("Jikan is rate limited");
+  recommendationSpacing.begin(340);
+}
+
+async function request<T>(
+  path: string,
+  params?: Record<string, string>,
+  signal?: AbortSignal,
+  recommendation = false
+) {
   const normalizedPath = path.replace(/^\/+/, "");
   const url = new URL(normalizedPath, `${jikanBaseUrl}/`);
   if (params) {
@@ -107,6 +126,7 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (recommendation && attempt > 1) await waitForRecommendationSlot(signal);
     const response = await fetch(url.toString(), { signal });
     if (response.ok) {
       return (await response.json()) as T;
@@ -121,6 +141,7 @@ async function request<T>(path: string, params?: Record<string, string>, signal?
     const delayMs = Number.isFinite(retryAfterMs)
       ? retryAfterMs
       : baseDelayMs * 2 ** (attempt - 1);
+    if (recommendation) recommendationBackoff.begin(delayMs);
     const jitter = Math.random() * 250;
     await waitWithAbort(delayMs + jitter, signal);
   }
@@ -147,17 +168,36 @@ export async function searchJikan(query: string, page = 1, options?: { signal?: 
   return normalized;
 }
 
-export async function getJikanAnime(id: number, options?: { signal?: AbortSignal }): Promise<NormalizedShow> {
+export async function getJikanAnime(
+  id: number,
+  options?: { signal?: AbortSignal; recommendation?: boolean; timeoutMs?: number }
+): Promise<NormalizedShow> {
   const cacheKey = `jikan-anime:${id}`;
   const cached = getCached<NormalizedShow>(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const response = await request<{ data: JikanAnime }>(`/anime/${id}`, undefined, options?.signal);
-  const normalized = normalizeJikanAnime(response.data);
-  setCached(cacheKey, normalized, cacheTtlMs);
-  return normalized;
+  const { signal, recommendation, timeoutMs } = options ?? {};
+  if (recommendation) await waitForRecommendationSlot(signal);
+  if (signal?.aborted) throw createAbortError();
+
+  // Queue time is separate from the per-title network timeout.
+  const controller = timeoutMs ? new AbortController() : undefined;
+  const abort = () => controller?.abort();
+  const timer = timeoutMs ? setTimeout(abort, timeoutMs) : undefined;
+  if (controller) signal?.addEventListener("abort", abort, { once: true });
+  try {
+    const response = await request<{ data: JikanAnime }>(
+      `/anime/${id}`, undefined, controller?.signal ?? signal, recommendation
+    );
+    const normalized = normalizeJikanAnime(response.data);
+    setCached(cacheKey, normalized, cacheTtlMs);
+    return normalized;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (controller) signal?.removeEventListener("abort", abort);
+  }
 }
 
 export async function getJikanAnimeEpisodes(

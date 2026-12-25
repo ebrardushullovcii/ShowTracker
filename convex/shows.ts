@@ -5261,8 +5261,11 @@ export const getRelatedAnimeForShow = query({
       candidateMap.set(sourceShow._id, sourceShow);
     }
 
-    const fallbackRelatedIds = sourceShow.relatedAnilistIds ?? [];
-    for (const relatedAnilistId of fallbackRelatedIds) {
+    const missingIds = new Set(sourceShow.relatedAnilistIds ?? []);
+    for (const candidate of candidateMap.values()) {
+      if (typeof candidate.anilistId === "number") missingIds.delete(candidate.anilistId);
+    }
+    for (const relatedAnilistId of missingIds) {
       const related = await ctx.db
         .query("shows")
         .withIndex("by_anilistId", (q) => q.eq("anilistId", relatedAnilistId))
@@ -8884,8 +8887,19 @@ export const getShowIdByExternal = query({
       return null;
     }
 
-    const show = await findShowByLookup(ctx, args);
-    return show?._id ?? null;
+    // Keep findShowByLookup's priority and duplicate handling. This endpoint
+    // accepts neither title nor IMDb ID, so its 500-title fallback cannot match.
+    for (const field of ["tmdbId", "tvdbId", "anilistId", "malId", "tvmazeId"] as const) {
+      const id = args[field];
+      if (typeof id !== "number") continue;
+      const candidates = await ctx.db
+        .query("shows")
+        .withIndex(`by_${field}`, (q) => q.eq(field, id))
+        .take(20);
+      const match = pickBestLookupCandidate(candidates, args.mediaType);
+      if (match) return match._id;
+    }
+    return null;
   },
 });
 

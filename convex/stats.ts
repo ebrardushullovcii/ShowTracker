@@ -174,6 +174,15 @@ function resolveDisplayName(args: {
   return "ShowTracker User";
 }
 
+function toStreakDayStart(timestamp: number): number {
+  const date = new Date(timestamp);
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+}
+
 function calculateStreak(watchedDates: number[]): {
   currentStreak: number;
   longestStreak: number;
@@ -183,18 +192,8 @@ function calculateStreak(watchedDates: number[]): {
   }
 
   // Get unique dates (only count one watch per day for streaks)
-  const uniqueDates = Array.from(
-    new Set(
-      watchedDates.map((timestamp) => {
-        const date = new Date(timestamp);
-        return new Date(
-          date.getFullYear(),
-          date.getMonth(),
-          date.getDate(),
-        ).getTime();
-      }),
-    ),
-  ).sort((a, b) => a - b);
+  const uniqueDateSet = new Set(watchedDates);
+  const uniqueDates = Array.from(uniqueDateSet).sort((a, b) => a - b);
 
   let currentStreak = 0;
   let longestStreak = 0;
@@ -202,36 +201,11 @@ function calculateStreak(watchedDates: number[]): {
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const todayTime = today.getTime();
-
-  // Check if today has activity
-  const hasActivityToday = uniqueDates.includes(todayTime);
-
-  // Calculate current streak
-  if (hasActivityToday) {
-    currentStreak = 1;
-    let checkDate = new Date(today);
-    checkDate.setDate(checkDate.getDate() - 1);
-
-    while (uniqueDates.includes(checkDate.getTime())) {
-      currentStreak++;
-      checkDate.setDate(checkDate.getDate() - 1);
-    }
-  } else {
-    // Check if yesterday had activity (streak could still be active)
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-
-    if (uniqueDates.includes(yesterday.getTime())) {
-      currentStreak = 1;
-      let checkDate = new Date(yesterday);
-      checkDate.setDate(checkDate.getDate() - 1);
-
-      while (uniqueDates.includes(checkDate.getTime())) {
-        currentStreak++;
-        checkDate.setDate(checkDate.getDate() - 1);
-      }
-    }
+  // A streak may end today or yesterday. Step by calendar day as before.
+  if (!uniqueDateSet.has(today.getTime())) today.setDate(today.getDate() - 1);
+  while (uniqueDateSet.has(today.getTime())) {
+    currentStreak++;
+    today.setDate(today.getDate() - 1);
   }
 
   // Calculate longest streak
@@ -421,11 +395,13 @@ export const getUserStats = query({
       return null;
     }
 
-    const profile = await readProfileIdentity(ctx, userId);
-    const userSocial = await ctx.db
-      .query("userSocial")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first();
+    const [profile, userSocial] = await Promise.all([
+      readProfileIdentity(ctx, userId),
+      ctx.db
+        .query("userSocial")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .first(),
+    ]);
 
     return {
       ...formatStatsResponse(cachedStats, {
@@ -496,15 +472,22 @@ export const getStatsTimestampPage = internalQuery({
       .order("desc")
       .paginate({ cursor, numItems });
 
-    const items: number[] = [];
+    const uniqueDayStarts = new Set<number>();
     for (const episode of page.page) {
-      items.push(episode.watchedAt);
+      uniqueDayStarts.add(toStreakDayStart(episode.watchedAt));
       if (episode.watchHistory) {
-        items.push(...episode.watchHistory);
+        for (const timestamp of episode.watchHistory) {
+          uniqueDayStarts.add(toStreakDayStart(timestamp));
+        }
       }
     }
 
-    return { items, rowCount: page.page.length, continueCursor: page.continueCursor, isDone: page.isDone };
+    return {
+      items: Array.from(uniqueDayStarts),
+      rowCount: page.page.length,
+      continueCursor: page.continueCursor,
+      isDone: page.isDone,
+    };
   },
 });
 
@@ -768,22 +751,24 @@ export const getWatchHistory = query({
       .order("desc")
       .take(limit);
 
-    const history = await Promise.all(
-      watchedEpisodes.map(async (entry) => {
-        const show = await ctx.db.get(entry.showId);
-        return {
-          id: entry._id,
-          showTitle: show?.title ?? "Unknown",
-          mediaType: show?.mediaType ?? "tv",
-          season: entry.season,
-          episode: entry.episode,
-          watchedAt: entry.watchedAt,
-          watchCount: entry.watchCount ?? 1,
-          watchHistory: entry.watchHistory ?? [entry.watchedAt],
-        };
-      }),
+    const uniqueShowIds = Array.from(new Set(watchedEpisodes.map((entry) => entry.showId)));
+    const showDocs = await Promise.all(uniqueShowIds.map((showId) => ctx.db.get(showId)));
+    const showsById = new Map<Id<"shows">, Doc<"shows"> | null>(
+      uniqueShowIds.map((showId, index) => [showId, showDocs[index]])
     );
 
-    return history;
+    return watchedEpisodes.map((entry) => {
+      const show = showsById.get(entry.showId);
+      return {
+        id: entry._id,
+        showTitle: show?.title ?? "Unknown",
+        mediaType: show?.mediaType ?? "tv",
+        season: entry.season,
+        episode: entry.episode,
+        watchedAt: entry.watchedAt,
+        watchCount: entry.watchCount ?? 1,
+        watchHistory: entry.watchHistory ?? [entry.watchedAt],
+      };
+    });
   },
 });

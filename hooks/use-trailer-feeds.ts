@@ -95,7 +95,7 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
         seen: recentlySeen,
         today: dayNumber(now),
         loadAhead: loadReturningSoon,
-        load: loadReturningTrailer,
+        load: (row) => loadReturningTrailer(row, { cache: true }),
         remember: (memo) => void deviceStorage.setItem(RETURNING_STORAGE_KEY, encodeReturning(memo)),
       }),
       exclude: watchedTitleKeys(library),
