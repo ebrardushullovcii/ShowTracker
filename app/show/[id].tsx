@@ -2,6 +2,12 @@ import { useDrawerBottomInset } from "@/components/DialogBackdrop";
 import { clearUntilDone } from "@/lib/clear-until-done";
 import { applyConfirmedRelease } from "@/lib/tracking/confirmed-release";
 import { isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
+import {
+  getEpisodeAvailabilityLabel,
+  isEpisodeReleased,
+  isSeasonCompletedWithBackfill,
+  parseEpisodeAirDate,
+} from "@/lib/show-detail-helpers";
 import { findUnloadedRailSeason } from "@/lib/tracking/rail-season";
 import {
   useCallback,
@@ -727,83 +733,6 @@ function sortEpisodesByPosition(a: NormalizedEpisode, b: NormalizedEpisode) {
 
 function getEpisodePositionKey(episode: NormalizedEpisode) {
   return `${episode.seasonNumber}:${episode.episodeNumber}`;
-}
-
-const episodeDateFormatter = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-});
-
-function startOfLocalDay(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
-function parseEpisodeAirDate(airDate?: string | null) {
-  if (!airDate) return null;
-  const trimmed = airDate.trim();
-  if (!trimmed) return null;
-
-  const directDateMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (directDateMatch) {
-    const parsed = new Date(
-      Number(directDateMatch[1]),
-      Number(directDateMatch[2]) - 1,
-      Number(directDateMatch[3]),
-      0, 0, 0, 0
-    );
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function isEpisodeReleased(airDate?: string | null, now = new Date()) {
-  const parsedAirDate = parseEpisodeAirDate(airDate);
-  if (!parsedAirDate) return false;
-  return startOfLocalDay(parsedAirDate).getTime() <= startOfLocalDay(now).getTime();
-}
-
-function getEpisodeAvailabilityLabel(airDate?: string | null, now = new Date()) {
-  const parsedAirDate = parseEpisodeAirDate(airDate);
-  if (!parsedAirDate) {
-    return {
-      isReleased: false,
-      dateLabel: "Air date TBA",
-      stateLabel: "Release unknown",
-      stateClassName: "text-text-muted",
-    };
-  }
-
-  const airDay = startOfLocalDay(parsedAirDate);
-  const today = startOfLocalDay(now);
-  const formattedDate = episodeDateFormatter.format(airDay);
-
-  if (airDay.getTime() > today.getTime()) {
-    return {
-      isReleased: false,
-      dateLabel: `Airs ${formattedDate}`,
-      stateLabel: "Not out yet",
-      stateClassName: "text-warning",
-    };
-  }
-
-  if (airDay.getTime() === today.getTime()) {
-    return {
-      isReleased: true,
-      dateLabel: `Airs today (${formattedDate})`,
-      stateLabel: "Out now",
-      stateClassName: "text-success",
-    };
-  }
-
-  return {
-    isReleased: true,
-    dateLabel: `Aired ${formattedDate}`,
-    stateLabel: "Released",
-    stateClassName: "text-success",
-  };
 }
 
 function formatTrackingStatus(status?: string | null) {
@@ -2822,20 +2751,12 @@ export function ShowDetailScreen() {
 
     const missingPreviousEpisodes = await getPreviousUnwatchedEpisodes(episode);
     if (missingPreviousEpisodes.length > 0) {
-      const seasonJustCompletedWithBackfill =
-        releasedEpisodes.length > 0 &&
-        releasedEpisodes.every((entry) => {
-          const episodeKey = `${entry.seasonNumber}:${entry.episodeNumber}`;
-          return (
-            watchedEpisodeKeys.has(episodeKey) ||
-            episodeKey === key ||
-            missingPreviousEpisodes.some(
-              (candidate) =>
-                candidate.seasonNumber === entry.seasonNumber &&
-                candidate.episodeNumber === entry.episodeNumber
-            )
-          );
-        });
+      const seasonJustCompletedWithBackfill = isSeasonCompletedWithBackfill(
+        releasedEpisodes,
+        key,
+        watchedEpisodeKeys,
+        missingPreviousEpisodes
+      );
 
       setIsCatchUpSheetMounted(true);
       setPreviousEpisodesPrompt({
