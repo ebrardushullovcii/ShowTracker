@@ -4,6 +4,23 @@ import { authTables } from "@convex-dev/auth/server";
 import { confirmedReleaseFields } from "./confirmedReleaseValidator";
 import { sharedGameFields } from "./shareValidators";
 
+const watchFields = {
+  userId: v.id("users"),
+  showId: v.id("shows"),
+  season: v.number(),
+  episode: v.number(),
+  sourceSeason: v.optional(v.number()),
+  sourceEpisode: v.optional(v.number()),
+  sourceEpisodeId: v.optional(v.string()),
+  sourceEpisodeIds: v.optional(v.array(v.string())),
+  providerEpisodeId: v.optional(v.string()),
+  importMatchMethod: v.optional(v.string()),
+  watchedAt: v.number(),
+  runtime: v.optional(v.number()),
+  watchCount: v.optional(v.number()),
+  watchHistory: v.optional(v.array(v.number())),
+};
+
 export default defineSchema({
   ...authTables,
   users: defineTable({
@@ -253,22 +270,17 @@ export default defineSchema({
     .index("by_showId", ["showId"])
     .index("by_user_status_changed", ["userId", "statusChangedAt"])
     .index("by_status_last_watched", ["status", "lastWatchedAt"]),
-  watchedEpisodes: defineTable({
+  // Keep the original watch, including import attribution and rewatch history.
+  deferredEpisodeWatches: defineTable({
     userId: v.id("users"),
-    showId: v.id("shows"),
-    season: v.number(),
-    episode: v.number(),
-    sourceSeason: v.optional(v.number()),
-    sourceEpisode: v.optional(v.number()),
-    sourceEpisodeId: v.optional(v.string()),
-    sourceEpisodeIds: v.optional(v.array(v.string())),
-    providerEpisodeId: v.optional(v.string()),
-    importMatchMethod: v.optional(v.string()),
-    watchedAt: v.number(),
-    runtime: v.optional(v.number()),
-    watchCount: v.optional(v.number()),
-    watchHistory: v.optional(v.array(v.number())),
-  })
+    userShowId: v.id("userShows"),
+    watch: v.object(watchFields),
+    tmdbId: v.number(),
+    tvmazeId: v.number(),
+    releaseDate: v.string(),
+    restoredWatchId: v.optional(v.id("watchedEpisodes")),
+  }).index("by_user_show", ["userId", "userShowId"]),
+  watchedEpisodes: defineTable(watchFields)
     .index("by_user_show", ["userId", "showId"])
     .index("by_user_source_episode", ["userId", "sourceEpisodeId"])
     .index("by_user", ["userId"])

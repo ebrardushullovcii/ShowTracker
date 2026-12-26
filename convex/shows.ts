@@ -1,3 +1,4 @@
+import { enrolledViewer, readConflict, waitingForDeferredWatches } from "./lib/futureWatch";
 import { showRefreshVersion } from "./lib/showRefreshVersion";
 import { hasReleaseSinceAutoPause, INACTIVITY_THRESHOLD_DAYS } from "../lib/tracking/auto-pause";
 import { action, mutation, query } from "./lib/approvedFunctions";
@@ -5989,6 +5990,84 @@ function ownFields<T extends GenericDocument>(row: T) {
   ) as WithoutSystemFields<T>;
 }
 
+// Provider checks happen in scheduleWatchConflicts. Re-read the actual watch
+// and schedule here so a concurrent unwatch, rewatch or date change wins.
+export const deferFutureWatch = internalMutation({
+  args: {
+    eventId: v.id("userScheduleEvents"), version: v.string(), watchId: v.id("watchedEpisodes"),
+    providerEpisodeId: v.union(v.string(), v.null()),
+    imdbId: v.union(v.string(), v.null()), tvdbId: v.union(v.number(), v.null()),
+    watchedAt: v.number(), watchCount: v.number(), tmdbId: v.number(), tvmazeId: v.number(),
+    season: v.number(), episode: v.number(), date: v.string(),
+    releasedBefore: v.union(v.number(), v.null()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await enrolledViewer(ctx);
+    const event = await ctx.db.get(args.eventId);
+    if (!userId || !event) return "stale";
+    const current = await readConflict(ctx, userId, event);
+    if (!current || Object.entries(current.key).some(([key, value]) =>
+      args[key as keyof typeof current.key] !== value)) return "stale";
+
+    const { viewer, watch, show } = current;
+    await ctx.db.insert("deferredEpisodeWatches", {
+      userId, userShowId: viewer._id, watch: ownFields(watch),
+      tmdbId: args.tmdbId, tvmazeId: args.tvmazeId, releaseDate: args.date,
+    });
+    await ctx.db.delete(watch._id);
+
+    // A placeholder can have raised the released total to exactly the
+    // episode we just set aside. Never change another viewer's catalogue,
+    // invalidate a timer, shrink a season or overwrite confirmed evidence.
+    const prior = args.releasedBefore;
+    if (prior !== null && prior > 0 && Number.isSafeInteger(prior) &&
+        show.releasedEpisodes === prior + 1 && viewer.watchedEpisodesCount === prior + 1 &&
+        !show.confirmedRelease && show.timedReleaseAt === undefined && show.timedReleaseCount === undefined) {
+      const trackers = await ctx.db.query("userShows")
+        .withIndex("by_showId", q => q.eq("showId", show._id)).take(2);
+      if (trackers.length === 1 && trackers[0]._id === viewer._id) {
+        await ctx.db.patch(show._id, { releasedEpisodes: prior, lastUpdated: Date.now() });
+      }
+    }
+
+    // Removing the latest watch can expose an old signal that used to be
+    // behind lastWatchedAt. Leave any newer release signal intact.
+    if (viewer.lastWatchedAt === watch.watchedAt && viewer.newEpisodeSignalAt !== undefined &&
+        viewer.newEpisodeSignalAt <= watch.watchedAt && viewer.watchedEpisodesCount === show.releasedEpisodes) {
+      await ctx.db.patch(viewer._id, { newEpisodeSignalAt: undefined });
+    }
+    await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false });
+    await refreshWatchlistPush(ctx, userId);
+    return "deferred";
+  },
+});
+
+// Operator recovery is explicit. Never replace a watch recorded since the
+// correction, or reattach history after a title was removed and re-added.
+export const restoreDeferredWatch = internalMutation({
+  args: { userId: v.id("users"), archiveId: v.id("deferredEpisodeWatches") },
+  handler: async (ctx, { userId, archiveId }) => {
+    const archive = await ctx.db.get(archiveId);
+    if (!archive || archive.userId !== userId || archive.restoredWatchId ||
+        archive.watch.userId !== userId) return false;
+    const { watch } = archive;
+    const viewer = await ctx.db.get(archive.userShowId);
+    const show = await ctx.db.get(watch.showId);
+    if (!viewer || viewer.userId !== userId || viewer.showId !== watch.showId || !show ||
+        show.tmdbId !== archive.tmdbId || show.tvmazeId !== archive.tvmazeId ||
+        await ctx.db.query("accountDeletions").withIndex("by_user", q => q.eq("userId", userId)).first()) return false;
+    const existing = await ctx.db.query("watchedEpisodes")
+      .withIndex("by_user_show_season_episode", q => q.eq("userId", userId).eq("showId", watch.showId)
+        .eq("season", watch.season).eq("episode", watch.episode)).first();
+    if (existing) return false;
+    const restoredWatchId = await ctx.db.insert("watchedEpisodes", watch);
+    await ctx.db.patch(archiveId, { restoredWatchId });
+    await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false });
+    await refreshWatchlistPush(ctx, userId);
+    return true;
+  },
+});
+
 async function removedTitleParts(ctx: MutationCtx, userId: Id<"users">, showId: Id<"shows">) {
   return await ctx.db
     .query("removedTitles")
@@ -9552,6 +9631,10 @@ export const autoPauseInactiveShows = internalMutation({
           now
         )
       ) {
+        if (show && await waitingForDeferredWatches(ctx, userShow, show, getWatchableEpisodeCountForShow(show), now)) {
+          skippedFullyWatchedCount++;
+          continue;
+        }
         await ctx.db.patch(userShow._id, {
           status: "paused",
           statusChangedAt: now,
