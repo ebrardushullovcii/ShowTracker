@@ -48,6 +48,9 @@ export type NormalizedEpisode = {
   overview?: string;
   stillUrl?: string;
   airDate?: string;
+  scheduledAt?: number;
+  inferredAirtime?: boolean;
+  postponedUntil?: number;
   runtime?: number;
 };
 

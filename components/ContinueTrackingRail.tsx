@@ -20,6 +20,7 @@ import { toHttpsImageUrl } from "@/lib/image-url";
 
 export type EpisodeAvailability = {
   isReleased: boolean;
+  canMarkEarly?: boolean;
   dateLabel: string;
   stateLabel: string;
   stateClassName: string;
@@ -465,7 +466,7 @@ export function ContinueTrackingRail({
 
           const { episode, watched, isUpdating, watchCount, availability } = item;
           const imageUrl = toHttpsImageUrl(episode.stillUrl ?? fallbackImageUrl ?? undefined);
-          const canToggle = availability.isReleased || watched;
+          const canToggle = availability.isReleased || !!availability.canMarkEarly || watched;
           const statusText = isUpdating
             ? "Saving..."
             : watched
@@ -476,7 +477,7 @@ export function ContinueTrackingRail({
                 ? realIndex === 0
                   ? "Start"
                   : "Watch"
-                : availability.dateLabel;
+                : availability.canMarkEarly ? "Mark early" : null;
 
           return (
             <Pressable
@@ -490,6 +491,7 @@ export function ContinueTrackingRail({
               }}
               disabled={isUpdating || !canToggle}
               accessibilityRole="button"
+              accessibilityHint={!watched && availability.canMarkEarly ? "Confirm watching before airtime" : undefined}
               className="overflow-hidden rounded-2xl bg-bg-surface active:scale-[0.985] active:bg-bg-elevated/70 disabled:opacity-45"
               style={{ width: RAIL_CARD_WIDTH, flexShrink: 0, marginRight }}
             >
@@ -545,10 +547,10 @@ export function ContinueTrackingRail({
                   {episode.name || `Episode ${episode.episodeNumber}`}
                 </Text>
                 <View className="mt-auto flex-row items-center justify-between gap-2 pt-3">
-                  <Text className="flex-1 text-xs text-text-muted" numberOfLines={1}>
+                  <Text className="flex-1 text-xs text-text-muted" numberOfLines={episode.scheduledAt ? 2 : 1}>
                     {availability.dateLabel}
                   </Text>
-                  <Text
+                  {statusText && <Text
                     className={`text-xs font-bold ${
                       watched
                         ? "text-success"
@@ -559,7 +561,7 @@ export function ContinueTrackingRail({
                     numberOfLines={1}
                   >
                     {statusText}
-                  </Text>
+                  </Text>}
                 </View>
               </View>
             </Pressable>

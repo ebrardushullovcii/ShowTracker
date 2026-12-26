@@ -10,6 +10,7 @@ import { SwipeableEpisodeCard } from "@/components/SwipeableEpisodeCard";
 
 interface EpisodeAvailability {
   isReleased: boolean;
+  canMarkEarly?: boolean;
   dateLabel: string;
   stateLabel: string;
   stateClassName: string;
@@ -30,7 +31,7 @@ interface SeasonAccordionProps {
   isMarking: boolean;
   pendingEpisodeKeys: Record<string, boolean>;
   watchedEpisodeKeys: Set<string>;
-  getEpisodeAvailability: (airDate?: string | null) => EpisodeAvailability;
+  getEpisodeAvailability: (episode: NormalizedEpisode) => EpisodeAvailability;
   onToggle: () => void;
   onMarkSeason: () => void;
   onToggleEpisode: (episode: NormalizedEpisode) => void;
@@ -404,7 +405,7 @@ export function SeasonAccordion({
                 const key = `${episode.seasonNumber}:${episode.episodeNumber}`;
                 const watched = watchedEpisodeKeys.has(key);
                 const isUpdating = pendingEpisodeKeys[key] || false;
-                const availability = getEpisodeAvailability(episode.airDate);
+                const availability = getEpisodeAvailability(episode);
                 const watchCount = episodeWatchCounts?.[key];
 
                 return (

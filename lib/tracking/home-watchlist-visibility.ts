@@ -94,12 +94,13 @@ export function hasWatchlistActionableEpisode(
 }
 
 export function shouldShowWatchingWithOthersItem(
-  item: WatchingWithOthersItem,
+  item: ActiveWatchlistItem,
   counts: WatchlistScheduleCounts | undefined,
   mode: WatchlistAirtimeMode,
 ) {
   return (
     item.status === "watching" &&
+    item.watchedEpisodes > 0 &&
     item.watchingWithOthers === true &&
     hasWatchlistActionableEpisode(item, counts, mode)
   );

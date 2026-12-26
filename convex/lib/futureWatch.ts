@@ -35,6 +35,7 @@ export async function readConflict(ctx: QueryCtx, userId: Id<"users">, event: Do
       .eq("season", event.seasonNumber).eq("episode", event.episodeNumber)).take(2);
   const watch = watches[0];
   if (watches.length !== 1 || !futureDay(event.date, watch.watchedAt) ||
+      (watch.confirmedEarlyAt !== undefined && watch.confirmedEarlyAt >= Date.parse(event.date)) ||
       watch.watchHistory?.some(at => !futureDay(event.date, at)) ||
       watch.importMatchMethod === "ordinal") return null;
   const [show, viewer, projection, archives] = await Promise.all([

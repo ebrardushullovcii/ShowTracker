@@ -6,6 +6,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants as zlibConstants, gunzipSync } from "node:zlib";
+import { seasonPremiere } from "./season-premiere.mjs";
+import { reviewedSeasonSize } from "../lib/api/reviewed-tv.ts";
+import { isReviewedSeries, matchesSplitSeasons, needsSplitReview } from "../lib/tracking/reviewed-splits.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -1021,6 +1024,7 @@ function initDb(db) {
     CREATE INDEX IF NOT EXISTS idx_manual_provider_media_title ON manual_provider_links(media_type, title);
   `);
   addColumnIfMissing(db, "library_items", "show_version", "TEXT");
+  addColumnIfMissing(db, "library_items", "release_changes_json", "TEXT");
   addColumnIfMissing(db, "library_items", "auto_paused_at", "INTEGER");
   addColumnIfMissing(db, "library_items", "last_watched_at", "INTEGER");
   addColumnIfMissing(db, "library_items", "remaining_episodes", "INTEGER");
@@ -1375,9 +1379,9 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
       id, user_id, show_id, projection_id, user_show_id, title, normalized_title,
       media_type, poster_url, status, show_status, projection_needs_repair, watched_episodes_count, watched_episode_anchors_json, total_episodes, released_episodes,
       remaining_episodes, new_episode_signal_at, tmdb_id, tvmaze_id, anilist_id,
-      mal_id, imdb_id, first_aired, last_watched_at, imported_at, show_version, auto_paused_at
+      mal_id, imdb_id, first_aired, last_watched_at, imported_at, show_version, auto_paused_at, release_changes_json
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       user_id = excluded.user_id,
@@ -1406,6 +1410,7 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
       last_watched_at = excluded.last_watched_at,
       imported_at = excluded.imported_at,
       show_version = excluded.show_version,
+      release_changes_json = excluded.release_changes_json,
       auto_paused_at = excluded.auto_paused_at
   `).run(
     item.id ?? `${item.showId}:${item.userId ?? "unknown"}`,
@@ -1439,7 +1444,10 @@ function upsertLibraryItem(db, item, importedAt = Date.now()) {
     numberOrNull(item.lastWatchedAt ?? item.last_watched_at),
     importedAt,
     stringOrNull(item.showVersion ?? item.show_version),
-    numberOrNull(item.autoPausedAt ?? item.auto_paused_at)
+    numberOrNull(item.autoPausedAt ?? item.auto_paused_at),
+    item.postponedEpisodes?.length || item.partialSeasonRelease
+      ? JSON.stringify({ postponed: item.postponedEpisodes, partial: item.partialSeasonRelease })
+      : stringOrNull(item.release_changes_json)
   );
 }
 
@@ -1715,6 +1723,34 @@ function buildFreshCanonicalCacheAliasKeys(db, item, catalogues, freshAfter) {
   for (const { canonical } of reviewedBroadcasts(item, freshRows, freshAfter)) {
     keys.add(`${tvmazeCatalogue.providerShowId}:${canonical.air_date}:1:${canonical.episode_number}`);
   }
+  // A complete same-day season may use a single TVMaze premiere for
+  // airtime. Protect the exact corresponding slots, never the whole date.
+  if (catalogues.get(tmdbCatalogue.providerShowId)?.showId === item.show_id &&
+      catalogues.get(tvmazeCatalogue.providerShowId)?.showId === item.show_id &&
+      !findProviderConflicts(item, freshRows).length) {
+    const batch = seasonPremiere(freshRows, item, tmdbCatalogue, tmdbCatalogue.totalEpisodes);
+    // A partial season has already been published at its verified time.
+    // A premiere-only source can no longer prove the original whole group.
+    // Preserve only members still positively dated by the fresh primary.
+    const partial = parseJsonField(item.release_changes_json)?.partial;
+    if (partial && tmdbCatalogue.exactSeasonNumbers?.includes(partial.season)) {
+      const date = new Date(partial.at).toISOString().slice(0, 10);
+      for (const n of partial.episodes) {
+        const exact = freshRows.filter(r => r.season_number === partial.season && r.episode_number === n);
+        const primary = exact.filter(r => r.provider_show_id === tmdbCatalogue.providerShowId);
+        if (primary.length === 1 && primary[0].air_date === date &&
+            !exact.some(r => r.provider_show_id === tvmazeCatalogue.providerShowId && r.air_timestamp !== partial.at)) {
+          keys.add(`${tvmazeCatalogue.providerShowId}:${date}:${partial.season}:${n}@${partial.at}`);
+        }
+      }
+    }
+    if (batch && batch.candidates.length === batch.size + 1 &&
+        batch.candidates.every(row => row.inserted_at === batch.first.inserted_at)) {
+      for (let n = 2; n <= batch.size; n++) {
+        keys.add(`${tvmazeCatalogue.providerShowId}:${dateKeyFromValue(batch.first.air_date)}:${batch.season}:${n}@${batch.first.air_timestamp}`);
+      }
+    }
+  }
   return keys;
 }
 
@@ -1766,9 +1802,10 @@ function buildFreshCatalogueCachePrunes(db, scheduleCacheRows, generatedAt = Dat
         aliasKeysByShow.set(item.show_id,
           buildFreshCanonicalCacheAliasKeys(db, item, catalogues, freshAfter));
       }
-      const isVerifiedCanonicalAlias = aliasKeysByShow.get(item.show_id).has(
-        `${entry.showId}:${cache.date}:${episodeIdentityKey(row.season_number, row.episode_number)}`
-      );
+      const aliases = aliasKeysByShow.get(item.show_id);
+      const coordinate = `${entry.showId}:${cache.date}:${episodeIdentityKey(row.season_number, row.episode_number)}`;
+      const isVerifiedCanonicalAlias = aliases.has(coordinate) ||
+        aliases.has(`${coordinate}@${Date.parse(entry.episode.airDate)}`);
       if (
         isVerifiedCanonicalAlias || (
           isProviderEventCurrentForFreshFetch(row, catalogue.evidence) &&
@@ -2001,6 +2038,32 @@ function episodeFromEvent(row) {
     airDate: row.air_date,
     airTimestamp: row.air_timestamp,
   };
+}
+
+// A corrected episode may be older than latestReleased. Supply the
+// coordinate, never infer which hold to lift from a count increase.
+function releasedPostponements(item, rows, startedAt, now) {
+  const held = parseJsonField(item.release_changes_json)?.postponed;
+  if (!held?.length || !item.tmdb_id || !item.tvmaze_id) return [];
+  const result = [];
+  for (const p of held) {
+    if (p.originalAt > now || p.date <= now) continue;
+    const matches = rows.filter(r => r.season_number === p.season && r.episode_number === p.episode);
+    const primary = matches.filter(r => r.provider_show_id === "tmdb:tv:" + item.tmdb_id);
+    const network = matches.filter(r => r.provider_show_id === "tvmaze:" + item.tvmaze_id);
+    if (primary.length !== 1 || network.length > 1 || matches.some(r => r.inserted_at < startedAt ||
+        r.air_timestamp > now || Date.parse(r.air_date) !== r.air_timestamp)) continue;
+    const [t] = primary, [v] = network;
+    if (t.source_provider !== "tmdb" || !/^\d{4}-\d{2}-\d{2}$/.test(t.air_date)) continue;
+    if (v && (v.source_provider !== "tvmaze" || v.air_timestamp < t.air_timestamp ||
+        v.air_timestamp - t.air_timestamp >= 30 * 3600000)) continue;
+    if (v && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(v.air_date)) {
+      result.push(episodeFromEvent({ ...t, air_date: v.air_date, air_timestamp: v.air_timestamp }));
+    } else if (t.air_timestamp + 86400000 <= now) {
+      result.push(episodeFromEvent(t));
+    }
+  }
+  return result;
 }
 
 function isGenericEpisodeName(name) {
@@ -2723,6 +2786,10 @@ function getDenseTmdbReleasedEpisodeCeiling(item, rows, releasedEvents, nowMs) {
 // release. Only reconcile small discrepancies with a shared, named episode
 // separating the old seasons from the current run.
 function getHistoricalReleaseCeiling(db, item, rows, nowMs, tmdbReleasedEpisodes) {
+  return historicalReleaseProof(db, item, rows, nowMs, tmdbReleasedEpisodes)?.ceiling ?? null;
+}
+
+export function historicalReleaseProof(db, item, rows, nowMs, tmdbReleasedEpisodes) {
   if (item.media_type !== "tv" || !item.tmdb_id || !item.tvmaze_id ||
       isTerminalLifecycleStatus(item.show_status)) return null;
   const released = rows.filter(row => row.air_timestamp <= nowMs);
@@ -2779,8 +2846,11 @@ function getHistoricalReleaseCeiling(db, item, rows, nowMs, tmdbReleasedEpisodes
   }
   // Incomplete event rows must never lower the tracked provider's own count.
   const ceiling = history + current.size;
-  if (tmdbReleasedEpisodes > ceiling || surplus > maxProjectionRepairEpisodeDelta) return null;
-  return surplus > 0 ? ceiling : null;
+  if (tmdbReleasedEpisodes > ceiling) return null;
+  const reviewedSplit = shared.season_number === 23 &&
+    isReviewedSeries(item.tmdb_id, item.tvmaze_id, item.imdb_id) && matchesSplitSeasons(counts, previous);
+  if (surplus > maxProjectionRepairEpisodeDelta && !reviewedSplit) return null;
+  return surplus > 0 ? { ceiling, reviewedSplit } : null;
 }
 
 // A date-only summary can include tonight's episode at midnight. Accept a
@@ -3262,6 +3332,10 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   const releasedEpisodes =
     projectionRepair?.providerReleasedEpisodes ?? fact.releasedEpisodes;
   const totalEpisodes = projectionRepair?.providerTotalEpisodes ?? fact.totalEpisodes;
+  const restored = fact.releasedPostponements?.filter(e =>
+    ![fact.latestReleased, ...(fact.releasedBatch ?? []), fact.nextScheduled, ...(fact.upcomingEpisodes ?? [])]
+      .some(other => other?.seasonNumber === e.seasonNumber && other.episodeNumber === e.episodeNumber));
+  const releasedBatch = [...(fact.releasedBatch ?? []), ...(restored ?? [])];
   const payload = {
     canonicalKey: fact.canonicalKey,
     showId: item.show_id,
@@ -3276,8 +3350,9 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     latestReleased: fact.latestReleased,
     nextScheduled: fact.nextScheduled,
     ...(fact.timedReleaseAt ? { timedReleaseAt: fact.timedReleaseAt } : {}),
+    ...(fact.verifiedSplitHistory && { verifiedSplitHistory: true }),
     ...(fact.timedReleaseCount ? { timedReleaseCount: fact.timedReleaseCount } : {}),
-    ...(fact.releasedBatch ? { releasedBatch: fact.releasedBatch } : {}),
+    ...(releasedBatch.length ? { releasedBatch } : {}),
     upcomingEpisodes: fact.upcomingEpisodes,
     sourceProvider: fact.sourceProvider,
     reconciledAt: fact.reconciledAt,
@@ -3417,6 +3492,7 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
 
   if (
     changed ||
+    fact.releasedPostponements?.length ||
     clearStaleEpisodeSignal ||
     hasScheduleCacheProviderPrunes ||
     (scheduleCacheMaintenance && !maintenanceAlreadyApplied) ||
@@ -3628,6 +3704,9 @@ function getTmdbReleasedTvEpisodeCount(details) {
 function getTmdbSeasonNumbersToHydrate(details, item = null, options = {}) {
   const lastSeasonNumber = positiveIntegerOrNull(details?.last_episode_to_air?.season_number);
   const nextSeasonNumber = positiveIntegerOrNull(details?.next_episode_to_air?.season_number);
+  const held = parseJsonField(item?.release_changes_json)?.postponed ?? [];
+  const heldSeasons = held.filter(p => p.date > Date.now() &&
+    details?.seasons?.some(s => s.season_number === p.season)).map(p => p.season);
   const isTerminalShow =
     isTerminalLifecycleStatus(details?.status) ||
     isTerminalLifecycleStatus(item?.show_status);
@@ -3657,7 +3736,7 @@ function getTmdbSeasonNumbersToHydrate(details, item = null, options = {}) {
       : [];
   return Array.from(
     new Set(
-      [lastSeasonNumber, nextSeasonNumber, ...regularSeasonNumbers].filter(
+      [lastSeasonNumber, nextSeasonNumber, ...heldSeasons, ...regularSeasonNumbers].filter(
         (seasonNumber) => typeof seasonNumber === "number" && seasonNumber > 0
       )
     )
@@ -3836,11 +3915,11 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
     url.searchParams.set("api_key", auth.apiKey);
   }
   const fetchJsonImpl = options.fetchJson ?? fetchJson;
-  const details = await fetchJsonImpl(url, { headers: auth.headers });
+  let details = await fetchJsonImpl(url, { headers: auth.headers });
   const externalIds = details.external_ids ?? {};
   const imdbId = externalIds.imdb_id ?? details.imdb_id ?? item.imdb_id;
   const events = [];
-  const sources = [details.last_episode_to_air, details.next_episode_to_air];
+  const sources = [];
   const hydratedSeasons = [];
 
   if (item.media_type === "tv") {
@@ -3849,7 +3928,11 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
       if (auth.apiKey) {
         seasonUrl.searchParams.set("api_key", auth.apiKey);
       }
-      const seasonDetails = await fetchJsonImpl(seasonUrl, { headers: auth.headers });
+      const rawSeason = await fetchJsonImpl(seasonUrl, { headers: auth.headers });
+      const reviewed = details.id === item.tmdb_id && (!item.imdb_id || item.imdb_id === imdbId)
+        ? reviewedSeasonSize(details, rawSeason) : null;
+      if (reviewed) details = reviewed.show;
+      const seasonDetails = reviewed?.season ?? rawSeason;
       hydratedSeasons.push(seasonDetails);
       if (Array.isArray(seasonDetails.episodes)) {
         sources.push(...seasonDetails.episodes);
@@ -3857,6 +3940,7 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
     }
   }
 
+  sources.unshift(details.last_episode_to_air, details.next_episode_to_air);
   const releasedEpisodes =
     item.media_type === "tv"
       ? getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons, nowMs)
@@ -3870,6 +3954,9 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
       : positiveIntegerOrNull(details.runtime) ? 1 : null;
   const metadata = {
     sourceProvider: "tmdb",
+    ...(item.media_type === "tv" && details.id === item.tmdb_id &&
+      details.status === "Returning Series" && item.imdb_id && externalIds.imdb_id === item.imdb_id &&
+      { verifiedReturning: true }),
     totalEpisodes,
     releasedEpisodes,
     completeRegularSeasonHydration:
@@ -3904,6 +3991,7 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
           providerShowId: `tmdb:${item.media_type}:${item.tmdb_id}`,
           mediaType: item.media_type,
           mode: "season_bounds",
+          totalEpisodes,
           validEpisodes: events.map((event) => ({
             seasonNumber: event.seasonNumber,
             episodeNumber: event.episodeNumber,
@@ -4655,6 +4743,9 @@ async function reconcile(db, options = {}) {
       }
     }
     const fact = buildReleaseFact(reconciledItem, { ...match, rows: timed?.rows ?? rows }, nowMs, Date.now());
+    if (verified && providerResult?.sources?.tmdb && reconciledItem.release_changes_json) {
+      fact.releasedPostponements = releasedPostponements(reconciledItem, rows, startedAt, nowMs);
+    }
     if (timed && fact.nextScheduled?.airTimestamp === timed.episode.air_timestamp &&
         timed.released <= (ceiling ?? Infinity)) {
       // The repair path below can otherwise replace a correct fact with the
@@ -4686,6 +4777,15 @@ async function reconcile(db, options = {}) {
         decision = { mode: "legacy", reason: "resolver-error" };
       }
     }
+    // A fallback only knows the release ceiling. It cannot annotate the
+    // viewer's split marks. Hold the original snapshot for a fresh import
+    // rather than publishing an unmatched change in numbering.
+    const waitingForSplitReview = !decision.aligned?.verifiedSplitHistory && rows.some(({ item }) => {
+      const version = parseJsonField(item.show_version, null);
+      return needsSplitReview({ tmdbId: item.tmdb_id, tvmazeId: item.tvmaze_id, imdbId: item.imdb_id,
+        releasedEpisodes: version?.[1], totalEpisodes: version?.[2], totalSeasons: version?.[3] });
+    });
+    if (waitingForSplitReview) decision = { mode: "legacy", reason: "awaiting-split-evidence" };
     if (decision.mode !== "shared") {
       const counts = sharedSummary.fallback;
       counts[decision.reason] = (counts[decision.reason] ?? 0) + 1;
@@ -4695,7 +4795,7 @@ async function reconcile(db, options = {}) {
       const conflicting = new Set(rows.map(r => r.fact.releasedEpisodes)).size > 1;
       const belowHistory = rows.some(r => r.fact.releasedEpisodes < prior &&
         r.fact.releasedEpisodes < r.item.watched_episodes_count);
-      if (conflicting || belowHistory) {
+      if (conflicting || belowHistory || waitingForSplitReview) {
         sharedSummary.preserved++;
         for (const row of rows) {
           const key = convexDeltaStorageKey(row.fact.canonicalKey, showId);
@@ -5682,6 +5782,8 @@ async function importConvex(db, options) {
         status: item.status,
         showStatus: item.showStatus,
         showVersion: item.showVersion,
+        postponedEpisodes: item.postponedEpisodes,
+        partialSeasonRelease: item.partialSeasonRelease,
         autoPausedAt: item.autoPausedAt,
         projectionNeedsRepair: item.projectionNeedsRepair,
         watchedEpisodesCount: item.watchedEpisodesCount,

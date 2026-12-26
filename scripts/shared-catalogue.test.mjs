@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { initDb, upsertLibraryItem, reconcile, recordAppliedBatch } from "./schedule-confidence.mjs";
+import { initDb, upsertLibraryItem, reconcile, recordAppliedBatch, buildFreshCatalogueCachePrunes } from "./schedule-confidence.mjs";
 import * as shared from "./shared-catalogue.mjs";
 import { captureRun } from "./catalogue-capture.mjs";
 
@@ -124,6 +124,24 @@ test("absence of a consistent version prevents shared selection", async t => {
   assert.equal(summary.fallback["missing-or-conflicting-match"], 1);
 });
 
+test("an earlier reinstated episode accompanies the latest fact without a second provider pass", async t => {
+  const { db, run, called } = fixture(t, { previous: 11, size: 12, order: [11, 10] });
+  const first = await run();
+  recordAppliedBatch(db, first.deltas, {});
+  called.length = 0;
+  const postponed = [{ season: 1, episode: 10, originalAt: Date.parse("2026-07-18T12:00Z"),
+    date: now + 3 * 86400000 }];
+  db.prepare("UPDATE library_items SET release_changes_json=?").run(JSON.stringify({ postponed }));
+  const { deltas } = await run();
+  assert.equal(called.length, 3);
+  assert.equal(deltas.length, 1);
+  assert.equal(deltas[0].latestReleased.episodeNumber, 12);
+  assert.deepEqual(deltas[0].releasedBatch.map(e => e.episodeNumber), [10]);
+  recordAppliedBatch(db, deltas, {});
+  db.exec("UPDATE library_items SET release_changes_json=NULL, remaining_episodes=12-watched_episodes_count");
+  assert.deepEqual((await run()).deltas, []);
+});
+
 test("the shared job schedules one full returning season for both caught-up and backlog viewers", async t => {
   const db = new DatabaseSync(":memory:");
   initDb(db);
@@ -169,6 +187,10 @@ test("the shared job schedules one full returning season for both caught-up and 
     assert.equal(delta.timedReleaseAt, Date.parse(time));
     assert.equal(delta.upcomingEpisodes.length, 10);
     assert.ok(delta.upcomingEpisodes.every((e, i) => e.episodeNumber === i + 1 && e.airTimestamp === Date.parse(time)));
+    const cache = (entries) => [{ date, mediaType: "tv", episodes: JSON.stringify(
+      entries.map(episode => ({ showId: "tvmaze:456", normalizedTitle: "batch", episode }))),
+    }];
+    assert.deepEqual(buildFreshCatalogueCachePrunes(db, cache(delta.upcomingEpisodes), now), []);
 
     db.prepare("UPDATE library_items SET remaining_episodes=20-watched_episodes_count, show_version=?")
       .run(JSON.stringify([2,20,20,2,"returning",null,"tv",123,null,456,null,null,null]));
@@ -178,6 +200,28 @@ test("the shared job schedules one full returning season for both caught-up and 
     assert.equal(aired.releasedEpisodes, 20);
     assert.equal(aired.releasedBatch.length, 10);
     assert.ok(aired.releasedBatch.every((e, i) => e.episodeNumber === i + 1 && e.airTimestamp === Date.parse(time)));
+    const releasedRows = cache(aired.releasedBatch);
+    const remove = (cacheRows = releasedRows) => buildFreshCatalogueCachePrunes(db, cacheRows, Date.now())
+      .flatMap(d => d.scheduleCacheProviderPrunes.flatMap(p => p.episodes.map(e => e.episodeNumber)));
+    assert.deepEqual(remove(), []);
+    if (timed === 1) {
+      const last = aired.releasedBatch.at(-1);
+      assert.deepEqual(remove(cache([{ ...last, episodeNumber: 11 }])), [11]);
+      assert.deepEqual(remove(cache([{ ...last, airDate: date + "T14:00:00Z" }])), [10]);
+      assert.deepEqual(remove([{ ...releasedRows[0], date: "2026-10-02" }]), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      // Loss of a canonical coordinate invalidates the proof for all
+      // siblings. A one-episode schedule alone cannot keep them alive.
+      db.exec("DELETE FROM provider_events WHERE source_provider='tmdb' AND season_number=2 AND episode_number=6");
+      assert.deepEqual(remove(), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      db.prepare("UPDATE library_items SET release_changes_json=?").run(JSON.stringify({
+        partial: { season: 2, at: Date.parse(time), episodes: [2, 4, 5, 6] },
+      }));
+      // E6 is no longer corroborated. E2, E4 and E5 are still present in
+      // the fresh primary feed and in the published partial season.
+      assert.deepEqual(remove(), [3, 6, 7, 8, 9, 10]);
+      assert.deepEqual(remove(cache([{ ...last, episodeNumber: 2, airDate: date + "T14:00:00Z" }])), [2]);
+      db.exec("UPDATE library_items SET release_changes_json=NULL");
+    }
     db.prepare("UPDATE library_items SET remaining_episodes=10-watched_episodes_count, show_version=?")
       .run(JSON.stringify([1,10,20,2,"returning",null,"tv",123,null,456,null,null,null]));
   }

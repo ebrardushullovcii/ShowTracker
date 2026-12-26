@@ -11,7 +11,7 @@ const date = "2027-01-14";
 const at = Date.parse("2027-01-15T01:00:00Z");
 
 function broadcast(t, { extra = 0, missing = 0, stale = false, premiere = false,
-  title = "Episode 1", scheduled = "Episode 1", status = "watching" } = {}) {
+  title = "Episode 1", scheduled = "Episode 1", status = "watching", lifecycle = "returning" } = {}) {
   const db = new DatabaseSync(":memory:");
   initDb(db);
   t.after(() => db.close());
@@ -48,8 +48,8 @@ function broadcast(t, { extra = 0, missing = 0, stale = false, premiere = false,
       const total = stale ? Math.max(4, prior) : premiere ? prior : 5;
       upsertLibraryItem(db, { showId: "weekly", title: "Weekly", userId: n > 1 ? "watching" : "paused", mediaType: "tv",
         tmdbId: 123, tvmazeId: 456, imdbId: "tt1234", status: n > 1 ? status : "paused",
-        watchedEpisodesCount: n, remainingEpisodes: prior - n, totalEpisodes: total, showStatus: "returning",
-        showVersion: JSON.stringify([1, prior, total, 2, "returning", null, "tv", 123, null, 456, null, null, "tt1234"]) });
+        watchedEpisodesCount: n, remainingEpisodes: prior - n, totalEpisodes: total, showStatus: lifecycle,
+        showVersion: JSON.stringify([1, prior, total, 2, lifecycle, null, "tv", 123, null, 456, null, null, "tt1234"]) });
     }
     const result = await reconcile(db, { nowMs: clock, fetchProviders: true, capture: captureRun(), shared });
     assert.equal(result.realProviderErrors, 0);
@@ -61,6 +61,27 @@ function broadcast(t, { extra = 0, missing = 0, stale = false, premiere = false,
     return applied;
   }
   return { run, maze, season, details, past };
+}
+
+for (const lifecycle of ["ended", "canceled", "cancelled"]) {
+  test("a verified return after five years waits for airtime despite status " + lifecycle, async t => {
+    const { run, details, past, maze } = broadcast(t, { lifecycle });
+    Object.assign(details, { id: 123, status: "Returning Series" });
+    for (const [i, episode] of past.entries()) {
+      episode.air_date = episode.air_date.replace("2026", "2021");
+      maze[i].airdate = episode.air_date;
+      maze[i].airstamp = maze[i].airstamp.replace("2026", "2021");
+    }
+    for (const time of [at - day - 1200000, at - 1]) {
+      const delta = await run(time);
+      assert.equal(delta.releasedEpisodes, 3);
+      assert.equal(delta.nextScheduled.airTimestamp, at);
+      assert.equal(delta.timedReleaseAt, time < at - day ? undefined : at);
+    }
+    const aired = await run(at);
+    assert.equal(aired.releasedEpisodes, 4);
+    assert.equal(aired.latestReleased.airTimestamp, at);
+  });
 }
 
 for (const [name, opts] of [
