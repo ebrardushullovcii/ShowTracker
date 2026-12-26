@@ -2,6 +2,7 @@ import { plainBio, type Person } from "../people";
 import { getCached, setCached } from "./cache";
 import { waitWithAbort } from "./cooldown";
 import { readErrorBody } from "./error-body";
+import { reviewedSeasonSize, reviewedStreamingPremiere, THREE_BODY_PROBLEM } from "./reviewed-tv";
 import type { TmdbCreditsPayload } from "./credits";
 import { normalizeTmdbMedia } from "./normalize";
 import type { NormalizedShow } from "./types";
@@ -188,6 +189,7 @@ export type TmdbShowDetails = TmdbCreditsPayload & {
     air_date?: string | null;
   } | null;
   seasons?: {
+    id?: number;
     season_number: number;
     name?: string;
     episode_count?: number;
@@ -205,6 +207,8 @@ export type TmdbSeasonDetails = {
 
 export type TmdbEpisode = {
   id: number;
+  show_id?: number;
+  vote_count?: number;
   name?: string;
   overview?: string;
   episode_number: number;
@@ -589,12 +593,16 @@ export async function getTmdbShowDetails(
     options.includeAlternativeTitles ? "alternative_titles" : null,
     // TV aggregate credits cover every season, not just the latest one.
     options.includeCredits ? (mediaType === "tv" ? "aggregate_credits" : "credits") : null,
+    mediaType === "tv" && id === THREE_BODY_PROBLEM ? "external_ids,season/2" : null,
   ].filter(Boolean);
-  const details = await request<TmdbShowDetails>(
+  const raw = await request<TmdbShowDetails & { "season/2"?: TmdbSeasonDetails }>(
     `/${mediaType}/${id}`,
     appended.length > 0 ? { append_to_response: appended.join(",") } : undefined,
     { cache: options.cache }
   );
+  const reviewed = mediaType === "tv" && id === THREE_BODY_PROBLEM
+    ? reviewedSeasonSize(raw, raw["season/2"]) : null;
+  const details = reviewed ? { ...reviewed.show, "season/2": reviewed.season } : raw;
 
   if (mediaType === "tv" && options.resolveRuntimeFallback !== false) {
     const fallbackRuntime = await resolveTmdbTvRuntimeFallback(details);
@@ -616,10 +624,20 @@ export async function getTmdbSeasonDetails(
   seasonNumber: number,
   options?: { cache?: boolean }
 ) {
-  return request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`, undefined, {
+  // Use a single response for both the season and its corroborating total.
+  if (id === THREE_BODY_PROBLEM && seasonNumber === 2) {
+    const series = await getTmdbShowDetails("tv", id, { ...options, resolveRuntimeFallback: false });
+    const season = series["season/2"];
+    const seasonId = series.seasons?.find(s => s.season_number === seasonNumber)?.id;
+    if (season?.season_number === seasonNumber && Array.isArray(season.episodes) && seasonId) {
+      return { ...season, id: seasonId };
+    }
+  }
+  const season = await request<TmdbSeasonDetails>(`/tv/${id}/season/${seasonNumber}`, undefined, {
     cache: options?.cache,
     shouldCache: (season) => Array.isArray(season?.episodes),
   });
+  return reviewedStreamingPremiere(id, season);
 }
 
 /** Only how long a season's episodes are, 0 where nobody knows. Small enough to keep. */

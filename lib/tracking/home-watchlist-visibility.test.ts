@@ -51,11 +51,22 @@ test("completed titles still need new release attention to return", () => {
 
 const bleachCaughtUp = {
   status: "watching",
+  watchedEpisodes: 411,
   watchingWithOthers: true,
   remainingEpisodes: 0,
   lastWatchedAt: 200,
   newEpisodeSignalAt: null,
 };
+
+test("choosing shared mode alone cannot surface a show before the first watch", () => {
+  const counts = { availableCount: 1, futureCount: 0, unavailableCount: 0 };
+  for (const mode of ["same_day", "after_airtime"] as const) {
+    const item = { ...bleachCaughtUp, watchedEpisodes: 0, remainingEpisodes: 2 };
+    assert.equal(shouldShowWatchingWithOthersItem(item, counts, mode), false);
+    assert.equal(shouldShowActiveWatchlistItem(item, counts, mode), false);
+    assert.equal(shouldShowWatchingWithOthersItem({ ...item, watchedEpisodes: 1 }, counts, mode), true);
+  }
+});
 
 test("hides a caught-up shared watch with no actionable episode", () => {
   const futureOnlyCounts = {

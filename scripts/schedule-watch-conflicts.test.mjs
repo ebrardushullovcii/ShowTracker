@@ -112,6 +112,17 @@ for (const weekly of [true, false]) {
   });
 }
 
+test("explicit early confirmation survives its listed date but a later postponement is still checked", async t => {
+  const { tables, run } = fixture(t);
+  const watch = tables.watchedEpisodes[2];
+  watch.confirmedEarlyAt = at;
+  assert.deepEqual(await run(), []);
+  assert.equal(tables.watchedEpisodes.length, 3);
+  watch.confirmedEarlyAt = at - 7 * 86400000;
+  assert.equal((await run(true))[0].status, "verified");
+  assert.equal(tables.watchedEpisodes.length, 3);
+});
+
 test("both current catalogues must identify the series and episode unambiguously and agree on the future date", async t => {
   const { ctx, tmdb, maze, run, fetch } = fixture(t);
   const [key] = await checks.candidates._handler(ctx, {});

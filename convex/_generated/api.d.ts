@@ -18,6 +18,7 @@ import type * as http from "../http.js";
 import type * as lib_accessPolicy from "../lib/accessPolicy.js";
 import type * as lib_approvedFunctions from "../lib/approvedFunctions.js";
 import type * as lib_authPolicy from "../lib/authPolicy.js";
+import type * as lib_detailAirtimes from "../lib/detailAirtimes.js";
 import type * as lib_futureWatch from "../lib/futureWatch.js";
 import type * as lib_homeScheduleSignalPolicy from "../lib/homeScheduleSignalPolicy.js";
 import type * as lib_scheduleCacheIndex from "../lib/scheduleCacheIndex.js";
@@ -57,6 +58,7 @@ declare const fullApi: ApiFromModules<{
   "lib/accessPolicy": typeof lib_accessPolicy;
   "lib/approvedFunctions": typeof lib_approvedFunctions;
   "lib/authPolicy": typeof lib_authPolicy;
+  "lib/detailAirtimes": typeof lib_detailAirtimes;
   "lib/futureWatch": typeof lib_futureWatch;
   "lib/homeScheduleSignalPolicy": typeof lib_homeScheduleSignalPolicy;
   "lib/scheduleCacheIndex": typeof lib_scheduleCacheIndex;

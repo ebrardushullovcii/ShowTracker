@@ -1,4 +1,7 @@
 import { isTimedReleaseVersionCompatible, showRefreshVersion } from "./lib/showRefreshVersion";
+import { pruneReversedPostponements, releasedWatchCount, timedSlots, watchedAliases } from "./lib/detailAirtimes";
+import { duplicateProgressKeys, hasAmbiguousSecondParts, isReviewedSeries, needsSplitReview } from "../lib/tracking/reviewed-splits";
+import { episodeAirtimeMs } from "../lib/tracking/watchlist-episode-timing";
 import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -98,6 +101,7 @@ const scheduleCacheProviderPruneValidator = v.object({
 });
 
 const releaseDeltaValidator = v.object({
+  verifiedSplitHistory: v.optional(v.literal(true)),
   timedReleaseAt: v.optional(v.number()),
   timedReleaseCount: v.optional(v.number()),
   expectedShowVersion: v.optional(v.string()),
@@ -579,7 +583,7 @@ function maybeClearCaughtUpSignalFromAggregate(
   const watchableEpisodes = getWatchableEpisodeCountForShow(show);
   if (
     typeof watchableEpisodes !== "number" ||
-    aggregate.watchedEpisodesCount < watchableEpisodes ||
+    releasedWatchCount({ ...userShow, ...patch, watchedEpisodesCount: aggregate.watchedEpisodesCount }, Date.now(), show.releasedEpisodes) < watchableEpisodes ||
     typeof userShow.newEpisodeSignalAt !== "number"
   ) {
     return false;
@@ -686,6 +690,17 @@ function getEpisodeSignalAt(episode: {
     }
   }
   return Date.now();
+}
+
+function publishedTime(episode: Infer<typeof episodeFactValidator> | undefined) {
+  if (!episode?.airDate) return null;
+  const stamp = Date.parse(episode.airDate);
+  if (!Number.isFinite(stamp) || stamp > Date.now() ||
+      (episode.airTimestamp !== undefined && episode.airTimestamp !== stamp)) return null;
+  if (episodeAirtimeMs(episode.airDate) === stamp) return stamp;
+  // No clock. Wait out the broadcast day before overriding a later date.
+  return episode.airDate === new Date(stamp).toISOString().slice(0, 10) &&
+    stamp + 86400000 <= Date.now() ? stamp : null;
 }
 
 function isSameValue(a: unknown, b: unknown) {
@@ -912,7 +927,7 @@ function buildProjectionFields(
   userShow: Doc<"userShows">,
   show: Doc<"shows">
 ) {
-  const watchedCount = Math.max(0, Math.floor(userShow.watchedEpisodesCount ?? 0));
+  const watchedCount = releasedWatchCount(userShow, Date.now(), show.releasedEpisodes);
   const totalEpisodes =
     typeof show.totalEpisodes === "number" ? show.totalEpisodes : undefined;
   const watchableEpisodes = getWatchableEpisodeCountForShow(show);
@@ -1147,7 +1162,8 @@ async function upsertSyntheticScheduleCacheEntry(
 async function patchProjectionForUserShow(
   ctx: MutationCtx,
   userShow: Doc<"userShows">,
-  show: Doc<"shows">
+  show: Doc<"shows">,
+  calendarChanged = false,
 ) {
   const projection = await ctx.db
     .query("feedProjections")
@@ -1161,6 +1177,7 @@ async function patchProjectionForUserShow(
     projection,
     now
   );
+  if (calendarChanged) fields.scheduleProjectionUpdatedAt = now;
   if (!projection) {
     await ctx.db.insert("feedProjections", {
       userId: userShow.userId,
@@ -1461,7 +1478,8 @@ async function upsertScheduleCacheEntry(
       name?: string;
       airDate?: string;
     }>;
-  }
+  },
+  partial?: Doc<"shows">["partialSeasonRelease"],
 ) {
   if (delta.mediaType === "movie") {
     return { updated: 0, skippedUnchanged: 0 };
@@ -1548,6 +1566,13 @@ async function upsertScheduleCacheEntry(
     );
     const entries = existingEntries.filter((entry) => {
       const entryEpisodeNumber = `${entry.episode.seasonNumber}:${entry.episode.episodeNumber}`;
+      // A subsequent report may restore a single withdrawn coordinate.
+      // It must not replace its already published siblings. This only
+      // keeps existing rows, after explicit provider prunes and moves.
+      if (partial && entry.showId === showId && partial.season === entry.episode.seasonNumber &&
+          episodeAirtimeMs(entry.episode.airDate) === partial.at &&
+          partial.episodes.includes(entry.episode.episodeNumber) &&
+          !desiredEpisodeNumbers.has(entryEpisodeNumber)) return true;
       const entryEpisodeName = normalizeTitle(entry.episode.name ?? "");
       const sameNumber =
         routeProviderShowIds.has(entry.showId) &&
@@ -1682,6 +1707,10 @@ export const exportTrackedLibrary = query({
       title: v.string(), mediaType: mediaTypeValidator,
       posterUrl: v.union(v.string(), v.null()), status: v.string(),
       showVersion: v.union(v.string(), v.null()), autoPausedAt: v.union(v.number(), v.null()),
+      postponedEpisodes: v.optional(v.array(v.object({
+        season: v.number(), episode: v.number(), date: v.number(), originalAt: v.number(),
+      }))),
+      partialSeasonRelease: v.optional(v.object({ season: v.number(), at: v.number(), episodes: v.array(v.number()) })),
       showStatus: v.union(v.string(), v.null()), projectionNeedsRepair: v.boolean(),
       watchedEpisodesCount: v.number(),
       watchedEpisodeAnchors: v.array(v.object({ season: v.number(), episode: v.number() })),
@@ -1711,7 +1740,12 @@ export const exportTrackedLibrary = query({
         const userShow = await ctx.db.get(projection.userShowId);
         const ranges = userShow?.userId === projection.userId && userShow.showId === projection.showId
           ? readWatchedEpisodeRanges(userShow.watchedEpisodeRanges) : null;
-        if (ranges !== null) return watchedEpisodeAnchorsFromRanges(ranges, WATCHED_EPISODE_ANCHOR_LIMIT);
+        if (ranges !== null) {
+          const anchors = watchedEpisodeAnchorsFromRanges(ranges, WATCHED_EPISODE_ANCHOR_LIMIT);
+          if (!userShow?.earlyWatches?.length && !userShow?.splitEpisodeAliases?.length) return anchors;
+          const held = [...watchedAliases(userShow), ...(userShow.earlyWatches ?? []).filter(s => s.at > Date.now())];
+          return anchors.filter(a => !held.some(s => s.season === a.season && s.episode === a.episode));
+        }
 
         const rows = await ctx.db
           .query("watchedEpisodes")
@@ -1758,6 +1792,8 @@ export const exportTrackedLibrary = query({
             : projection.posterUrl ?? null,
           status: projection.status,
           showVersion: show ? showRefreshVersion(show) : null,
+          ...(show?.postponedEpisodes?.length ? { postponedEpisodes: show.postponedEpisodes } : {}),
+          ...(show?.partialSeasonRelease ? { partialSeasonRelease: show.partialSeasonRelease } : {}),
           autoPausedAt: projection.autoPausedAt ?? null,
           showStatus: show?.status ?? null,
           projectionNeedsRepair,
@@ -2220,7 +2256,7 @@ export const applyConfirmedReleasePage = mutation({
         throw new Error("Missing tracking aggregate requires nightly maintenance");
       }
       const patch: Partial<Doc<"userShows">> = {};
-      if ((row.watchedEpisodesCount ?? 0) < releasedEpisodes) {
+      if (releasedWatchCount(row, now, releasedEpisodes) < releasedEpisodes) {
         patch.newEpisodeSignalAt = Math.max(row.newEpisodeSignalAt ?? 0, correction.airTimestamp);
         if (row.status === "completed" || hasReleaseSinceAutoPause(row, correction.airTimestamp, now)) {
           patch.status = (row.watchedEpisodesCount ?? 0) > 0 ? "watching" : "plan_to_watch";
@@ -2298,8 +2334,21 @@ export const publishTimedEpisode = internalMutation({
         show.releasedEpisodes >= show.totalEpisodes) return;
     const size = show.timedReleaseCount ?? 1;
     const releasedEpisodes = show.releasedEpisodes + size;
-    if (show.timedReleaseCount !== undefined &&
-        (releasedEpisodes !== show.totalEpisodes || episode.episodeNumber !== size)) return;
+    let partial: Doc<"shows">["partialSeasonRelease"];
+    if (show.timedReleaseCount !== undefined) {
+      if (!Number.isSafeInteger(size) || size <= 0 || releasedEpisodes > show.totalEpisodes) return;
+      if (releasedEpisodes === show.totalEpisodes) {
+        if (episode.episodeNumber !== size) return;
+      } else {
+        // A moved sibling left a smaller verified batch. Never publish
+        // from the count alone, even if the earlier callback runs again.
+        const survivors = await timedSlots(ctx, show);
+        const last = survivors[survivors.length - 1];
+        if (!last || survivors.length !== size || last.season !== episode.seasonNumber ||
+            last.episode !== episode.episodeNumber || last.at !== episode.airTimestamp) return;
+        partial = { season: last.season, at: last.at, episodes: survivors.map(s => s.episode) };
+      }
+    }
     // The second CBS slot can move without changing the first timer's
     // version. Read the current listing both when arming and when firing it.
     let following: Infer<typeof episodeFactValidator> | undefined;
@@ -2329,13 +2378,23 @@ export const publishTimedEpisode = internalMutation({
         ...(following && { timedReleaseAt: following.airTimestamp, nextScheduled: following }),
         latestReleased: episode, releaseState: "available_now", reconciledAt: now,
       }],
-    }, true);
+    }, true, partial);
   },
 });
 
+function reviewedProgress(viewer: Doc<"userShows">) {
+  const ranges = readWatchedEpisodeRanges(viewer.watchedEpisodeRanges);
+  if (!ranges) return null;
+  const previous = viewer.splitEpisodeAliases ?? [];
+  const added = duplicateProgressKeys(ranges).filter(a =>
+    !previous.some(b => a.season === b.season && a.episode === b.episode));
+  const classified = added.length ? [...previous, ...added] : previous;
+  return hasAmbiguousSecondParts(ranges, classified) ? null : classified;
+}
+
 async function applyDeltas(ctx: MutationCtx, args: {
   runId: string; generatedAt: number; deltas: Infer<typeof releaseDeltaValidator>[];
-}, atAirtime = false) {
+}, atAirtime = false, partial?: Doc<"shows">["partialSeasonRelease"]) {
     if (args.deltas.length > APPLY_DELTA_LIMIT) {
       throw new Error(`Apply at most ${APPLY_DELTA_LIMIT} release deltas per call.`);
     }
@@ -2383,6 +2442,33 @@ async function applyDeltas(ctx: MutationCtx, args: {
         continue;
       }
 
+      const splitHistory = !!(show && delta.verifiedSplitHistory && delta.matchConfidence === "direct_id" &&
+        delta.expectedShowVersion && show.mediaType === "tv" && delta.showId === show._id &&
+        isReviewedSeries(show.tmdbId, show.tvmazeId, show.imdbId) &&
+        isReviewedSeries(delta.providerIds.tmdbId, delta.providerIds.tvmazeId, delta.providerIds.imdbId) &&
+        Number.isSafeInteger(delta.releasedEpisodes) && (delta.releasedEpisodes ?? 0) >= 466 &&
+        Number.isSafeInteger(delta.totalEpisodes) && delta.totalEpisodes! >= delta.releasedEpisodes!);
+      // Even an old worker or a delayed fallback must switch the denominator
+      // and the viewer's progress together, or leave both untouched.
+      if (show && !splitHistory && (delta.verifiedSplitHistory ||
+          (needsSplitReview(show) && ((delta.releasedEpisodes ?? 472) < 472 || (delta.totalEpisodes ?? 472) < 472)))) {
+        result.supersededShowIds.push(show._id);
+        continue;
+      }
+      // Re-read the current viewers, including anyone who watched between
+      // export and apply. Never lower a count on the assumption that every
+      // extra watch is a split, or change only the first page of viewers.
+      const reviewedViewers = show && splitHistory && needsSplitReview(show) ? await ctx.db
+        .query("userShows").withIndex("by_showId", q => q.eq("showId", show._id)).take(1001) : null;
+      if (show && reviewedViewers && (reviewedViewers.length > 1000 || reviewedViewers.some(viewer => {
+        const aliases = reviewedProgress(viewer);
+        if (!aliases && viewer.watchedEpisodesCount !== 0) return true;
+        return releasedWatchCount({ ...viewer, splitEpisodeAliases: aliases ?? undefined }, Date.now(), delta.releasedEpisodes) > delta.releasedEpisodes!;
+      }))) {
+        result.supersededShowIds.push(show._id);
+        continue;
+      }
+
       // Reject inconsistent evidence before touching the cache. As with a
       // stale detail response, skip just this show and preserve its schedule.
       if (delta.timedReleaseAt !== undefined || delta.timedReleaseCount !== undefined) {
@@ -2395,7 +2481,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
             show.mediaType !== "tv" || !show.tmdbId || show.tmdbId !== delta.providerIds.tmdbId ||
             !show.tvmazeId || show.tvmazeId !== delta.providerIds.tvmazeId ||
             count == null || !Number.isSafeInteger(count) || count < 1 || delta.totalEpisodes == null ||
-            count >= delta.totalEpisodes || (show.releasedEpisodes ?? 0) > count + 1 ||
+            count >= delta.totalEpisodes || (!reviewedViewers && (show.releasedEpisodes ?? 0) > count + 1) ||
             (size !== undefined && (!Number.isSafeInteger(size) || size < 2 ||
               show.releasedEpisodes !== count || count + size !== delta.totalEpisodes ||
               delta.latestReleased !== undefined || episode.episodeNumber !== 1 ||
@@ -2412,6 +2498,56 @@ async function applyDeltas(ctx: MutationCtx, args: {
       }
 
       let scheduleCacheAlreadyMaintained = atAirtime;
+      const previousBatch = show?.partialSeasonRelease;
+      const showPatch: Partial<Doc<"shows">> = {};
+      if (partial) showPatch.partialSeasonRelease = partial;
+      const releasedEpisodes = clampOptionalCount(delta.releasedEpisodes);
+      const totalEpisodes = clampOptionalCount(delta.totalEpisodes);
+      // A newly verified clock replaces a provisional postponement for
+      // that coordinate. Do not release unrelated holds in the same show.
+      const directUpdate = show && delta.matchConfidence === "direct_id" && delta.expectedShowVersion &&
+        delta.showId === show._id && show.tmdbId && show.tvmazeId &&
+        delta.providerIds.tmdbId === show.tmdbId && delta.providerIds.tvmazeId === show.tvmazeId &&
+        (!show.imdbId || !delta.providerIds.imdbId || show.imdbId === delta.providerIds.imdbId);
+      const corrections = new Map<string, number>();
+      if (show?.postponedEpisodes?.length) {
+        const armed = delta.timedReleaseAt === undefined ? [] : delta.timedReleaseCount
+          ? delta.upcomingEpisodes ?? [] : [delta.nextScheduled];
+        const published = directUpdate && releasedEpisodes && releasedEpisodes >= (show.releasedEpisodes ?? 0)
+          ? [delta.latestReleased, ...(delta.releasedBatch ?? [])] : [];
+        const kept = show.postponedEpisodes.filter(p => {
+          const matches = (e: Infer<typeof episodeFactValidator> | undefined) =>
+            e?.seasonNumber === p.season && e.episodeNumber === p.episode;
+          if (p.date <= Date.now() || armed.some(matches)) return false;
+          if (p.originalAt > Date.now() || [delta.nextScheduled, ...(delta.upcomingEpisodes ?? [])].some(matches)) return true;
+          const times = new Set(published.filter(matches).map(publishedTime));
+          const [at] = times;
+          if (times.size !== 1 || at == null) return true;
+          corrections.set(p.season + ":" + p.episode, Math.max(at, p.originalAt));
+          return false;
+        });
+        // An older worker or a fallback can send a count without the
+        // corrected coordinates. Do not create an impossible actionable
+        // gap or rewrite the schedule while those positions remain held.
+        const total = totalEpisodes ?? show.totalEpisodes;
+        if (total !== undefined && releasedEpisodes !== undefined &&
+            releasedEpisodes > (show.releasedEpisodes ?? 0) && releasedEpisodes + kept.length > total) {
+          result.supersededShowIds.push(show._id);
+          continue;
+        }
+        if (kept.length !== show.postponedEpisodes.length) showPatch.postponedEpisodes = kept.length ? kept : undefined;
+        if (corrections.size) {
+          result.scheduleCacheRowsUpdated += await pruneReversedPostponements(ctx, cache, show,
+            show.postponedEpisodes.filter(p => corrections.has(p.season + ":" + p.episode)));
+        }
+        if (previousBatch && corrections.size) {
+          const restored = show.postponedEpisodes.filter(p => p.season === previousBatch.season &&
+            p.originalAt === previousBatch.at && corrections.get(p.season + ":" + p.episode) === previousBatch.at);
+          if (restored.length) showPatch.partialSeasonRelease = { ...previousBatch,
+            episodes: Array.from(new Set([...previousBatch.episodes, ...restored.map(p => p.episode)])) };
+        }
+      }
+
       if (
         delta.scheduleCacheProviderPrunes &&
         delta.scheduleCacheProviderPrunes.length > 0
@@ -2427,7 +2563,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
       }
       if (delta.scheduleCachePruneOnly === true) continue;
       if (delta.scheduleCacheMaintenance === true) {
-        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta);
+        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta, previousBatch);
         result.scheduleCacheRowsUpdated += scheduleCacheResult.updated;
         result.scheduleCacheRowsSkipped += scheduleCacheResult.skippedUnchanged;
         scheduleCacheAlreadyMaintained = true;
@@ -2441,9 +2577,6 @@ async function applyDeltas(ctx: MutationCtx, args: {
       }
       result.matchedShows += 1;
 
-      const showPatch: Partial<Doc<"shows">> = {};
-      const releasedEpisodes = clampOptionalCount(delta.releasedEpisodes);
-      const totalEpisodes = clampOptionalCount(delta.totalEpisodes);
       if (typeof releasedEpisodes === "number") {
         const cappedReleasedEpisodes =
           typeof totalEpisodes === "number"
@@ -2491,7 +2624,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
         delta.trackingAggregateRepair === true;
 
       if (!scheduleCacheAlreadyMaintained) {
-        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta);
+        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta, previousBatch);
         result.scheduleCacheRowsUpdated += scheduleCacheResult.updated;
         result.scheduleCacheRowsSkipped += scheduleCacheResult.skippedUnchanged;
       }
@@ -2499,7 +2632,12 @@ async function applyDeltas(ctx: MutationCtx, args: {
       const signalAt = delta.latestReleased
         ? getEpisodeSignalAt(delta.latestReleased)
         : null;
+      const scheduledReturn = delta.matchConfidence === "direct_id" && delta.nextScheduled?.airTimestamp &&
+        delta.nextScheduled.airTimestamp > args.generatedAt &&
+        episodeAirtimeMs(delta.nextScheduled.airDate) === delta.nextScheduled.airTimestamp;
       const shouldVisitUserShows =
+        splitHistory ||
+        show.timedReleaseAt !== patchedShow.timedReleaseAt ||
         catalogueChanged ||
         delta.clearStaleEpisodeSignal === true ||
         Boolean(delta.projectionRepair) ||
@@ -2514,13 +2652,35 @@ async function applyDeltas(ctx: MutationCtx, args: {
         continue;
       }
 
-      const userShows = await ctx.db
+      const userShows = reviewedViewers ?? await ctx.db
         .query("userShows")
         .withIndex("by_showId", (q) => q.eq("showId", show._id))
         .take(1000);
 
       for (const userShow of userShows) {
         const userPatch: Partial<Doc<"userShows">> = {};
+        if (userShow.earlyWatches?.length && directUpdate) {
+          // Move only the effective display time. The original confirmation
+          // remains on the watch for recovery and two-provider date checks.
+          const times = [delta.nextScheduled, ...(delta.upcomingEpisodes ?? []), delta.latestReleased];
+          const adjusted = userShow.earlyWatches.map(slot => {
+            const corrected = corrections.get(slot.season + ":" + slot.episode);
+            if (corrected !== undefined) return { ...slot, at: corrected };
+            if (patchedShow.postponedEpisodes?.some(p => p.date > Date.now() &&
+                p.season === slot.season && p.episode === slot.episode)) return slot;
+            const dates = new Set(times.flatMap(e => e && e.seasonNumber === slot.season &&
+              e.episodeNumber === slot.episode && e.airTimestamp && e.airTimestamp === episodeAirtimeMs(e.airDate)
+              ? [e.airTimestamp] : []));
+            if (dates.size !== 1) return slot;
+            const [at] = dates;
+            return at === slot.at ? slot : { season: slot.season, episode: slot.episode, at };
+          });
+          if (adjusted.some((s, i) => s !== userShow.earlyWatches![i])) userPatch.earlyWatches = adjusted;
+        }
+        if (splitHistory) {
+          const aliases = reviewedProgress(userShow);
+          if (aliases?.length && aliases !== userShow.splitEpisodeAliases) userPatch.splitEpisodeAliases = aliases;
+        }
         const trackingAggregate = shouldRepairTrackingAggregates
           ? await computeTrackingAggregatesForUserShow(ctx, userShow, patchedShow)
           : null;
@@ -2532,9 +2692,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
           result.repairedTrackingAggregates += 1;
         }
 
-        const watchedCount =
-          trackingAggregate?.watchedEpisodesCount ??
-          Math.max(0, Math.floor(userShow.watchedEpisodesCount ?? 0));
+        const watchedCount = releasedWatchCount({ ...userShow, ...userPatch }, Date.now(), patchedShow.releasedEpisodes);
         const lastWatchedAt =
           trackingAggregate?.lastWatchedAt ?? userShow.lastWatchedAt;
         const hasReleasedUnwatched =
@@ -2549,7 +2707,9 @@ async function applyDeltas(ctx: MutationCtx, args: {
         if (hasReleasedUnwatched && signalAt !== null) {
           const nextSignalAt = Math.max(
             userShow.newEpisodeSignalAt ?? 0,
-            signalAt
+            signalAt,
+            splitHistory && userShow.status === "watching" && watchedCount > 0 && watchedCount < 466
+              ? (lastWatchedAt ?? userShow.addedAt) + 1 : 0,
           );
           setChangedField(userPatch, userShow, "newEpisodeSignalAt", nextSignalAt);
           if (userShow.status === "completed") {
@@ -2581,6 +2741,9 @@ async function applyDeltas(ctx: MutationCtx, args: {
         }
 
         if (
+          // A confirmed upcoming release supersedes the old terminal state.
+          // A second viewer's backlog must not complete this viewer early.
+          delta.timedReleaseAt === undefined && !scheduledReturn &&
           shouldCompleteCaughtUpTerminalUserShow(
             userShow,
             patchedShow,
@@ -2620,7 +2783,8 @@ async function applyDeltas(ctx: MutationCtx, args: {
         const projectionPatched = await patchProjectionForUserShow(
           ctx,
           patchedUserShow,
-          patchedShow
+          patchedShow,
+          corrections.size > 0,
         );
         if (projectionPatched) {
           result.patchedFeedProjections += 1;

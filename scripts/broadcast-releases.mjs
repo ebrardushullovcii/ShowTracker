@@ -142,9 +142,13 @@ function announcedPremiere(show, rows, sources, catalogue, fact, prior, startedA
   return { count, total: 14, aligned: { timedReleaseAt: aired ? undefined : e.air_timestamp } };
 }
 
-export function broadcastRelease(show, rows, sources, catalogue, fact, prior, startedAt, now, previous) {
+export function broadcastRelease(show, rows, sources, catalogue, fact, prior, startedAt, now, previous, initialCorrection = false) {
+  // The stored lifecycle may predate a revival. Use a fresh direct match
+  // for this timing decision, without rewriting a viewer's status.
+  const returning = show.show_status === "returning" ||
+    (["ended", "canceled", "cancelled"].includes(show.show_status) && sources.tmdb?.verifiedReturning === true);
   if (!show.imdb_id || !show.tvmaze_id || !show.tmdb_id || show.media_type !== "tv" ||
-      show.show_status !== "returning" || !sources.tvmaze || !sources.tmdb ||
+      !returning || !sources.tvmaze || !sources.tmdb ||
       !Number.isSafeInteger(prior) || prior < 1 || fact.timedReleaseAt ||
       catalogue?.providerShowId !== "tmdb:tv:" + show.tmdb_id) return null;
   const matches = matchedRollovers(show, rows, sources, catalogue, startedAt);
@@ -168,7 +172,11 @@ export function broadcastRelease(show, rows, sources, catalogue, fact, prior, st
   // If TMDB already includes this date, only the slot we just subtracted
   // can be armed. A partial history must never count a broadcast twice.
   if (next && next !== delayed && Date.parse(next.date) <= now) return null;
-  if ((!next && !last) || (count !== prior && !(count === prior + 1 && last &&
+  // If the first verified correction had to wait through an outage, the
+  // exact, paired S23 airing may already have passed. Keep its real time.
+  const recovered = initialCorrection && last && last.episode.seasonNumber === 23 &&
+    count > prior && last.episode.episodeNumber === count - 460;
+  if ((!next && !last) || (count !== prior && !recovered && !(count === prior + 1 && last &&
       last.episode.airTimestamp >= now - 2 * day))) return null;
   const upcoming = new Map(fact.upcomingEpisodes.map(e => [positionKey(e), exact.get(positionKey(e)) ?? e]));
   if (delayed) upcoming.set(positionKey(delayed.episode), delayed.episode);
@@ -177,7 +185,7 @@ export function broadcastRelease(show, rows, sources, catalogue, fact, prior, st
   if (next && nextScheduled !== next.episode) return null;
   // Never re-signal an old backlog on first rollout. A previously published
   // exact timestamp may stay current indefinitely while a listing is unchanged.
-  const retain = last && (last.episode.airTimestamp >= now - 2 * day ||
+  const retain = last && (recovered || last.episode.airTimestamp >= now - 2 * day ||
     previous?.airTimestamp === last.episode.airTimestamp && positionKey(previous) === positionKey(last.episode));
   if (!next && !retain) return null;
   const latestReleased = retain ? last.episode : delayed ? undefined : fact.latestReleased;

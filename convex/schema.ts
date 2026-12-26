@@ -16,6 +16,9 @@ const watchFields = {
   providerEpisodeId: v.optional(v.string()),
   importMatchMethod: v.optional(v.string()),
   watchedAt: v.number(),
+  // The viewer explicitly confirmed seeing this episode before its listed airtime.
+  confirmedEarlyAt: v.optional(v.number()),
+  earlyPosition: v.optional(v.number()),
   runtime: v.optional(v.number()),
   watchCount: v.optional(v.number()),
   watchHistory: v.optional(v.array(v.number())),
@@ -189,6 +192,15 @@ export default defineSchema({
     confirmedRelease: v.optional(v.object(confirmedReleaseFields)),
     timedReleaseAt: v.optional(v.number()),
     timedReleaseCount: v.optional(v.number()),
+    // A withdrawn slot is gone from Schedule. Stale screens still need
+    // its new date to prevent ordinary saves against the old listing.
+    postponedEpisodes: v.optional(v.array(v.object({
+      season: v.number(), episode: v.number(), date: v.number(), originalAt: v.number(),
+    }))),
+    // Only the surviving coordinates of a verified partial season drop.
+    partialSeasonRelease: v.optional(v.object({
+      season: v.number(), at: v.number(), episodes: v.array(v.number()),
+    })),
     releaseCorrectionCursor: v.optional(v.union(v.string(), v.null())),
     releaseCorrectionDone: v.optional(v.boolean()),
     tmdbId: v.optional(v.number()),
@@ -248,6 +260,12 @@ export default defineSchema({
     watchedEpisodesCount: v.optional(v.number()),
     // Lossless coordinate ranges, updated with watch mutations (ADR-0077).
     watchedEpisodeRanges: v.optional(v.string()),
+    earlyWatches: v.optional(v.array(v.object({
+      season: v.number(), episode: v.number(), at: v.number(), position: v.optional(v.number()),
+    }))),
+    // Imported second parts of combined episodes. Keep their history, while
+    // counting each canonical checklist episode once for this viewer.
+    splitEpisodeAliases: v.optional(v.array(v.object({ season: v.number(), episode: v.number() }))),
     watchedTotalCount: v.optional(v.number()),
     watchedRuntimeMinutes: v.optional(v.number()),
     watchedHistoryEpisodesCount: v.optional(v.number()),
@@ -421,6 +439,7 @@ export default defineSchema({
     .index("by_user_date", ["userId", "date"])
     .index("by_user_media_date", ["userId", "mediaType", "date"])
     .index("by_user_route_date", ["userId", "routeId", "date"])
+    .index("by_show_date", ["showId", "date"])
     .index("by_user_projection_date", ["userId", "feedProjectionId", "date"]),
 
   watchlistFutureCountProjections: defineTable({

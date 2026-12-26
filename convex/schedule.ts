@@ -101,6 +101,7 @@ type ScheduledWatchlistItem = {
   tvmazeId: number | null;
   imdbId: string | null;
   status: "watching" | "paused" | "dropped" | "completed" | "plan_to_watch";
+  watchingWithOthers: boolean;
   isAutoTracked: boolean;
   trackingState: "not_started" | "in_progress" | "upcoming" | "tba";
   remainingEpisodes: number | null;
@@ -1080,6 +1081,8 @@ function serializeScheduledWatchlistItem(
     tvmazeId: projection.tvmazeId ?? null,
     imdbId: projection.imdbId ?? null,
     status: projection.status,
+    // Today's entries can arrive before their page in the shared section.
+    watchingWithOthers: projection.watchingWithOthers === true,
     isAutoTracked: projection.isAutoTracked ?? false,
     trackingState,
     remainingEpisodes,

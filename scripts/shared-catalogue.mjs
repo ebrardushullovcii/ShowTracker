@@ -2,8 +2,9 @@
 // for version checks, per-viewer progress, status and scheduled publication.
 import { digest, eventDigest } from "./catalogue-capture.mjs";
 import { broadcastRelease } from "./broadcast-releases.mjs";
+import { needsSplitReview } from "../lib/tracking/reviewed-splits.ts";
 import { showInput, resolveCatalogue, viewerHold } from "./release-catalogue.mjs";
-import { episodeFromEvent, findProviderConflicts, getHistoricalReleaseCeiling } from "./schedule-confidence.mjs";
+import { episodeFromEvent, findProviderConflicts, historicalReleaseProof } from "./schedule-confidence.mjs";
 
 const fallback = reason => ({ mode: "legacy", reason });
 
@@ -11,11 +12,13 @@ export function sharedFetchInput(viewers) {
   const first = viewers[0];
   const input = showInput(first);
   if (!first.show_version || viewers.some(v => v.show_version !== first.show_version ||
+    v.release_changes_json !== first.release_changes_json ||
     v.title !== first.title || v.first_aired !== first.first_aired ||
     digest(showInput(v)) !== digest(input))) return null;
   // Retain the deepest existing terminal-season check needed by the group.
   // Only provider facts, never this hint, can contribute to the count.
   return { ...input, title: first.title, first_aired: first.first_aired,
+    ...(first.release_changes_json && { release_changes_json: first.release_changes_json }),
     needsHistory: viewers.some(v => v.remaining_episodes > 0 ||
       (v.total_episodes ?? 0) > (v.watched_episodes_count ?? 0)) };
 }
@@ -36,19 +39,37 @@ export function selectSharedCatalogue(db, candidates, now, startedAt) {
   const fetched = db.prepare("SELECT fetched_at, evidence_json FROM provider_catalogues WHERE provider_show_id=? AND show_id=?")
     .get("tmdb:tv:" + show.tmdb_id, show.show_id);
   if (sources.tmdb && (!fetched || fetched.fetched_at < startedAt)) return fallback("stale-primary-catalogue");
-  const ceiling = getHistoricalReleaseCeiling(db, show, rows, now, sources.tmdb?.releasedEpisodes);
-  const prior = JSON.parse(item.show_version)[1];
+  const proof = historicalReleaseProof(db, show, rows, now, sources.tmdb?.releasedEpisodes);
+  const ceiling = proof?.ceiling ?? null;
+  const [, prior, previousTotal, previousSeasons] = JSON.parse(item.show_version);
   const tmdbCatalogue = JSON.parse(fetched?.evidence_json ?? "null");
   const previous = sources.tvmaze?.rollovers?.length && db.prepare(
     "SELECT latest_released_json FROM release_facts WHERE canonical_key=? AND show_id=?"
   ).get(fact.canonicalKey, show.show_id);
-  const broadcast = broadcastRelease(show, rows, sources, tmdbCatalogue, fact, prior, startedAt, now,
-    JSON.parse(previous?.latest_released_json ?? "null"));
+  // A complete verified history is required to replace the old TVMaze
+  // count. Don't infer an offset for any other series or another season.
+  const split = proof?.reviewedSplit &&
+    tmdbCatalogue?.exactSeasonNumbers?.includes(23) && tmdbCatalogue.seasonEpisodeCounts?.length === 23 &&
+    ceiling != null && ceiling === sources.tmdb?.releasedEpisodes && ceiling >= 466 &&
+    sources.tvmaze && [5, 6].includes(sources.tvmaze.releasedEpisodes - ceiling) &&
+    rows.every(r => r.source_provider !== "tvmaze" || r.inserted_at >= startedAt);
+  const initialCorrection = split && needsSplitReview({ tmdbId: show.tmdb_id, tvmazeId: show.tvmaze_id,
+    imdbId: show.imdb_id, releasedEpisodes: prior, totalEpisodes: previousTotal, totalSeasons: previousSeasons });
+  const broadcast = broadcastRelease(show, rows, sources, tmdbCatalogue, fact, initialCorrection ? 466 : prior,
+    startedAt, now, JSON.parse(previous?.latest_released_json ?? "null"), initialCorrection);
+  // Before the first correction, a viewer may have watched the new season
+  // as well as all six historical second parts. Only Convex has their exact
+  // ranges and can validate the corresponding credit in the same transaction.
+  const checkSplits = split && broadcast && broadcast.count >= 466 && sources.tmdb.totalEpisodes >= broadcast.count;
   if (broadcast && Number.isSafeInteger(broadcast.total) && broadcast.total >= broadcast.count &&
       broadcast.count <= (ceiling ?? Infinity) &&
-      candidates.every(({ item: v }) => v.watched_episodes_count <= broadcast.count &&
-        (broadcast.aligned.upcomingEpisodes?.length || fact.upcomingEpisodes.length ||
+      candidates.every(({ item: v }) => v.watched_episodes_count <= broadcast.count + (checkSplits ? 6 : 0) &&
+        (initialCorrection || broadcast.aligned.upcomingEpisodes?.length || fact.upcomingEpisodes.length ||
           v.watched_episodes_count + v.remaining_episodes <= broadcast.count))) {
+    if (checkSplits) {
+      broadcast.total = sources.tmdb.totalEpisodes;
+      broadcast.aligned.verifiedSplitHistory = true;
+    }
     return { mode: "shared", ...broadcast, prior,
       changed: candidates.some(c => c.fact.releasedEpisodes !== broadcast.count) };
   }

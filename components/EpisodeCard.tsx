@@ -5,6 +5,7 @@ import { toEpisodeThumbUrl } from "./episode-thumb";
 
 interface EpisodeAvailability {
   isReleased: boolean;
+  canMarkEarly?: boolean;
   dateLabel: string;
   stateLabel: string;
   stateClassName: string;
@@ -37,11 +38,11 @@ export function EpisodeCard({
   onToggle,
   watchCount,
 }: EpisodeCardProps) {
-  const canToggle = availability.isReleased || watched;
+  const canToggle = availability.isReleased || !!availability.canMarkEarly || watched;
 
   const title = name || `Episode ${episodeNumber}`;
   const count = watchCount && watchCount > 1 ? ` · ${watchCount}×` : "";
-  const status = watched ? "Watched" + count : canToggle ? "Unwatched" : "Upcoming";
+  const status = watched ? "Watched" + count : availability.isReleased ? "Unwatched" : "Upcoming";
   const thumbUrl = toEpisodeThumbUrl(stillUrl);
 
   return (
@@ -51,7 +52,8 @@ export function EpisodeCard({
       accessibilityRole="button"
       accessibilityLabel={`Season ${seasonNumber}, episode ${episodeNumber}. ${title}. ${status}. ${availability.dateLabel}`}
       accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
-      accessibilityHint={watched ? "Show rewatch and unwatch options" : canToggle ? "Mark watched" : undefined}
+      accessibilityHint={watched ? "Show rewatch and unwatch options" :
+        availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
       className="bg-bg-surface px-4 py-3.5 active:bg-bg-elevated"
     >
       <View className="flex-row items-center gap-3">
@@ -70,7 +72,7 @@ export function EpisodeCard({
             {watched ? count : ""}
           </Text>
           <Text className="text-[15px] font-title leading-5 text-text-primary">{title}</Text>
-          <Text className={canToggle ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
+          <Text className={availability.isReleased || watched ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
             {availability.dateLabel}
           </Text>
         </View>
@@ -78,7 +80,7 @@ export function EpisodeCard({
           <BrandLoader micro />
         ) : (
           <Ionicons
-            name={watched ? "checkmark-circle" : canToggle ? "ellipse-outline" : "time-outline"}
+            name={watched ? "checkmark-circle" : availability.isReleased ? "ellipse-outline" : "time-outline"}
             size={26}
             color={watched ? "#34d399" : "#a1a1aa"}
           />
