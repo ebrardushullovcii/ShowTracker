@@ -13,7 +13,7 @@ import type { TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPager, type TrailerPagerHandle } from "@/components/trailers/TrailerPager";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useFillsScreen } from "@/hooks/use-fills-screen";
-import { useOnTabReselect } from "@/hooks/use-tab-reselect";
+import { useTrailerReselect } from "@/hooks/use-trailer-reselect";
 import {
   useTrailerLibrary,
   useTrailerLikes,
@@ -172,13 +172,10 @@ export function TrailersScreen() {
     [like, openOutside, router, save, soundBlocked, toggleSound]
   );
 
-  const { reach, prepare, markSeen, items: feedItems } = feed;
-  const [places, setPlaces] = useState<Record<TrailerScope, number>>({ upcoming: 0, out: 0 });
-  const feedIndex = scope ? places[scope] : 0;
+  const { reach, prepare, markSeen, items: feedItems, index: feedIndex, refresh, cancelRefresh } = feed;
   const handleFeedIndex = useCallback(
     (index: number) => {
       if (!scope) return;
-      setPlaces((current) => (current[scope] === index ? current : { ...current, [scope]: index }));
       reach(index);
       // Someone who swipes is staying, and may look at the other one too.
       if (index > 0) prepare(scope === "out" ? "upcoming" : "out");
@@ -216,11 +213,38 @@ export function TrailersScreen() {
     setView("liked");
     setLikedPlayback(null);
   }, []);
-  useOnTabReselect(
+  const [refreshing, setRefreshing] = useState(false);
+  const currentRefresh = useRef<Promise<unknown> | null>(null);
+  const stopRefresh = useCallback(() => {
+    if (!currentRefresh.current) return;
+    currentRefresh.current = null;
+    cancelRefresh();
+    setRefreshing(false);
+  }, [cancelRefresh]);
+  useEffect(() => {
+    if (!feedPlaying) return;
+    return stopRefresh;
+  }, [feedPlaying, stopRefresh]);
+  useTrailerReselect(
+    inFront,
     useCallback(() => {
-      if (view === "liked") showLiked();
-      else pager.current?.scrollToTop();
-    }, [showLiked, view])
+      if (!inFront) return;
+      if (view === "liked") return showLiked();
+      if (currentRefresh.current || feed.status === "loading") return;
+      const work = refresh();
+      if (!work) return;
+      currentRefresh.current = work;
+      selectionFeedback();
+      setNotice(null);
+      setRefreshing(true);
+      void work.then((result) => {
+        if (currentRefresh.current !== work) return;
+        currentRefresh.current = null;
+        setRefreshing(false);
+        if (result === "failed") setNotice("Couldn't refresh trailers. Try again.");
+        if (result === "unchanged") setNotice("No new trailers right now.");
+      });
+    }, [feed.status, inFront, refresh, showLiked, view])
   );
 
   const compact = (size?.width ?? windowWidth) < 480;
@@ -247,7 +271,7 @@ export function TrailersScreen() {
             {hasPlayers && scope ? (
               <TrailerPager
                 ref={pager}
-                feed={scope}
+                feed={`${scope}:${feed.revision}`}
                 startIndex={Math.min(feedIndex, Math.max(0, feedItems.length - 1))}
                 items={feedItems}
                 size={size}
@@ -262,6 +286,7 @@ export function TrailersScreen() {
                 tail={feed.exhausted ? "end" : feed.loadFailed ? "error" : "loading"}
                 onward={scope === "upcoming" ? { label: "See what's already out", onPress: () => chooseScope("out") } : undefined}
                 onRetry={feed.retry}
+                onSwipeStart={stopRefresh}
                 onIndexChange={handleFeedIndex}
                 onDrop={feed.drop}
                 desktop={desktop}
@@ -399,7 +424,7 @@ export function TrailersScreen() {
             </>
           )}
 
-          {notice ? (
+          {notice || refreshing ? (
             <Animated.View
               pointerEvents="none"
               accessibilityLiveRegion="polite"
@@ -409,7 +434,7 @@ export function TrailersScreen() {
               className="items-center px-6"
             >
               <View className="rounded-2xl bg-bg-elevated px-4 py-3">
-                <Text className="text-center text-[14px] font-label text-white">{notice}</Text>
+                <Text className="text-center text-[14px] font-label text-white">{refreshing ? "Refreshing trailers…" : notice}</Text>
               </View>
             </Animated.View>
           ) : null}

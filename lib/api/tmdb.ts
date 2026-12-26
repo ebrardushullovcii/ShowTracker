@@ -771,7 +771,7 @@ export async function getTmdbCandidateList(
   options?: RequestOptions
 ): Promise<{ candidates: TmdbCandidate[]; hasMore: boolean }> {
   const cacheKey = `tmdb-candidate-list:${mediaType}:${path}:${JSON.stringify(params)}`;
-  const cached = getCached<{ candidates: TmdbCandidate[]; hasMore: boolean }>(cacheKey);
+  const cached = options?.cache === false ? undefined : getCached<{ candidates: TmdbCandidate[]; hasMore: boolean }>(cacheKey);
   if (cached) return cached;
   const data = await request<TmdbSearchResult>(path, params, options);
   const result = { candidates: toTmdbCandidates(data.results, mediaType), hasMore: data.page < data.total_pages };

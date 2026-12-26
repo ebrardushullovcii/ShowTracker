@@ -21,7 +21,8 @@ import { dayNumber } from "@/lib/trailers/seen";
 import { trailerTitleKey, type TrailerScope } from "@/lib/trailers/types";
 import { WEAK_FITS_STORAGE_KEY, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 
-const EMPTY: TrailerFeedSnapshot = { items: [], exhausted: false, failed: false };
+type FeedView = TrailerFeedSnapshot & { index: number; revision: number };
+const EMPTY: FeedView = { items: [], exhausted: false, failed: false, index: 0, revision: 0 };
 const NOTHING = { upcoming: EMPTY, out: EMPTY };
 /** Likes and additions this recent still count as new on arrival. */
 const NEWS_DAYS = 3;
@@ -106,7 +107,15 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
         for (const key of keys) weakFits.current.set(key, today);
         void deviceStorage.setItem(WEAK_FITS_STORAGE_KEY, encodeWeakFits(weakFits.current));
       },
-      onChange: (scope, snapshot) => setSnapshots((current) => ({ ...current, [scope]: snapshot })),
+      onChange: (scope, snapshot, replaced) => setSnapshots((current) => ({
+        ...current,
+        [scope]: {
+          ...current[scope],
+          ...snapshot,
+          // Replace items and reset their starting position in one render.
+          ...(replaced && { index: 0, revision: current[scope].revision + 1 }),
+        },
+      })),
     });
     setSnapshots(NOTHING);
     setFeeds(made);
@@ -134,12 +143,23 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
   /** Call with the page on screen so the feed stays ahead of the viewer. */
   const reach = useCallback(
     (index: number) => {
-      if (feeds && scope) feeds.reach(scope, index);
+      if (!feeds || !scope) return;
+      setSnapshots((current) => current[scope].index === index ? current : {
+        ...current, [scope]: { ...current[scope], index },
+      });
+      feeds.reach(scope, index);
     },
     [feeds, scope]
   );
   const retry = useCallback(() => {
     if (feeds && scope) void feeds.open(scope);
+  }, [feeds, scope]);
+  const refresh = useCallback(() => {
+    if (feeds && scope && seen) return feeds.refresh(scope, [...seen.watched.keys(), ...seen.refused.keys()],
+      trackedTitleStates(latest.current.trackedIds ?? []));
+  }, [feeds, scope, seen]);
+  const cancelRefresh = useCallback(() => {
+    if (scope) feeds?.cancelRefresh(scope);
   }, [feeds, scope]);
   /** Has the other feed ready by the time they look at it. */
   const prepare = useCallback((other: TrailerScope) => void feeds?.open(other), [feeds]);
@@ -156,8 +176,8 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
     [feeds, markRefused, scope]
   );
 
-  const { items, exhausted, failed } = scope ? snapshots[scope] : EMPTY;
+  const { items, exhausted, failed, index, revision } = scope ? snapshots[scope] : EMPTY;
   const status: TrailerFeedStatus = items.length ? "ready" : failed ? "error" : exhausted ? "empty" : "loading";
 
-  return { items, status, exhausted, loadFailed: failed, reach, retry, prepare, drop, markSeen };
+  return { items, status, exhausted, loadFailed: failed, index, revision, reach, retry, refresh, cancelRefresh, prepare, drop, markSeen };
 }

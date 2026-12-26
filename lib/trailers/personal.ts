@@ -112,6 +112,8 @@ function withReason({ show, reason }: Judged, tracked: ReadonlyMap<string, Track
 }
 
 export type PersonalTrailerSource = TrailerCandidateSource & {
+  /** Includes already ranked and still pending titles. No ranking work. */
+  knows(key: string): boolean;
   /**
    * The viewer liked or saved something (`told`), and the engine has looked
    * into it. Everything not handed out yet gets its new place. Returns the few
@@ -361,6 +363,7 @@ export function createPersonalTrailerSource({
     canRank() || ranking !== null || ranked.length > 0 || leftovers.length > 0 || picks.length > 0 || !picksDone;
 
   return {
+    knows: (key) => known.has(key),
     async loadPage(page) {
       if (!ranker) {
         if (queue.length < UNRANKED_PER_PAGE && !listsDone) {

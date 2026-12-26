@@ -132,6 +132,31 @@ test("a trailer lookup that fails drops that title and keeps the rest", async ()
   assert.deepEqual(keys(feed), ["movie:1", "movie:3"]);
 });
 
+for (const lead of [9, 4]) {
+  test("refresh preserves all lookups in progress with " + (lead === 9 ? "a new" : "a queued") + " opening trailer", async () => {
+    const started = deferred<void>();
+    const seventh = deferred<void>();
+    const feed = new TrailerFeed({
+      source: pages(Array.from({ length: 8 }, (_, i) => movie(i + 1))),
+      resolve: async show => {
+        if (show.tmdbId === 7) await seventh.promise;
+        if (show.tmdbId === 8) started.resolve();
+        return playable(show);
+      },
+    });
+    await feed.ensure(6);
+    const filling = feed.ensure(8);
+    await started.promise;
+    feed.startWith(playable(movie(lead)), new Set(["movie:1", "movie:2"]));
+    seventh.resolve();
+    await filling;
+    const unseen = [lead, ...[3, 4, 5, 6, 7, 8].filter(id => id !== lead)].map(n => "movie:" + n);
+    assert.deepEqual(keys(feed), unseen);
+    await feed.ensure(12);
+    assert.deepEqual(keys(feed), [...unseen, "movie:1", "movie:2"]);
+  });
+}
+
 test("a failed list load is reported and can be retried", async () => {
   let fail = true;
   const source: TrailerCandidateSource = {

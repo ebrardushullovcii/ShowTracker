@@ -84,14 +84,18 @@ const FRESH_LISTS: Record<TrailerScope, FreshList[]> = {
  * New or upcoming movies, series and anime people are talking about. A list
  * that fails is skipped for that page; the page only fails when every list does.
  */
-export async function loadFreshTitles(scope: TrailerScope, page: number): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
+export async function loadFreshTitles(
+  scope: TrailerScope,
+  page: number,
+  refresh?: AbortSignal
+): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
   const settled = await Promise.allSettled(
     FRESH_LISTS[scope].map(async ({ mediaType, path, params, maxAgeDays }) => {
       const { candidates, hasMore } = await getTmdbCandidateList(mediaType, path, {
         ...params?.(),
         page,
         language: "en-US",
-      });
+      }, refresh ? { cache: false, signal: refresh } : undefined);
       const oldest = maxAgeDays === undefined ? "" : isoDay(-maxAgeDays - 1);
       const fresh = candidates.filter(
         ({ show, signals }) =>
@@ -133,13 +137,13 @@ type TmdbTrailerDetails = {
 /** A score from a handful of early votes says nothing yet. */
 const MIN_VOTES_SHOWN = 50;
 
-async function loadTrailerVideos(mediaType: TrailerMediaType, tmdbId: number) {
+async function loadTrailerVideos(mediaType: TrailerMediaType, tmdbId: number, signal?: AbortSignal) {
   const details = await requestTmdb<TmdbTrailerDetails>(`/${mediaType}/${tmdbId}`, {
     append_to_response: "videos,images",
     include_video_language: "en,null",
     include_image_language: "en,null",
     language: "en-US",
-  });
+  }, { signal });
   // The feed only offers series the viewer has not started.
   const audience = { newcomer: mediaType === "tv" };
   let videos = rankTrailerVideos(details.videos?.results, ["en"], audience);
@@ -148,7 +152,7 @@ async function loadTrailerVideos(mediaType: TrailerMediaType, tmdbId: number) {
     // A film that was never cut in English still has a trailer in its own language.
     const local = await requestTmdb<TmdbVideosPayload>(`/${mediaType}/${tmdbId}/videos`, {
       include_video_language: original,
-    });
+    }, { signal });
     videos = rankTrailerVideos(local.results, [original], audience);
   }
   return { details, videos };
@@ -161,13 +165,14 @@ export type YoutubeAvailability = "ok" | "blocked" | "gone" | "unknown";
  * age limits are only known to the player, so "ok" is not a promise, and a
  * failed check never condemns a video.
  */
-export async function checkYoutubeEmbed(key: string): Promise<YoutubeAvailability> {
+export async function checkYoutubeEmbed(key: string, signal?: AbortSignal): Promise<YoutubeAvailability> {
   const cacheKey = `youtube-embed:${key}`;
   const cached = getCached<YoutubeAvailability>(cacheKey);
   if (cached) return cached;
   try {
     const response = await fetch(
-      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(youtubeWatchUrl(key))}`
+      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(youtubeWatchUrl(key))}`,
+      { signal }
     );
     // 401/403: embedding is switched off. 400/404: the video is gone or private.
     const result: YoutubeAvailability = response.ok
@@ -184,11 +189,12 @@ export async function checkYoutubeEmbed(key: string): Promise<YoutubeAvailabilit
   }
 }
 
-async function embeddableVideos(videos: TrailerVideo[]): Promise<TrailerVideo[]> {
+async function embeddableVideos(videos: TrailerVideo[], signal?: AbortSignal): Promise<TrailerVideo[]> {
   // Only the head of the list is checked: it is what plays first. The rest
   // stay as stand-ins and are judged by the player if they are ever needed.
   for (let index = 0; index < Math.min(videos.length, MAX_CHECKED_VIDEOS); index += 1) {
-    const availability = await checkYoutubeEmbed(videos[index].key);
+    const availability = await checkYoutubeEmbed(videos[index].key, signal);
+    if (signal?.aborted) return [];
     if (availability === "ok" || availability === "unknown") {
       return videos.slice(index, index + MAX_VIDEOS_PER_TITLE);
     }
@@ -197,7 +203,7 @@ async function embeddableVideos(videos: TrailerVideo[]): Promise<TrailerVideo[]>
 }
 
 /** Looks up a title's trailers. Resolves to null when there is nothing to play. */
-export async function resolveTrailer(show: NormalizedShow): Promise<TrailerFeedItem | null> {
+export async function resolveTrailer(show: NormalizedShow, signal?: AbortSignal): Promise<TrailerFeedItem | null> {
   const key = trailerTitleKey(show);
   if (!key || typeof show.tmdbId !== "number") return null;
   const mediaType = show.mediaType as TrailerMediaType;
@@ -206,8 +212,9 @@ export async function resolveTrailer(show: NormalizedShow): Promise<TrailerFeedI
   const cached = getCached<TrailerFeedItem | "none">(cacheKey);
   if (cached) return cached === "none" ? null : cached;
 
-  const { details, videos: ranked } = await loadTrailerVideos(mediaType, show.tmdbId);
-  const videos = await embeddableVideos(ranked);
+  const { details, videos: ranked } = await loadTrailerVideos(mediaType, show.tmdbId, signal);
+  const videos = await embeddableVideos(ranked, signal);
+  if (signal?.aborted) return null;
   if (!videos.length) {
     setCached(cacheKey, "none", TRAILER_TTL_MS);
     return null;
