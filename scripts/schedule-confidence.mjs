@@ -4000,6 +4000,7 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
       seasonNumber: episode.season,
       episodeNumber: episode.number,
       name: episode.name,
+      broadcastDate: episode.airdate,
       airDate: episode.airstamp ?? episode.airdate,
       providers: {
         tmdbId: item.tmdb_id,
@@ -4010,10 +4011,24 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
   const releasedEpisodes = events.filter(
     (event) => parseAirTimestamp(event.airDate) <= nowMs
   ).length;
+  // The network's local broadcast date can be the day before the UTC
+  // timestamp. Keep that evidence with this fetch, never infer it in SQLite.
+  const lastAired = events.reduce((last, e) => {
+    const time = Date.parse(e.airDate);
+    return time <= nowMs ? Math.max(last, time) : last;
+  }, 0);
+  const rollovers = events.filter(e => {
+    const at = Date.parse(e.airDate);
+    const offset = at - Date.parse(e.broadcastDate);
+    return at >= lastAired && at <= nowMs + scheduleLookaheadMs &&
+      offset >= 86400000 && offset < 30 * 3600000 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(e.broadcastDate) && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(e.airDate);
+  }).map(e => [e.seasonNumber, e.episodeNumber, e.broadcastDate, e.airDate]);
   return {
     events,
     metadata: {
       sourceProvider: "tvmaze",
+      ...(rollovers.length && { rollovers }),
       releasedEpisodes: releasedEpisodes > 0 ? releasedEpisodes : null,
       totalEpisodes: null,
     },

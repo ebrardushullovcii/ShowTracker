@@ -2300,12 +2300,33 @@ export const publishTimedEpisode = internalMutation({
     const releasedEpisodes = show.releasedEpisodes + size;
     if (show.timedReleaseCount !== undefined &&
         (releasedEpisodes !== show.totalEpisodes || episode.episodeNumber !== size)) return;
+    // The second CBS slot can move without changing the first timer's
+    // version. Read the current listing both when arming and when firing it.
+    let following: Infer<typeof episodeFactValidator> | undefined;
+    if (show.tmdbId === 226174 && show.tvmazeId === 66872 && show.imdbId === "tt26591147" &&
+        size === 1 && episode.seasonNumber === 3 && show.totalEpisodes >= 37 &&
+        (episode.episodeNumber === 1 || episode.episodeNumber === 2) &&
+        releasedEpisodes === 35 + episode.episodeNumber &&
+        episode.airTimestamp === Date.parse("2027-01-22T01:00:00Z") + episode.episodeNumber * 3600000) {
+      const rows = await ctx.db.query("scheduleCache").withIndex("by_date_type", q =>
+        q.eq("date", "2027-01-22").eq("mediaType", "tv")).take(2);
+      const entries = rows.length === 1 ? parseCompactScheduleEntries(rows[0].episodes) : [];
+      const seconds = entries.filter(e => e.showId === "tvmaze:66872" &&
+        e.episode.seasonNumber === 3 && e.episode.episodeNumber === 2);
+      const second = seconds[0]?.episode;
+      const time = Date.parse("2027-01-22T03:00:00Z");
+      const verified = seconds.length === 1 && Date.parse(second?.airDate ?? "") === time &&
+        normalizeTitle(second?.name ?? "") === "workinggirls";
+      if (episode.episodeNumber === 2 && !verified) return;
+      if (episode.episodeNumber === 1 && verified) following = { ...second, airTimestamp: time };
+    }
     await applyDeltas(ctx, {
       runId: "airtime", generatedAt: now, deltas: [{
         showId, expectedShowVersion: showRefreshVersion(show), canonicalKey: "tmdb:tv:" + show.tmdbId,
         mediaType: "tv", title: show.title, matchConfidence: "direct_id",
         providerIds: { tmdbId: show.tmdbId, tvmazeId: show.tvmazeId },
         releasedEpisodes, totalEpisodes: show.totalEpisodes,
+        ...(following && { timedReleaseAt: following.airTimestamp, nextScheduled: following }),
         latestReleased: episode, releaseState: "available_now", reconciledAt: now,
       }],
     }, true);

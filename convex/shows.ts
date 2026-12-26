@@ -78,6 +78,8 @@ function formatUtcDateKey(date: Date) {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
+type DatedEpisode = { season: number; episode: number; date: number };
+
 async function getTmdbReleasedEpisodeCountFromSeasonDetails(
   tmdbId: number,
   seasons?: { season_number: number }[]
@@ -94,6 +96,7 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
   const todayMs = startOfUtcDayMs(new Date());
   let releasedEpisodes = 0;
   let latestReleaseAt: number | undefined;
+  let latestSingle: DatedEpisode | undefined;
 
   for (const seasonNumber of seasonNumbers) {
     const season = await getTmdbSeasonDetails(tmdbId, seasonNumber);
@@ -101,12 +104,18 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
       const airDateMs = parseTmdbAirDateMs(episode.air_date);
       if (airDateMs !== null && airDateMs <= todayMs) {
         releasedEpisodes++;
+        if (latestReleaseAt === undefined || airDateMs > latestReleaseAt) {
+          latestSingle = Number.isSafeInteger(episode.episode_number)
+            ? { season: seasonNumber, episode: episode.episode_number, date: airDateMs } : undefined;
+        } else if (airDateMs === latestReleaseAt) {
+          latestSingle = undefined;
+        }
         latestReleaseAt = Math.max(latestReleaseAt ?? 0, airDateMs);
       }
     }
   }
 
-  return { releasedEpisodes, latestReleaseAt };
+  return { releasedEpisodes, latestReleaseAt, latestSingle };
 }
 const COMPLETED_SHOW_METADATA_REFRESH_MAX_CANDIDATES = 25;
 const COMPLETED_SHOW_METADATA_REFRESH_CURSOR_KEY = "completed-show-refresh";
@@ -3187,7 +3196,7 @@ async function ensureShowRecordId(ctx: MutationCtx, args: ShowPayload) {
 
 async function fetchLatestNormalizedShowForExistingShow(
   show: Doc<"shows">
-): Promise<(NormalizedShow & { latestReleaseAt?: number }) | null> {
+): Promise<(NormalizedShow & { latestReleaseAt?: number; latestSingle?: DatedEpisode }) | null> {
   if (show.mediaType === "anime") {
     if (typeof show.anilistId === "number") {
       try {
@@ -4337,10 +4346,28 @@ export const getShowById = internalQuery({
   handler: async (ctx, args) => ctx.db.get(args.showId),
 });
 
+async function cachedBroadcast(ctx: MutationCtx, tvmazeId: number, date: string, season: number, episode: number) {
+  const buckets = await ctx.db.query("scheduleCache")
+    .withIndex("by_date_type", q => q.eq("date", date).eq("mediaType", "tv")).take(2);
+  if (buckets.length !== 1) return null;
+  try {
+    const entries: { showId: string; episode?: { seasonNumber: number; episodeNumber: number; airDate?: string } }[] =
+      JSON.parse(buckets[0].episodes);
+    const matches = entries.filter(e => e.showId === "tvmaze:" + tvmazeId &&
+      e.episode?.seasonNumber === season && e.episode.episodeNumber === episode);
+    const stamp = matches[0]?.episode?.airDate;
+    if (matches.length === 1 && stamp?.startsWith(date + "T") && /(?:Z|[+-]\d\d:\d\d)$/.test(stamp)) {
+      return Date.parse(stamp);
+    }
+  } catch { return null; }
+  return null;
+}
+
 export const upsertShowByInternalId = internalMutation({
   args: {
     showId: v.id("shows"),
     expectedVersion: v.string(),
+    latestSingle: v.optional(v.object({ season: v.number(), episode: v.number(), date: v.number() })),
     show: v.object(showInput),
   },
   handler: async (ctx, args) => {
@@ -4357,6 +4384,39 @@ export const upsertShowByInternalId = internalMutation({
     if (existing.timedReleaseAt && Date.now() < existing.timedReleaseAt &&
         (args.show.releasedEpisodes ?? 0) > (existing.releasedEpisodes ?? 0)) {
       return null;
+    }
+    // A network broadcast after UTC midnight can still be outside the
+    // 24-hour timer window when the date-only detail refresh arrives.
+    const last = args.latestSingle;
+    if (last && existing.mediaType === "tv" && existing.tvmazeId && existing.tmdbId === args.show.tmdbId &&
+        existing.releasedEpisodes != null && args.show.releasedEpisodes === existing.releasedEpisodes + 1 &&
+        last.date <= Date.now() && Date.now() < last.date + 30 * 3600000) {
+      const date = formatUtcDateKey(new Date(last.date + 86400000));
+      const at = await cachedBroadcast(ctx, existing.tvmazeId, date, last.season, last.episode);
+      if (at && at > Date.now() && at >= last.date + 86400000 && at < last.date + 30 * 3600000) return null;
+    }
+    // These two announced premieres are missing from TMDB's totals.
+    // A withdrawn listing or newer season details can still supersede them.
+    const missing = existing.tmdbId === 232230 && existing.tvmazeId === 70766 &&
+        existing.imdbId === "tt28618556" && args.show.totalSeasons === 1
+      ? { date: "2027-01-16", season: 2, episode: 1, total: 14 }
+      : existing.tmdbId === 226174 && existing.tvmazeId === 66872 &&
+        existing.imdbId === "tt26591147" && args.show.totalSeasons === 3
+      ? { date: "2027-01-22", season: 3, episode: 2, total: 37 } : null;
+    // A second date-only CBS listing removes the "latest single" signal.
+    // Until the last verified slot, the two dates cannot publish both.
+    if (missing?.episode === 2 && existing.tvmazeId && args.show.tmdbId === existing.tmdbId &&
+        args.show.releasedEpisodes === 37 && (existing.releasedEpisodes === 35 || existing.releasedEpisodes === 36) &&
+        Date.now() >= Date.parse("2027-01-21") && Date.now() < Date.parse("2027-01-22T03:00:00Z")) {
+      const at = await cachedBroadcast(ctx, existing.tvmazeId, missing.date, 3, 2);
+      if (at === Date.parse("2027-01-22T03:00:00Z")) return null;
+    }
+    if (missing && existing.tvmazeId && args.show.tmdbId === existing.tmdbId &&
+        (existing.totalEpisodes ?? 0) >= missing.total &&
+        args.show.totalEpisodes === missing.total - 1 && args.show.releasedEpisodes === missing.total - 1) {
+      const at = await cachedBroadcast(ctx, existing.tvmazeId, missing.date, missing.season, missing.episode);
+      if (at && (at === existing.timedReleaseAt ||
+          ((existing.releasedEpisodes ?? 0) >= missing.total && at <= Date.now()))) return null;
     }
     const payload = buildShowPatch(args.show, existing);
     if (existing.timedReleaseAt) {
@@ -4499,6 +4559,7 @@ async function refreshShowMetadataAndRepairTracking(
   const refreshedShowId = await ctx.runMutation(internal.shows.upsertShowByInternalId, {
     showId,
     expectedVersion: showRefreshVersion(show),
+    latestSingle: latest.latestSingle,
     show: buildShowPayloadFromNormalized(latest, {
       tvdbId: latest.tvdbId ?? show.tvdbId,
     }),

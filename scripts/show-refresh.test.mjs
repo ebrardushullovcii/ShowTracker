@@ -528,3 +528,146 @@ test("timed release version compatibility rejects shrunk seasons, overwritten ID
   const withoutStatus = { ...base, status: undefined };
   assert.equal(isTimedReleaseVersionCompatible({ ...withoutStatus, status: "returning" }, showRefreshVersion(withoutStatus)), true);
 });
+
+test("a detail refresh on broadcast day cannot release tomorrow's UTC listing early", async t => {
+  const midnight = Date.parse("2027-01-14T00:00:00Z");
+  const at = midnight + 25 * 3600000;
+  t.mock.timers.enable({ apis: ["Date"], now: midnight });
+  const { ctx, refresh, fetch } = fixture(t, { initial: 50, provider: 51 });
+  const show = ctx.tables.shows[0];
+  Object.assign(show, { tvmazeId: 12, totalEpisodes: 51 });
+  const history = structuredClone(ctx.tables.watchedEpisodes);
+  const event = { showId: "tvmaze:12", episode: { seasonNumber: 1, episodeNumber: 51,
+    name: "Episode 51", airDate: new Date(at).toISOString() } };
+  ctx.tables.scheduleCache = [{ _id: "bucket", date: "2027-01-15", mediaType: "tv",
+    episodes: JSON.stringify([event]) }];
+  fetch.mock.mockImplementation(async url => {
+    if (new URL(url).pathname.endsWith("/season/1")) return Response.json({
+      episodes: Array.from({ length: 51 }, (_, i) => ({ episode_number: i + 1,
+        air_date: i === 50 ? "2027-01-14" : "2025-01-01" })) });
+    return Response.json({ id: 42, name: "Mystery", status: "Returning Series",
+      number_of_episodes: 51, seasons: [{ season_number: 1, episode_count: 51 }] });
+  });
+  for (const clock of [midnight, midnight + 2400000, at - 1]) {
+    t.mock.timers.setTime(clock);
+    assert.equal((await refresh()).reason, "superseded");
+    assert.equal(show.releasedEpisodes, 50);
+    assert.equal(ctx.tables.userShows[0].status, "completed");
+  }
+  t.mock.timers.setTime(at);
+  assert.equal((await refresh()).refreshed, true);
+  assert.equal(show.releasedEpisodes, 51);
+  assert.deepEqual(history, ctx.tables.watchedEpisodes);
+});
+
+test("stale first-season details cannot cancel a verified second-season premiere", async t => {
+  const { ctx } = fixture(t);
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const at = Date.parse("2027-01-16T12:00:00Z");
+  let clock = at - 1;
+  t.mock.method(Date, "now", () => clock);
+  const show = ctx.tables.shows[0];
+  Object.assign(show, { tmdbId: 232230, tvmazeId: 70766, imdbId: "tt28618556", totalEpisodes: 14,
+    releasedEpisodes: 13, totalSeasons: 1, timedReleaseAt: at });
+  ctx.tables.scheduleCache = [{ _id: "bucket", mediaType: "tv", date: "2027-01-16",
+    episodes: JSON.stringify([{ showId: "tvmaze:70766", episode: {
+      seasonNumber: 2, episodeNumber: 1, airDate: new Date(at).toISOString() } }]) }];
+  const refresh = () => shows.upsertShowByInternalId._handler(ctx, { showId: "s",
+    expectedVersion: showRefreshVersion(show), show: { mediaType: "tv", tmdbId: 232230,
+      title: "Lord of Mysteries", totalEpisodes: 13, totalSeasons: 1, releasedEpisodes: 13, lastUpdated: clock } });
+  assert.equal(await refresh(), null);
+  assert.equal(show.timedReleaseAt, at);
+  clock = at + 3 * 86400000;
+  Object.assign(show, { timedReleaseAt: undefined, releasedEpisodes: 14 });
+  assert.equal(await refresh(), null);
+  assert.equal(show.releasedEpisodes, 14);
+  clock = at + 10 * 86400000;
+  Object.assign(show, { totalEpisodes: 15, releasedEpisodes: 15 });
+  assert.equal(await refresh(), null);
+  assert.equal(show.releasedEpisodes, 15);
+  ctx.tables.scheduleCache = [];
+  assert.equal(await refresh(), "s");
+  assert.equal(show.releasedEpisodes, 13);
+});
+
+test("adding the second CBS date in Details cannot release both before the first timer window", async t => {
+  const { ctx } = fixture(t, { initial: 35 });
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const show = ctx.tables.shows[0];
+  const at = Date.parse("2027-01-22T03:00:00Z");
+  Object.assign(show, { tmdbId: 226174, tvmazeId: 66872, imdbId: "tt26591147" });
+  let clock = Date.parse("2027-01-21T00:00:00Z");
+  t.mock.method(Date, "now", () => clock);
+  ctx.tables.scheduleCache = [{ _id: "dates", mediaType: "tv", date: "2027-01-22",
+    episodes: JSON.stringify([{ showId: "tvmaze:66872", episode: {
+      seasonNumber: 3, episodeNumber: 2, airDate: new Date(at).toISOString() } }]) }];
+  const refresh = () => shows.upsertShowByInternalId._handler(ctx, { showId: "s",
+    expectedVersion: showRefreshVersion(show), show: { mediaType: "tv", tmdbId: 226174,
+      title: "Matlock", totalEpisodes: 38, totalSeasons: 3, releasedEpisodes: 37, lastUpdated: clock } });
+  assert.equal(await refresh(), null);
+  assert.equal(show.releasedEpisodes, 35);
+  show.releasedEpisodes = 36;
+  clock = at - 1;
+  assert.equal(await refresh(), null);
+  assert.equal(show.releasedEpisodes, 36);
+  clock = at;
+  assert.equal(await refresh(), "s");
+  assert.equal(show.releasedEpisodes, 37);
+});
+
+for (const reschedule of [false, "withdraw-before-first", "withdraw-before-second", "new-delta"]) {
+  test("successive verified CBS slots use separate guarded timers, rescheduled = " + reschedule, async t => {
+    const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { ctx, nightly } = fixture(t, { initial: 35 });
+    const show = ctx.tables.shows[0], user = ctx.tables.userShows[0];
+    Object.assign(show, { tmdbId: 226174, tvmazeId: 66872, imdbId: "tt26591147", totalEpisodes: 37 });
+    user.watchedEpisodesCount = 35;
+    ctx.tables.watchedEpisodes.length = 35;
+    const history = structuredClone(ctx.tables.watchedEpisodes);
+    const times = [Date.parse("2027-01-22T02:00:00Z"), Date.parse("2027-01-22T03:00:00Z")];
+    let clock = times[0] - 1;
+    t.mock.method(Date, "now", () => clock);
+    const slots = times.map((time, i) => ({ seasonNumber: 3, episodeNumber: i + 1,
+      name: i ? "Working Girls" : "It's Always Personal",
+      airDate: new Date(time).toISOString(), airTimestamp: time }));
+    const jobs = [];
+    ctx.scheduler = { runAt: async (time, fn, args) => jobs.push({ time, args }) };
+    const args = { sourceProvider: "cbs", totalEpisodes: 37, releaseState: "upcoming",
+      providerIds: { tmdbId: 226174, tvmazeId: 66872 }, latestReleased: undefined };
+    await nightly(35, clock, { ...args, expectedShowVersion: showRefreshVersion(show),
+      timedReleaseAt: times[0], nextScheduled: slots[0], upcomingEpisodes: slots });
+    assert.equal(jobs.length, 1);
+    const fire = async i => publishTimedEpisode._handler(ctx, jobs[i].args);
+    await fire(0);
+    assert.equal(show.releasedEpisodes, 35);
+    if (reschedule === "withdraw-before-first") ctx.tables.scheduleCache = [];
+    clock = times[0];
+    await fire(0);
+    await fire(0);
+    assert.equal(show.releasedEpisodes, 36);
+    if (reschedule === "withdraw-before-first") {
+      assert.equal(jobs.length, 1);
+      assert.equal(show.timedReleaseAt, undefined);
+      assert.deepEqual(ctx.tables.watchedEpisodes, history);
+      return;
+    }
+    assert.deepEqual(jobs.map(j => j.time), times);
+    assert.equal(await shows.upsertShowByInternalId._handler(ctx, {
+      showId: "s", expectedVersion: showRefreshVersion(show),
+      show: { tmdbId: 226174, title: "Matlock", mediaType: "tv", totalSeasons: 3,
+        releasedEpisodes: 36, totalEpisodes: 36, lastUpdated: clock },
+    }), null);
+    if (reschedule === "withdraw-before-second") ctx.tables.scheduleCache = [];
+    if (reschedule === "new-delta") await nightly(36, clock, { ...args, expectedShowVersion: showRefreshVersion(show) });
+    clock = times[1] - 1;
+    await fire(1);
+    assert.equal(show.releasedEpisodes, 36);
+    clock++;
+    await fire(1);
+    await fire(1);
+    assert.equal(show.releasedEpisodes, reschedule ? 36 : 37);
+    assert.deepEqual(ctx.tables.watchedEpisodes, history);
+    assert.equal(jobs.length, 2);
+  });
+}

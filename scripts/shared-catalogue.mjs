@@ -1,6 +1,7 @@
 // Nightly catalogue selection. The existing Convex writer remains responsible
 // for version checks, per-viewer progress, status and scheduled publication.
 import { digest, eventDigest } from "./catalogue-capture.mjs";
+import { broadcastRelease } from "./broadcast-releases.mjs";
 import { showInput, resolveCatalogue, viewerHold } from "./release-catalogue.mjs";
 import { episodeFromEvent, findProviderConflicts, getHistoricalReleaseCeiling } from "./schedule-confidence.mjs";
 
@@ -36,14 +37,28 @@ export function selectSharedCatalogue(db, candidates, now, startedAt) {
     .get("tmdb:tv:" + show.tmdb_id, show.show_id);
   if (sources.tmdb && (!fetched || fetched.fetched_at < startedAt)) return fallback("stale-primary-catalogue");
   const ceiling = getHistoricalReleaseCeiling(db, show, rows, now, sources.tmdb?.releasedEpisodes);
+  const prior = JSON.parse(item.show_version)[1];
+  const tmdbCatalogue = JSON.parse(fetched?.evidence_json ?? "null");
+  const previous = sources.tvmaze?.rollovers?.length && db.prepare(
+    "SELECT latest_released_json FROM release_facts WHERE canonical_key=? AND show_id=?"
+  ).get(fact.canonicalKey, show.show_id);
+  const broadcast = broadcastRelease(show, rows, sources, tmdbCatalogue, fact, prior, startedAt, now,
+    JSON.parse(previous?.latest_released_json ?? "null"));
+  if (broadcast && Number.isSafeInteger(broadcast.total) && broadcast.total >= broadcast.count &&
+      broadcast.count <= (ceiling ?? Infinity) &&
+      candidates.every(({ item: v }) => v.watched_episodes_count <= broadcast.count &&
+        (broadcast.aligned.upcomingEpisodes?.length || fact.upcomingEpisodes.length ||
+          v.watched_episodes_count + v.remaining_episodes <= broadcast.count))) {
+    return { mode: "shared", ...broadcast, prior,
+      changed: candidates.some(c => c.fact.releasedEpisodes !== broadcast.count) };
+  }
   const result = resolveCatalogue(show, { rows, sources, ceiling,
-    tmdbCatalogue: JSON.parse(fetched?.evidence_json ?? "null") }, now);
+    tmdbCatalogue }, now);
   if (result.holds.length) return fallback(result.holds[0]);
   const count = result.releasedEpisodes;
   const total = result.totalEpisodes;
   if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(total) ||
       count > total) return fallback("invalid-count");
-  const prior = JSON.parse(item.show_version)[1];
   const changed = candidates.some(c => c.fact.releasedEpisodes !== count);
   if (changed && sources.tvmaze && sources.tmdb && sources.tvmaze.releasedEpisodes !== count &&
       count > (prior ?? 0) && !result.history && ceiling == null) return fallback("disputed-increase");
