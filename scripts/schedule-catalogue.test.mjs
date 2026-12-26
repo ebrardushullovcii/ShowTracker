@@ -242,3 +242,80 @@ test("one timed episode uses the pre-air count even when the backlog repair runs
     }
   }
 });
+
+test("Conan keeps broadcaster time and absolute numbering across a late annual listing", async t => {
+  const previous = process.env.EXPO_PUBLIC_TMDB_API_KEY;
+  process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+  t.after(() => {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_TMDB_API_KEY;
+    else process.env.EXPO_PUBLIC_TMDB_API_KEY = previous;
+  });
+  const episodes = [1224, 1225].map((n, i) => ({
+    season_number: 1, episode_number: n, name: ["Investigation", "Resolution"][i],
+    air_date: ["2026-12-19", "2026-12-26"][i],
+  }));
+  const at = Date.parse("2026-12-26T09:00:00Z");
+  const maze = episodes.map((e, i) => ({
+    season: 2026, number: 38 + i, name: "Island - " + e.name,
+    airdate: e.air_date, airstamp: e.air_date + "T09:00:00+00:00",
+  }));
+  let lateListing = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/episodes")) return Response.json(lateListing ? maze : maze.slice(0, 1));
+    if (path.endsWith("/season/1")) return Response.json({ season_number: 1, episodes });
+    assert.ok(path.endsWith("/tv/30983"));
+    return Response.json({ name: "Detective Conan", last_episode_to_air: episodes.at(-1),
+      external_ids: { imdb_id: "tt0131179" }, number_of_episodes: 1225,
+      seasons: [{ season_number: 1, episode_count: 1225 }] });
+  });
+  const cached = episodes.map(e => ({ date: e.air_date, mediaType: "tv", episodes: JSON.stringify([
+    { showId: "tvmaze:5429", episode: episode(1, e.episode_number) },
+  ]) }));
+  const shared = await import("./shared-catalogue.mjs");
+  const { captureRun } = await import("./catalogue-capture.mjs");
+  async function run(time) {
+    t.mock.method(Date, "now", () => time);
+    const db = new DatabaseSync(":memory:");
+    try {
+      initDb(db);
+      for (const watched of [1224, 0]) {
+        upsertLibraryItem(db, {
+          userId: "viewer-" + watched, showId: "conan", title: "Detective Conan", mediaType: "tv",
+          status: watched ? "watching" : "plan_to_watch", showStatus: "returning", tmdbId: 30983,
+          tvmazeId: 5429, imdbId: "tt0131179", watchedEpisodesCount: watched, totalEpisodes: 1225,
+          remainingEpisodes: 1224 - watched, showVersion: JSON.stringify([1, 1224, 1225]),
+        });
+      }
+      const result = await reconcile(db, { fetchProviders: true, nowMs: time, shared, capture: captureRun() });
+      assert.equal(result.realProviderErrors, 0);
+      const rows = db.prepare("SELECT payload_json FROM convex_deltas").all();
+      assert.equal(rows.length, 1);
+      return { delta: JSON.parse(rows[0].payload_json), prunes: buildFreshCatalogueCachePrunes(db, cached, time) };
+    } finally { db.close(); }
+  }
+  for (lateListing of [false, true]) {
+    const { delta, prunes } = await run(at - 1);
+    assert.equal(delta.releasedEpisodes, 1224);
+    assert.equal(delta.latestReleased.seasonNumber, 1);
+    assert.equal(delta.latestReleased.episodeNumber, 1224);
+    assert.equal(delta.latestReleased.airTimestamp, at - 7 * 86400000);
+    assert.equal(delta.timedReleaseAt, at);
+    assert.equal(delta.upcomingEpisodes.length, 1);
+    assert.equal(delta.nextScheduled.episodeNumber, 1225);
+    assert.equal(delta.nextScheduled.seasonNumber, 1);
+    assert.deepEqual(prunes, []);
+    const after = await run(at + 2 * 86400000);
+    assert.equal(after.delta.releasedEpisodes, 1225);
+    assert.equal(after.delta.latestReleased.airTimestamp, at);
+    assert.equal(after.delta.latestReleased.episodeNumber, 1225);
+    assert.equal(after.delta.timedReleaseAt, undefined);
+    assert.deepEqual(after.prunes, []);
+  }
+  episodes[1].air_date = "2027-01-02";
+  lateListing = false;
+  const moved = await run(at - 1);
+  assert.notEqual(moved.delta.timedReleaseAt, at);
+  assert.deepEqual(moved.prunes.flatMap(p => p.scheduleCacheProviderPrunes[0].episodes),
+    [{ ...episode(1, 1225), airDate: "2026-12-26" }]);
+});

@@ -1661,6 +1661,30 @@ function rememberProviderCatalogue(db, item, prune, fetchedAt) {
   );
 }
 
+// Yomiuri TV's Dec 26, 2026 preview confirms #1225 at 18:00 JST
+// (https://www.ytv.co.jp/conan/trailer/index.html). The previous part aired
+// in the same slot. TVMaze uses annual numbering and listed only part two.
+// Don't extrapolate this time to any other episode or a rescheduled date.
+function reviewedBroadcasts(item, rows, freshAfter) {
+  if (item.media_type !== "tv" || item.tmdb_id !== 30983 || item.tvmaze_id !== 5429 ||
+      item.imdb_id !== "tt0131179") return [];
+  const matches = [];
+  for (const [number, annual, date] of [[1224, 38, "2026-12-19"], [1225, 39, "2026-12-26"]]) {
+    const canonical = rows.find(r => r.provider_show_id === "tmdb:tv:30983" &&
+      r.source_provider === "tmdb" && r.season_number === 1 && r.episode_number === number &&
+      r.air_date === date && r.inserted_at >= freshAfter && r.imdb_id === item.imdb_id);
+    if (!canonical) continue;
+    const airDate = date + "T09:00:00+00:00";
+    const at = Date.parse(airDate);
+    const aliases = rows.filter(r => r.provider_show_id === "tvmaze:5429" &&
+      (r.air_date?.slice(0, 10) === date || (r.season_number === 2026 && r.episode_number === annual)));
+    if (aliases.some(r => r.season_number !== 2026 || r.episode_number !== annual ||
+        r.air_timestamp !== at || r.inserted_at < freshAfter)) continue;
+    matches.push({ canonical, aliases, exact: { ...canonical, air_date: airDate, air_timestamp: at } });
+  }
+  return matches;
+}
+
 function buildFreshCanonicalCacheAliasKeys(db, item, catalogues, freshAfter) {
   const tmdbCatalogue = catalogues.get(`tmdb:tv:${item.tmdb_id}`)?.evidence;
   const tvmazeCatalogue = catalogues.get(`tvmaze:${item.tvmaze_id}`)?.evidence;
@@ -1682,12 +1706,16 @@ function buildFreshCanonicalCacheAliasKeys(db, item, catalogues, freshAfter) {
     freshRows.filter((row) => isDirectTmdbEventForItem(row, item)),
     item
   );
-  return new Set(aliases.filter((row) =>
+  const keys = new Set(aliases.filter((row) =>
     Number.isFinite(row.canonical_season_number) &&
     Number.isFinite(row.canonical_episode_number)
   ).map((row) => `${row.provider_show_id}:${dateKeyFromValue(row.air_date)}:${
     episodeIdentityKey(row.canonical_season_number, row.canonical_episode_number)
   }`));
+  for (const { canonical } of reviewedBroadcasts(item, freshRows, freshAfter)) {
+    keys.add(`${tvmazeCatalogue.providerShowId}:${canonical.air_date}:1:${canonical.episode_number}`);
+  }
+  return keys;
 }
 
 function buildFreshCatalogueCachePrunes(db, scheduleCacheRows, generatedAt = Date.now()) {
@@ -4597,11 +4625,21 @@ async function reconcile(db, options = {}) {
         );
       }
     }
-    const timed = reconciledItem.show_version && item.tmdb_id === reconciledItem.tmdb_id &&
+    const verified = reconciledItem.show_version && item.tmdb_id === reconciledItem.tmdb_id &&
       item.tvmaze_id === reconciledItem.tvmaze_id && match.confidence === "direct_id" &&
-      !conflicts.length && !providerResult?.errors.length
-      ? singleTimedRelease(reconciledItem, match.rows, providerResult?.sources, nowMs) : null;
-    const fact = buildReleaseFact(reconciledItem, timed ? { ...match, rows: timed.rows } : match, nowMs, Date.now());
+      !conflicts.length && !providerResult?.errors.length;
+    let rows = match.rows;
+    let timed = verified ? singleTimedRelease(reconciledItem, rows, providerResult?.sources, nowMs) : null;
+    if (verified && providerResult?.sources?.tmdb) {
+      for (const { canonical, aliases, exact } of reviewedBroadcasts(reconciledItem, rows, startedAt)) {
+        rows = rows.filter(r => !aliases.includes(r)).map(r => r === canonical ? exact : r);
+        if (exact.air_timestamp > nowMs && exact.air_timestamp <= nowMs + 86400000 &&
+            parseJsonField(item.show_version, null)?.[1] === exact.episode_number - 1) {
+          timed = { released: exact.episode_number - 1, episode: exact, rows };
+        }
+      }
+    }
+    const fact = buildReleaseFact(reconciledItem, { ...match, rows: timed?.rows ?? rows }, nowMs, Date.now());
     if (timed && fact.nextScheduled?.airTimestamp === timed.episode.air_timestamp &&
         timed.released <= (ceiling ?? Infinity)) {
       // The repair path below can otherwise replace a correct fact with the
