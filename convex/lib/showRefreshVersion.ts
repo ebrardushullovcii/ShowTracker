@@ -42,7 +42,7 @@ export function isTimedReleaseVersionCompatible(
     !Array.isArray(current) ||
     !Array.isArray(scheduled) ||
     current.length !== scheduled.length ||
-    current.length < 14
+    (current.length !== 14 && current.length !== 15)
   ) {
     return false;
   }

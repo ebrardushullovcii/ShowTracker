@@ -2336,12 +2336,19 @@ function buildShowPatch(
     "releasedEpisodes"
   );
 
+  const canonicalAnilistId = incoming.anilistId ?? existing?.anilistId;
   const rootAnilistId =
+    (typeof incoming.rootAnilistId === "number" &&
+    incoming.rootAnilistId !== canonicalAnilistId
+      ? incoming.rootAnilistId
+      : undefined) ??
+    (typeof existing?.rootAnilistId === "number" &&
+    existing.rootAnilistId !== canonicalAnilistId
+      ? existing.rootAnilistId
+      : undefined) ??
     incoming.rootAnilistId ??
     existing?.rootAnilistId ??
-    (incoming.mediaType === "anime"
-      ? incoming.anilistId ?? existing?.anilistId
-      : undefined);
+    (incoming.mediaType === "anime" ? canonicalAnilistId : undefined);
 
   return {
     ...incoming,
@@ -3147,17 +3154,30 @@ function resolveAnimeRelationRoot(
   if (show.mediaType !== "anime") {
     return undefined;
   }
-  if (typeof incomingRootAnilistId === "number") {
+  if (
+    typeof incomingRootAnilistId === "number" &&
+    incomingRootAnilistId !== show.anilistId
+  ) {
     return incomingRootAnilistId;
   }
   if (
     typeof show.rootAnilistId === "number" &&
-    (show.rootAnilistId !== show.anilistId ||
-      typeof existingUserShow?.relationRootAnilistId !== "number")
+    show.rootAnilistId !== show.anilistId
   ) {
     return show.rootAnilistId;
   }
-  return existingUserShow?.relationRootAnilistId ?? show.rootAnilistId ?? show.anilistId;
+  if (
+    typeof existingUserShow?.relationRootAnilistId === "number" &&
+    existingUserShow.relationRootAnilistId !== show.anilistId
+  ) {
+    return existingUserShow.relationRootAnilistId;
+  }
+  return (
+    incomingRootAnilistId ??
+    existingUserShow?.relationRootAnilistId ??
+    show.rootAnilistId ??
+    show.anilistId
+  );
 }
 
 async function ensureShowRecordId(ctx: MutationCtx, args: ShowPayload) {
@@ -7752,7 +7772,9 @@ export const clearRelatedAnimeWatched = mutation({
       addUserShow(entry);
     }
 
-    const franchiseShowIds = new Set<Id<"shows">>([sourceShow._id]);
+    const franchiseShowsById = new Map<Id<"shows">, Doc<"shows">>([
+      [sourceShow._id, sourceShow],
+    ]);
     const franchiseShowsByRoot = await ctx.db
       .query("shows")
       .withIndex("by_rootAnilistId", (q) => q.eq("rootAnilistId", relationRootAnilistId))
@@ -7767,7 +7789,7 @@ export const clearRelatedAnimeWatched = mutation({
     }
     for (const candidate of franchiseShowsByRoot) {
       if (candidate.mediaType !== "anime") continue;
-      franchiseShowIds.add(candidate._id);
+      franchiseShowsById.set(candidate._id, candidate);
       if (typeof candidate.anilistId === "number") {
         coveredAnilistIds.add(candidate.anilistId);
       }
@@ -7790,25 +7812,43 @@ export const clearRelatedAnimeWatched = mutation({
       );
       for (const rows of extraRows) {
         for (const row of rows) {
-          if (row.mediaType === "anime") {
-            franchiseShowIds.add(row._id);
+          if (row.mediaType !== "anime") continue;
+          const ownedByOtherFranchise =
+            typeof row.rootAnilistId === "number" &&
+            row.rootAnilistId !== relationRootAnilistId &&
+            row.rootAnilistId !== row.anilistId;
+          if (!ownedByOtherFranchise) {
+            franchiseShowsById.set(row._id, row);
           }
         }
       }
     }
 
-    const missingShowIds = Array.from(franchiseShowIds).filter((id) => !seenShowIds.has(id));
-    if (missingShowIds.length > 0) {
-      const extraUserShows = await Promise.all(
-        missingShowIds.map((showId) =>
+    const missingShows = Array.from(franchiseShowsById.values()).filter(
+      (candidate) => !seenShowIds.has(candidate._id)
+    );
+    if (missingShows.length > 0) {
+      const extraUserShowBatches = await Promise.all(
+        missingShows.map((candidate) =>
           ctx.db
             .query("userShows")
-            .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
-            .unique()
+            .withIndex("by_user_show", (q) =>
+              q.eq("userId", userId).eq("showId", candidate._id)
+            )
+            .collect()
         )
       );
-      for (const entry of extraUserShows) {
-        addUserShow(entry);
+      for (let index = 0; index < missingShows.length; index++) {
+        const candidate = missingShows[index];
+        for (const entry of extraUserShowBatches[index]) {
+          const userOwnedByOtherFranchise =
+            typeof entry.relationRootAnilistId === "number" &&
+            entry.relationRootAnilistId !== relationRootAnilistId &&
+            entry.relationRootAnilistId !== candidate.anilistId;
+          if (!userOwnedByOtherFranchise) {
+            addUserShow(entry);
+          }
+        }
       }
     }
 
