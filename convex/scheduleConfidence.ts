@@ -1,4 +1,4 @@
-import { showRefreshVersion } from "./lib/showRefreshVersion";
+import { isTimedReleaseVersionCompatible, showRefreshVersion } from "./lib/showRefreshVersion";
 import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -2293,7 +2293,7 @@ export const publishTimedEpisode = internalMutation({
     const show = await ctx.db.get(showId);
     const now = Date.now();
     if (!show || !show.timedReleaseAt || show.timedReleaseAt !== episode.airTimestamp ||
-        show.timedReleaseAt > now || showRefreshVersion(show) !== version ||
+        show.timedReleaseAt > now || !isTimedReleaseVersionCompatible(show, version) ||
         show.releasedEpisodes == null || show.totalEpisodes == null ||
         show.releasedEpisodes >= show.totalEpisodes) return;
     const size = show.timedReleaseCount ?? 1;
@@ -2302,7 +2302,7 @@ export const publishTimedEpisode = internalMutation({
         (releasedEpisodes !== show.totalEpisodes || episode.episodeNumber !== size)) return;
     await applyDeltas(ctx, {
       runId: "airtime", generatedAt: now, deltas: [{
-        showId, expectedShowVersion: version, canonicalKey: "tmdb:tv:" + show.tmdbId,
+        showId, expectedShowVersion: showRefreshVersion(show), canonicalKey: "tmdb:tv:" + show.tmdbId,
         mediaType: "tv", title: show.title, matchConfidence: "direct_id",
         providerIds: { tmdbId: show.tmdbId, tvmazeId: show.tvmazeId },
         releasedEpisodes, totalEpisodes: show.totalEpisodes,

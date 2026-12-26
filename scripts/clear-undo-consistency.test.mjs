@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearRelatedAnimeWatched, removeFromWatchlist, undoRemoveFromWatchlist } from "../convex/shows.ts";
+import {
+  addToWatchlist,
+  clearRelatedAnimeWatched,
+  removeFromWatchlist,
+  toggleEpisodeWatched,
+  undoRemoveFromWatchlist,
+  setWatchlistStatus,
+} from "../convex/shows.ts";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges.ts";
 import { clearUntilDone } from "../lib/clear-until-done.ts";
 import { database } from "./convex-test-db.mjs";
@@ -175,4 +182,123 @@ test("Undo with zero drift still recreates the feed projection and marks stats s
   assert.equal(await undoRemoveFromWatchlist._handler(ctx, { show }), true);
   assertConsistent(ctx, "first", 0, "plan_to_watch");
   assert.equal(typeof ctx.tables.userStats[0].staleAt, "number");
+});
+
+test("pausing a sequel without rootAnilistId preserves franchise root and clears all watched episodes", async () => {
+  const ctx = library(["orig", "completed", 1], ["sequel", "watching", 1]);
+  const sequelPayload = {
+    title: "sequel", mediaType: "anime", anilistId: 2,
+    totalEpisodes: 3000, releasedEpisodes: 3000, totalSeasons: 1, lastUpdated: 2,
+  };
+  await setWatchlistStatus._handler(ctx, { show: sequelPayload, status: "paused" });
+
+  const sequelRow = ctx.tables.userShows.find(row => row.showId === "sequel");
+  assert.equal(sequelRow.relationRootAnilistId, 1);
+  assert.equal(sequelRow.status, "paused");
+
+  assert.deepEqual(await clear(ctx), { removedCount: 2, showsCleared: 2, hitCap: false });
+  assertConsistent(ctx, "orig", 0, "plan_to_watch");
+  assertConsistent(ctx, "sequel", 0, "paused");
+  assert.deepEqual(ctx.tables.watchedEpisodes.map(row => row._id), ["theirs"]);
+});
+
+test("removing a sequel and re-adding it via episode tap keeps franchise membership for clear", async () => {
+  const ctx = library(["orig", "completed", 1], ["sequel", "watching", 1]);
+  const sequelPayload = {
+    title: "sequel", mediaType: "anime", anilistId: 2,
+    totalEpisodes: 3000, releasedEpisodes: 3000, totalSeasons: 1, lastUpdated: 2,
+  };
+  await removeFromWatchlist._handler(ctx, { show: { title: "sequel", mediaType: "anime", anilistId: 2 } });
+  await toggleEpisodeWatched._handler(ctx, {
+    show: sequelPayload, season: 1, episode: 1, runtime: RUNTIME, action: "toggle",
+  });
+
+  const sequelRow = ctx.tables.userShows.find(row => row.showId === "sequel");
+  assert.equal(sequelRow.relationRootAnilistId, 1);
+
+  assert.deepEqual(await clear(ctx), { removedCount: 2, showsCleared: 2, hitCap: false });
+  assertConsistent(ctx, "orig", 0, "plan_to_watch");
+  assertConsistent(ctx, "sequel", 0, "plan_to_watch");
+});
+
+test("addToWatchlist on an existing sequel preserves its canonical franchise root", async () => {
+  const ctx = library(["orig", "watching", 1], ["sequel", "paused", 1]);
+  await addToWatchlist._handler(ctx, {
+    title: "sequel", mediaType: "anime", anilistId: 2,
+    totalEpisodes: 3000, releasedEpisodes: 3000, totalSeasons: 1, lastUpdated: 2,
+  });
+  const sequelRow = ctx.tables.userShows.find(row => row.showId === "sequel");
+  assert.equal(sequelRow.relationRootAnilistId, 1);
+});
+
+test("clearRelatedAnimeWatched still clears legacy drifted sequels and franchises above 30 titles", async () => {
+  const entries = Array.from({ length: 32 }, (_, i) => [
+    `entry-${i + 1}`,
+    i === 1 ? "paused" : "watching",
+    1,
+    i === 1 ? { relationRootAnilistId: 2 } : i === 2 ? { relationRootAnilistId: undefined } : {},
+  ]);
+  const ctx = library(...entries);
+  const result = await clear(ctx);
+  assert.deepEqual(result, { removedCount: 32, showsCleared: 32, hitCap: false });
+  for (let i = 0; i < 32; i++) {
+    assertConsistent(ctx, `entry-${i + 1}`, 0, i === 1 ? "paused" : "plan_to_watch");
+  }
+  assert.deepEqual(ctx.tables.watchedEpisodes.map(row => row._id), ["theirs"]);
+});
+
+test("clearRelatedAnimeWatched never clears a related title owned by a different franchise", async () => {
+  const ctx = library(["orig", "completed", 1], ["sequel", "paused", 1, { relationRootAnilistId: 2 }]);
+  ctx.tables.shows[0].relatedAnilistIds = [1, 2, 200, 201];
+  ctx.tables.shows.push(
+    {
+      _id: "other-canonical", _creationTime: 10, title: "Other Canonical", mediaType: "anime",
+      anilistId: 200, rootAnilistId: 300, status: "returning", totalEpisodes: 12, releasedEpisodes: 12,
+      totalSeasons: 1, lastUpdated: 1,
+    },
+    {
+      _id: "other-user-root", _creationTime: 11, title: "Other User Root", mediaType: "anime",
+      anilistId: 201, rootAnilistId: undefined, status: "returning", totalEpisodes: 12, releasedEpisodes: 12,
+      totalSeasons: 1, lastUpdated: 1,
+    },
+  );
+  ctx.tables.userShows.push(
+    {
+      _id: "us-other-canonical", _creationTime: 10, userId: "u", showId: "other-canonical",
+      status: "watching", relationRootAnilistId: 300, addedAt: 1, statusChangedAt: 1,
+      watchedEpisodesCount: 2, watchedTotalCount: 2, watchedRuntimeMinutes: 2 * RUNTIME,
+      watchedEpisodeRanges: buildWatchedEpisodeRanges(episodes("other-canonical", 2)),
+    },
+    {
+      _id: "us-other-user-root", _creationTime: 11, userId: "u", showId: "other-user-root",
+      status: "watching", relationRootAnilistId: 300, addedAt: 1, statusChangedAt: 1,
+      watchedEpisodesCount: 2, watchedTotalCount: 2, watchedRuntimeMinutes: 2 * RUNTIME,
+      watchedEpisodeRanges: buildWatchedEpisodeRanges(episodes("other-user-root", 2)),
+    },
+  );
+  ctx.tables.watchedEpisodes.push(
+    ...episodes("other-canonical", 2),
+    ...episodes("other-user-root", 2),
+  );
+
+  assert.deepEqual(await clear(ctx), { removedCount: 2, showsCleared: 2, hitCap: false });
+  assertConsistent(ctx, "orig", 0, "plan_to_watch");
+  assertConsistent(ctx, "sequel", 0, "paused");
+  assert.equal(ctx.tables.watchedEpisodes.filter(r => r.showId === "other-canonical").length, 2);
+  assert.equal(ctx.tables.watchedEpisodes.filter(r => r.showId === "other-user-root").length, 2);
+  assert.equal(ctx.tables.userShows.find(r => r.showId === "other-canonical").watchedEpisodesCount, 2);
+  assert.equal(ctx.tables.userShows.find(r => r.showId === "other-user-root").watchedEpisodesCount, 2);
+});
+
+test("explicit self-root from a stale client cannot overwrite a sequel's canonical franchise root", async () => {
+  const ctx = library(["orig", "completed", 1], ["sequel", "watching", 1]);
+  const staleSequelPayload = {
+    title: "sequel", mediaType: "anime", anilistId: 2, rootAnilistId: 2,
+    totalEpisodes: 3000, releasedEpisodes: 3000, totalSeasons: 1, lastUpdated: 2,
+  };
+  await setWatchlistStatus._handler(ctx, { show: staleSequelPayload, status: "paused" });
+  await addToWatchlist._handler(ctx, staleSequelPayload);
+
+  assert.equal(ctx.tables.shows.find(s => s._id === "sequel").rootAnilistId, 1);
+  assert.equal(ctx.tables.userShows.find(r => r.showId === "sequel").relationRootAnilistId, 1);
 });
