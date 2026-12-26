@@ -63,7 +63,7 @@ export function selectSharedCatalogue(db, candidates, now, startedAt) {
   const checkSplits = split && broadcast && broadcast.count >= 466 && sources.tmdb.totalEpisodes >= broadcast.count;
   if (broadcast && Number.isSafeInteger(broadcast.total) && broadcast.total >= broadcast.count &&
       broadcast.count <= (ceiling ?? Infinity) &&
-      candidates.every(({ item: v }) => v.watched_episodes_count <= broadcast.count + (checkSplits ? 6 : 0) &&
+      candidates.every(({ item: v }) => v.watched_episodes_count <= broadcast.count + (checkSplits ? 6 : broadcast.withdrawnFinale ? 1 : 0) &&
         (initialCorrection || broadcast.aligned.upcomingEpisodes?.length || fact.upcomingEpisodes.length ||
           v.watched_episodes_count + v.remaining_episodes <= broadcast.count))) {
     if (checkSplits) {

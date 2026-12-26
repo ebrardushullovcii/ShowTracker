@@ -1,3 +1,5 @@
+import { DEXTER_FINALE, isFinaleTitle } from "../lib/api/reviewed-tv.ts";
+
 // A cross-midnight network listing can be more than 24h after midnight on
 // TMDB's date. Only trust that date when TVMaze explicitly supplied it too.
 // Count the canonical episode's position, never TVMaze's historical extras.
@@ -142,7 +144,105 @@ function announcedPremiere(show, rows, sources, catalogue, fact, prior, startedA
   return { count, total: 14, aligned: { timedReleaseAt: aired ? undefined : e.air_timestamp } };
 }
 
+// Keep the two original listings untouched. Only publish the streaming
+// slot while both fresh episode identities and the Friday still agree.
+function streamingFinale(show, rows, sources, catalogue, fact, prior, startedAt, now) {
+  const d = DEXTER_FINALE;
+  if (show.media_type !== "tv" || show.tmdb_id !== d.tmdbId || show.tvmaze_id !== d.tvmazeId ||
+      show.imdb_id !== d.imdbId || !sources.tmdb?.dexterFinale || !sources.tvmaze?.dexterFinale ||
+      catalogue?.providerShowId !== "tmdb:tv:" + d.tmdbId || !catalogue.exactSeasonNumbers?.includes(2) ||
+      catalogue.seasonEpisodeCounts?.length !== 2 ||
+      catalogue.seasonEpisodeCounts.some((s, i) => s.seasonNumber !== i + 1 || s.episodeCount !== 10) ||
+      show.total_episodes !== 20 || (prior !== 19 && prior !== 20) ||
+      (prior === 20 && now < d.at) || ![19, 20].includes(sources.tvmaze.releasedEpisodes) ||
+      rows.some(r => r.season_number > 2 || r.episode_number > 10)) return null;
+  const pair = rows.filter(r => r.season_number === 2 && r.episode_number === 10);
+  const t = pair.find(r => r.source_provider === "tmdb" && r.provider_show_id === catalogue.providerShowId);
+  const v = pair.find(r => r.source_provider === "tvmaze" && r.provider_show_id === "tvmaze:" + d.tvmazeId);
+  if (pair.length !== 2 || !t || !v || t.inserted_at !== v.inserted_at ||
+      pair.some(r => !isFinaleTitle(r.name) || r.inserted_at < startedAt || r.imdb_id !== d.imdbId ||
+        Date.parse(r.air_date) !== r.air_timestamp) ||
+      ![d.broadcastDay, d.streamingDay].includes(t.air_date) ||
+      v.air_date.slice(0, 10) !== d.streamingDay ||
+      ![d.at, Date.parse(d.streamingDay + "T12:00:00Z")].includes(v.air_timestamp)) return null;
+  const released = now >= d.at;
+  const episode = { seasonNumber: 2, episodeNumber: 10, name: d.name,
+    airTimestamp: d.at, airDate: new Date(d.at).toISOString() };
+  const early = fact.latestReleased?.seasonNumber === 2 && fact.latestReleased.episodeNumber === 10;
+  return { count: released ? 20 : 19, total: 20, aligned: {
+    latestReleased: released ? episode : early ? undefined : fact.latestReleased,
+    upcomingEpisodes: released ? [] : [episode], nextScheduled: released ? undefined : episode,
+    timedReleaseAt: !released && d.at - now <= day ? d.at : undefined,
+  } };
+}
+
+// A viewer who already watched the stream must not pin the Friday
+// listing for everyone else. A fresh primary listing can retire it
+// without deleting or inferring anything about that viewer's history.
+function withdrawnFinale(show, rows, sources, catalogue, prior, startedAt, now) {
+  const d = DEXTER_FINALE;
+  if (show.tmdb_id !== d.tmdbId || show.tvmaze_id !== d.tvmazeId || show.imdb_id !== d.imdbId ||
+      show.media_type !== "tv" || show.total_episodes !== 20 || (prior !== 19 && prior !== 20) ||
+      ![19, 20].includes(sources.tmdb?.releasedEpisodes) ||
+      rows.some(r => r.season_number > 2 || (r.season_number === 2 && r.episode_number > 10)) ||
+      catalogue?.providerShowId !== "tmdb:tv:" + d.tmdbId || !catalogue.exactSeasonNumbers?.includes(2) ||
+      catalogue.seasonEpisodeCounts?.length !== 2 ||
+      catalogue.seasonEpisodeCounts.some((s, i) => s.seasonNumber !== i + 1 || s.episodeCount !== 10)) return null;
+  const primary = rows.filter(r => r.source_provider === "tmdb" && r.provider_show_id === catalogue.providerShowId &&
+    r.season_number === 2 && r.episode_number === 10 && r.imdb_id === d.imdbId && r.inserted_at >= startedAt);
+  const [e] = primary;
+  if (primary.length !== 1 || e.air_timestamp !== Date.parse(e.air_date) ||
+      e.air_date < d.broadcastDay || !/^\d{4}-\d{2}-\d{2}$/.test(e.air_date)) return null;
+  if (sources.tmdb.releasedEpisodes !== (e.air_timestamp <= now ? 20 : 19)) return null;
+
+  // Resolve the replacement independently of viewer progress, including
+  // the first import on its broadcast day. Only the matching day's clock
+  // can refine a date. A different day's noon placeholder cannot.
+  const network = rows.filter(r => r.source_provider === "tvmaze" && r.provider_show_id === "tvmaze:" + d.tvmazeId &&
+    r.season_number === 2 && r.episode_number === 10);
+  const [v] = network;
+  const sameStory = isFinaleTitle(e.name) && isFinaleTitle(v?.name);
+  const fresh = network.length === 1 && v.inserted_at === e.inserted_at && v.imdb_id === d.imdbId &&
+    (sameStory || (v.name === e.name && !generic(e.name))) && Date.parse(v.air_date) === v.air_timestamp &&
+    /T.*(?:Z|[+-]\d\d:\d\d)$/.test(v.air_date);
+  // Beyond the one reviewed hour, use the provider's own timestamp.
+  // Follow a changed Friday only when the two original episode IDs,
+  // Friday stream and corresponding Sunday broadcast all still agree.
+  const stream = fresh && sameStory && sources.tmdb.finaleDay === e.air_date &&
+    sources.tvmaze?.finaleDay === v.air_date.slice(0, 10) &&
+    new Date(v.air_timestamp).getUTCDay() === 5 &&
+    Date.parse(sources.tvmaze.finaleDay) + 2 * day === e.air_timestamp &&
+    (sources.tvmaze.finaleTime === v.air_timestamp ||
+      (sources.tvmaze.finaleDay > d.streamingDay && v.air_timestamp <= now));
+  const clock = fresh &&
+    // Keep an explicit broadcast clock in the calendar even when it
+    // is too early to arm the timer. Resolve the next broadcast day
+    // before the first local midnight, including a placeholder hour.
+    (sources.tvmaze?.finaleTime === v.air_timestamp || e.air_timestamp <= now + day) &&
+    v.air_timestamp >= e.air_timestamp &&
+    v.air_timestamp < e.air_timestamp + 30 * 3600000 &&
+    (v.air_date.slice(0, 10) === e.air_date || sources.tvmaze?.rollovers?.some(
+      ([season, number, day, time]) => season === 2 && number === 10 && day === e.air_date && time === v.air_date));
+  const selected = clock || stream ? v : e;
+  const episode = { seasonNumber: 2, episodeNumber: 10, name: sameStory ? d.name : e.name,
+    airTimestamp: selected.air_timestamp, airDate: selected.air_date };
+  const aired = selected.air_timestamp <= now;
+  return { count: aired ? 20 : 19, total: 20, withdrawnFinale: !aired, aligned: {
+    // Only a fresh, matched replacement may shorten a previous date-only
+    // hold. A primary date or a stale timestamp alone is insufficient.
+    ...(clock && sources.tvmaze && sameStory && { verifiedFinaleClock: true }),
+    ...(stream && { streamingBroadcastDay: e.air_date }),
+    latestReleased: aired ? episode : undefined, nextScheduled: aired ? undefined : episode,
+    upcomingEpisodes: aired ? [] : [episode],
+    timedReleaseAt: (clock || stream) && !aired && selected.air_timestamp - now <= day ? selected.air_timestamp : undefined,
+  } };
+}
+
 export function broadcastRelease(show, rows, sources, catalogue, fact, prior, startedAt, now, previous, initialCorrection = false) {
+  const streaming = streamingFinale(show, rows, sources, catalogue, fact, prior, startedAt, now);
+  if (streaming) return streaming;
+  const retired = withdrawnFinale(show, rows, sources, catalogue, prior, startedAt, now);
+  if (retired) return retired;
   // The stored lifecycle may predate a revival. Use a fresh direct match
   // for this timing decision, without rewriting a viewer's status.
   const returning = show.show_status === "returning" ||

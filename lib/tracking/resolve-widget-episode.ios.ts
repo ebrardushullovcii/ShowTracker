@@ -52,7 +52,7 @@ export async function resolveWidgetEpisodes(
       if (season.episode_count && Array.from({ length: season.episode_count }, (_, index) => index + 1)
         .every((number) => watched.has(`${season.season_number}:${number}`))) continue;
       const seasonDetails = await getTmdbSeasonDetails(lookup.tmdbId, season.season_number);
-      nextInSeason(normalizeTmdbSeason(seasonDetails).episodes ?? [], watched);
+      nextInSeason(normalizeTmdbSeason(seasonDetails, lookup.tmdbId).episodes ?? [], watched);
       if (next.length >= maxEpisodes) break;
     }
   }

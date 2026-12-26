@@ -1,7 +1,8 @@
 import { enrolledViewer, readConflict, waitingForDeferredWatches } from "./lib/futureWatch";
 import { showRefreshVersion } from "./lib/showRefreshVersion";
 import { activePostponements, requireReleasedEpisodes, detailAirtimes, earlyCreditThreshold, effectiveEarlyAt, pendingAirtimes, pendingEpisodeKeys, releasedWatchCount, timedSlots,
-  restoreReleasedSlots, retimeEarlyWatches, retractSlots, undidReleasedWatch, watchedAliases } from "./lib/detailAirtimes";
+  hasStreamingFinale, LAST_LOCAL_MIDNIGHT_MS, mayBulkUnwatch, restoreReleasedSlots, retimeEarlyWatches, retractSlots, undidReleasedWatch, watchedAliases } from "./lib/detailAirtimes";
+import { DEXTER_FINALE, isHistoricalCatalogue, matchesDexterFinaleSeason, matchesDexterFinaleSummary, reviewedUndatedEpisodes } from "../lib/api/reviewed-tv";
 import { hasReviewedGap, isReviewedSeries, needsSplitReview } from "../lib/tracking/reviewed-splits";
 import { hasReleaseSinceAutoPause, INACTIVITY_THRESHOLD_DAYS } from "../lib/tracking/auto-pause";
 import { action, mutation, query } from "./lib/approvedFunctions";
@@ -86,9 +87,11 @@ type DatedBatch = { season: number; size: number; date: number };
 
 async function getTmdbReleasedEpisodeCountFromSeasonDetails(
   tmdbId: number,
-  seasons?: { season_number: number }[],
+  seasons?: { season_number: number; episode_count?: number }[],
   scheduledAt?: number,
   postponed?: Doc<"shows">["postponedEpisodes"],
+  verifiedTotal?: number,
+  broadcastDay?: string,
 ) {
   const seasonNumbers = (seasons ?? [])
     .map((season) => season.season_number)
@@ -96,6 +99,10 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
     .sort((a, b) => a - b);
 
   if (!seasonNumbers.length || seasonNumbers.length > 40) {
+    return null;
+  }
+  if (verifiedTotal !== undefined && (new Set(seasonNumbers).size !== seasonNumbers.length ||
+      seasons?.reduce((count, row) => row.season_number > 0 ? count + (row.episode_count ?? 0) : count, 0) !== verifiedTotal)) {
     return null;
   }
 
@@ -106,9 +113,20 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
   let latestBatch: DatedBatch | undefined;
   const laterDates: DatedEpisode[] = [];
   const recentDates: DatedEpisode[] = [];
+  let streamingFinale = false;
 
   for (const seasonNumber of seasonNumbers) {
     const season = await getTmdbSeasonDetails(tmdbId, seasonNumber);
+    if (verifiedTotal !== undefined &&
+        (season.season_number !== seasonNumber ||
+          season.episodes?.length !== seasons?.find(s => s.season_number === seasonNumber)?.episode_count)) return null;
+    // Count only reviewed historical gaps. They have no release timestamp
+    // and cannot become an upcoming, latest or timed episode.
+    if (season.season_number === seasonNumber) {
+      releasedEpisodes += reviewedUndatedEpisodes(tmdbId, season)?.size ?? 0;
+    }
+    if (tmdbId === DEXTER_FINALE.tmdbId &&
+        matchesDexterFinaleSeason(tmdbId, season, broadcastDay)) streamingFinale = true;
     const episodes = season.episodes ?? [];
     if (seasonNumber === seasonNumbers[seasonNumbers.length - 1] && episodes.length > 1 &&
         episodes.every((e, i) => e.season_number === seasonNumber && e.episode_number === i + 1 &&
@@ -142,6 +160,7 @@ async function getTmdbReleasedEpisodeCountFromSeasonDetails(
   }
 
   return { releasedEpisodes, latestReleaseAt, latestSingle, latestBatch,
+    ...(tmdbId === DEXTER_FINALE.tmdbId && { streamingFinale }),
     recentDates: recentDates.length ? recentDates : undefined,
     laterDates: laterDates.length ? laterDates : undefined };
 }
@@ -2701,15 +2720,29 @@ async function refreshUserShowTrackingAggregatesForDoc(
       (!userShow.autoPausedAt || aggregates.watchedEpisodesCount > 0)));
   const deriveStatus = (options.deriveStatus ?? true) && !preserveChoice;
   const now = Date.now();
+  // A date-only episode can already be watched locally while the shared
+  // catalogue still ends at E9. Credit it only against its own position,
+  // never against an earlier gap. The original watch remains unchanged.
+  const localFinale = show.mediaType === "tv" && show.tmdbId === DEXTER_FINALE.tmdbId &&
+    show.tvmazeId === DEXTER_FINALE.tvmazeId && show.imdbId === DEXTER_FINALE.imdbId &&
+    show.releasedEpisodes === 19 && show.totalEpisodes === 20
+    ? show.postponedEpisodes?.find(p => p.season === 2 && p.episode === 10 &&
+      p.date >= Date.parse(DEXTER_FINALE.broadcastDay) && p.date % 86400000 === 0) : undefined;
   const early = watchedEpisodes.flatMap(e => {
     const at = effectiveEarlyAt(e, userShow);
+    if (at === undefined && localFinale && e.season === 2 && e.episode === 10) {
+      return [{ season: 2, episode: 10, at: localFinale.date, position: 20, dateOnly: true as const }];
+    }
     const prior = userShow.earlyWatches?.find(w => w.season === e.season && w.episode === e.episode);
     const position = prior ? prior.position : e.earlyPosition;
     // Remember an earlier corrected airtime through the original timestamp.
     // A subsequent rewatch must not put it back on the old clock.
-    return at !== undefined && Math.max(at, e.confirmedEarlyAt ?? 0) > now &&
-      isWatchedEpisodeWithinKnownShowBounds(show, e)
-      ? [{ season: e.season, episode: e.episode, at, ...(position && { position }) }] : [];
+    if (at === undefined || !isWatchedEpisodeWithinKnownShowBounds(show, e)) return [];
+    const until = at + (prior?.dateOnly ? LAST_LOCAL_MIDNIGHT_MS : 0);
+    const unreleased = prior?.dateOnly && position && position > (show.releasedEpisodes ?? 0);
+    return unreleased || Math.max(until, e.confirmedEarlyAt ?? 0) > now
+      ? [{ season: e.season, episode: e.episode, at, ...(position && { position }),
+          ...(prior?.dateOnly && { dateOnly: true as const }) }] : [];
   });
   const watchedEpisodeRanges = buildWatchedEpisodeRanges(watchedEpisodes);
   const patch: Partial<Doc<"userShows">> = {
@@ -3280,7 +3313,7 @@ async function ensureShowRecordId(ctx: MutationCtx, args: ShowPayload) {
 async function fetchLatestNormalizedShowForExistingShow(
   show: Doc<"shows">
 ): Promise<(NormalizedShow & { latestReleaseAt?: number; latestSingle?: DatedEpisode;
-    latestBatch?: DatedBatch; recentDates?: DatedEpisode[]; laterDates?: DatedEpisode[] }) | null> {
+    latestBatch?: DatedBatch; recentDates?: DatedEpisode[]; laterDates?: DatedEpisode[]; streamingFinale?: boolean }) | null> {
   if (show.mediaType === "anime") {
     if (typeof show.anilistId === "number") {
       try {
@@ -3317,12 +3350,16 @@ async function fetchLatestNormalizedShowForExistingShow(
       try {
         const releasedFromSeasons =
           await getTmdbReleasedEpisodeCountFromSeasonDetails(show.tmdbId, details.seasons, show.timedReleaseAt,
-            activePostponements(show));
+            activePostponements(show), isHistoricalCatalogue(show) && isHistoricalCatalogue(normalized)
+              ? show.totalEpisodes : undefined, show.streamingRelease?.broadcastDay);
         if (releasedFromSeasons) {
           const totalEpisodes = Math.max(
             normalized.totalEpisodes ?? 0,
             releasedFromSeasons.releasedEpisodes
           );
+          if (releasedFromSeasons.streamingFinale && !matchesDexterFinaleSummary(details, show.streamingRelease?.broadcastDay)) {
+            releasedFromSeasons.streamingFinale = false;
+          }
           return {
             ...normalized,
             totalEpisodes: totalEpisodes > 0 ? totalEpisodes : normalized.totalEpisodes,
@@ -3335,6 +3372,9 @@ async function fetchLatestNormalizedShowForExistingShow(
           error,
         });
       }
+      // The summary alone omits the undated tail. Do not replace a
+      // verified count with it on a failed or empty season lookup.
+      if (isHistoricalCatalogue(show) && show.releasedEpisodes != null) return null;
     }
 
     return normalized;
@@ -4456,6 +4496,7 @@ export const upsertShowByInternalId = internalMutation({
     latestBatch: v.optional(v.object({ season: v.number(), size: v.number(), date: v.number() })),
     laterDates: v.optional(v.array(v.object({ season: v.number(), episode: v.number(), date: v.number() }))),
     recentDates: v.optional(v.array(v.object({ season: v.number(), episode: v.number(), date: v.number() }))),
+    streamingFinale: v.optional(v.boolean()),
     show: v.object(showInput),
   },
   handler: async (ctx, args) => {
@@ -4467,6 +4508,16 @@ export const upsertShowByInternalId = internalMutation({
     if (showRefreshVersion(existing) !== args.expectedVersion) {
       return null;
     }
+    // The known Sunday broadcast isn't a postponement of Friday's stream.
+    // A fresh change before airtime can retract an armed slot below.
+    // After publication only the shared worker can retract the calendar,
+    // the count and every viewer's effective credit together.
+    if (args.show.tmdbId === DEXTER_FINALE.tmdbId &&
+        ((args.streamingFinale && args.show.totalEpisodes === 20 && args.show.totalSeasons === 2 &&
+          existing.timedReleaseAt === (existing.streamingRelease?.at ?? DEXTER_FINALE.at)) ||
+          (Date.now() >= (existing.streamingRelease?.at ?? DEXTER_FINALE.at) && existing.releasedEpisodes === 20 &&
+           (args.show.releasedEpisodes ?? 0) < 20)) &&
+        await hasStreamingFinale(ctx, existing)) return null;
     // Only the shared import has both providers' historical season sizes.
     // Switching the original 472-episode snapshot to the combined listing
     // here would temporarily count five split marks toward the new season.
@@ -4745,6 +4796,7 @@ async function refreshShowMetadataAndRepairTracking(
     latestBatch: latest.latestBatch,
     laterDates: latest.laterDates,
     recentDates: latest.recentDates,
+    streamingFinale: latest.streamingFinale,
     show: buildShowPayloadFromNormalized(latest, {
       tvdbId: latest.tvdbId ?? show.tvdbId,
     }),
@@ -4775,7 +4827,7 @@ async function refreshShowMetadataAndRepairTracking(
   }
 
   const resumeSummary: { resumed: number } =
-    releasedEpisodeCountIncreased
+    releasedEpisodeCountIncreased && !isHistoricalCatalogue(latest, latest.latestReleaseAt)
       ? await ctx.runAction(internal.shows.runResumeCompletedUserShowsForNewReleasedEpisodes, {
           showId: refreshedShowId,
           releasedEpisodeCount,
@@ -7209,6 +7261,7 @@ export const importTrackedShows = mutation({
 
 export const toggleEpisodeWatched = mutation({
   args: {
+    timeZone: v.optional(v.string()),
     show: v.object(showInput),
     season: v.number(),
     episode: v.number(),
@@ -7258,7 +7311,7 @@ export const toggleEpisodeWatched = mutation({
       if (tracked) position = earlyCreditThreshold(tracked, args.season, args.episode, args.confirmedEarlyAt,
         schedule.slots, args.confirmedSeasonSizes, args.confirmedDatedEpisodes);
     } else if (!existingEpisode) {
-      await requireReleasedEpisodes(ctx, stored, userShow, [args]);
+      await requireReleasedEpisodes(ctx, stored, userShow, [args], undefined, args.timeZone);
     }
 
     if (!userShow) {
@@ -7415,6 +7468,7 @@ export const toggleEpisodeWatched = mutation({
 
 export const batchRewatchEpisodes = mutation({
   args: {
+    timeZone: v.optional(v.string()),
     show: v.object(showInput),
     episodes: v.array(
       v.object({
@@ -7434,7 +7488,7 @@ export const batchRewatchEpisodes = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
 
-    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes);
+    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes, undefined, args.timeZone);
     if (!userShow) {
       const relationRootAnilistId = resolveAnimeRelationRoot(
         show,
@@ -7635,6 +7689,7 @@ export const markWatchlistWidgetEpisode = internalMutation({
 
 export const batchMarkEpisodesWatched = mutation({
   args: {
+    timeZone: v.optional(v.string()),
     show: v.object(showInput),
     episodes: v.array(
       v.object({
@@ -7654,7 +7709,7 @@ export const batchMarkEpisodesWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
 
-    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes);
+    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes, undefined, args.timeZone);
     if (!userShow) {
       const relationRootAnilistId = resolveAnimeRelationRoot(
         show,
@@ -7809,6 +7864,7 @@ export const batchMarkEpisodesWatched = mutation({
 
 export const markSeasonWatched = mutation({
   args: {
+    timeZone: v.optional(v.string()),
     show: v.object(showInput),
     season: v.number(),
     episodes: v.array(
@@ -7828,7 +7884,7 @@ export const markSeasonWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
 
-    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes, args.season);
+    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes, args.season, args.timeZone);
     if (!userShow) {
       const relationRootAnilistId = resolveAnimeRelationRoot(
         show,
@@ -7960,14 +8016,26 @@ export const markSeasonWatched = mutation({
 
 // Before airtime, only an explicit single-episode action may undo an early
 // watch. Bulk actions operate on the released episodes the viewer was shown.
-function mayBulkUnwatch(entry: Doc<"watchedEpisodes">, viewer: Doc<"userShows"> | null) {
-  return (effectiveEarlyAt(entry, viewer) ?? 0) <= Date.now();
+const bulkRemovalArgs = {
+  timeZone: v.optional(v.string()),
+  keepEpisodeKeys: v.optional(v.array(v.string())),
+};
+
+function bulkRemovalFilter(
+  viewer: Doc<"userShows"> | null,
+  { timeZone, keepEpisodeKeys }: { timeZone?: string; keepEpisodeKeys?: string[] },
+) {
+  // A client can narrow what is cleared, never override a server hold.
+  const keep = keepEpisodeKeys && new Set(keepEpisodeKeys);
+  return (entry: Doc<"watchedEpisodes">) =>
+    !keep?.has(entry.season + ":" + entry.episode) && mayBulkUnwatch(entry, viewer, timeZone);
 }
 
 export const unmarkSeasonWatched = mutation({
   args: {
     show: v.object(showInput),
     season: v.number(),
+    ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
@@ -7983,7 +8051,8 @@ export const unmarkSeasonWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .collect();
 
-    const seasonEpisodes = watchedEpisodes.filter((entry) => entry.season === args.season && mayBulkUnwatch(entry, userShow));
+    const eligible = bulkRemovalFilter(userShow, args);
+    const seasonEpisodes = watchedEpisodes.filter(entry => entry.season === args.season && eligible(entry));
 
     let removedCount = 0;
     for (const entry of seasonEpisodes) {
@@ -8018,10 +8087,12 @@ export const unmarkEpisodesWatchedFrom = mutation({
     show: v.object(showInput),
     season: v.number(),
     episode: v.number(),
+    confirmedCount: v.optional(v.number()),
+    ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
 
     const userShow = await ctx.db
       .query("userShows")
@@ -8034,13 +8105,16 @@ export const unmarkEpisodesWatchedFrom = mutation({
       .collect();
 
     const anchor = { season: args.season, episode: args.episode };
-    const removed: Doc<"watchedEpisodes">[] = [];
-    for (const entry of watchedEpisodes) {
-      if (isEpisodeAtOrAfter(entry, anchor) && mayBulkUnwatch(entry, userShow)) {
-        await ctx.db.delete(entry._id);
-        removed.push(entry);
-      }
+    const eligible = bulkRemovalFilter(userShow, args);
+    // The confirmation uses the visible, distinct positions returned by
+    // getWatchedSeasonProgress. Leave hidden legacy imports untouched.
+    const removed = watchedEpisodes.filter(entry => isEpisodeAtOrAfter(entry, anchor) && eligible(entry) &&
+      (args.confirmedCount === undefined || args.season === 0 || isWatchedEpisodeWithinKnownShowBounds(show, entry)));
+    const positions = new Set(removed.map(e => e.season + ":" + e.episode));
+    if (args.confirmedCount !== undefined && positions.size > args.confirmedCount) {
+      throw new ConvexError("WATCH_RANGE_CHANGED");
     }
+    for (const entry of removed) await ctx.db.delete(entry._id);
 
     if (userShow && removed.length > 0 && userShow.status === "completed") {
       await ctx.db.patch(userShow._id, {
@@ -8053,7 +8127,7 @@ export const unmarkEpisodesWatchedFrom = mutation({
     const refreshed = await refreshUserShowTrackingAggregates(ctx, userId, showId, { beforeEdit: userShow, removed });
 
     return {
-      removedCount: removed.length,
+      removedCount: args.confirmedCount === undefined ? removed.length : positions.size,
       watchedEpisodes: refreshed?.watchedEpisodesCount ?? 0,
       status: refreshed?.status,
     };
@@ -8063,6 +8137,7 @@ export const unmarkEpisodesWatchedFrom = mutation({
 export const clearShowWatched = mutation({
   args: {
     show: v.object(showInput),
+    ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
@@ -8078,7 +8153,7 @@ export const clearShowWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .collect();
 
-    const eligible = watchedEpisodes.filter(entry => mayBulkUnwatch(entry, userShow));
+    const eligible = watchedEpisodes.filter(bulkRemovalFilter(userShow, args));
     for (const entry of eligible) {
       await ctx.db.delete(entry._id);
     }
@@ -9129,7 +9204,9 @@ export const backfillUserShowTrackingAggregatesBatch = internalMutation({
           userShow,
         );
 
-        if (nextStatus !== userShow.status) {
+        // Rebuilding counts after a metadata repair is not a viewer edit.
+        if (nextStatus !== userShow.status &&
+            !(userShow.status === "completed" && isHistoricalCatalogue(show))) {
           patch.status = nextStatus;
           patch.statusChangedAt = Date.now();
           patch.completedAt = nextStatus === "completed" ? Date.now() : undefined;

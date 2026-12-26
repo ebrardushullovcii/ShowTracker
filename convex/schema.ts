@@ -190,6 +190,9 @@ export default defineSchema({
     .index("by_user_root", ["userId", "relationRootAnilistId"]),
   shows: defineTable({
     confirmedRelease: v.optional(v.object(confirmedReleaseFields)),
+    // A verified Friday time supplied by the listing instead of the
+    // reported hour. Always recheck the corresponding calendar entry.
+    streamingRelease: v.optional(v.object({ at: v.number(), broadcastDay: v.string() })),
     timedReleaseAt: v.optional(v.number()),
     timedReleaseCount: v.optional(v.number()),
     // A withdrawn slot is gone from Schedule. Stale screens still need
@@ -262,6 +265,9 @@ export default defineSchema({
     watchedEpisodeRanges: v.optional(v.string()),
     earlyWatches: v.optional(v.array(v.object({
       season: v.number(), episode: v.number(), at: v.number(), position: v.optional(v.number()),
+      // A postponed calendar day has no verified time. Protect bulk
+      // removal through the start of that day on the viewer's device.
+      dateOnly: v.optional(v.literal(true)),
     }))),
     // Imported second parts of combined episodes. Keep their history, while
     // counting each canonical checklist episode once for this viewer.

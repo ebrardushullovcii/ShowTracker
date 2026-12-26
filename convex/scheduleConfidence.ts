@@ -1,5 +1,6 @@
 import { isTimedReleaseVersionCompatible, showRefreshVersion } from "./lib/showRefreshVersion";
-import { pruneReversedPostponements, releasedWatchCount, timedSlots, watchedAliases } from "./lib/detailAirtimes";
+import { hasStreamingFinale, LAST_LOCAL_MIDNIGHT_MS, pruneReversedPostponements, releasedWatchCount, timedSlots, watchedAliases } from "./lib/detailAirtimes";
+import { DEXTER_FINALE, isHistoricalCatalogue } from "../lib/api/reviewed-tv";
 import { duplicateProgressKeys, hasAmbiguousSecondParts, isReviewedSeries, needsSplitReview } from "../lib/tracking/reviewed-splits";
 import { episodeAirtimeMs } from "../lib/tracking/watchlist-episode-timing";
 import { hasReleaseSinceAutoPause } from "../lib/tracking/auto-pause";
@@ -102,6 +103,8 @@ const scheduleCacheProviderPruneValidator = v.object({
 
 const releaseDeltaValidator = v.object({
   verifiedSplitHistory: v.optional(v.literal(true)),
+  verifiedFinaleClock: v.optional(v.literal(true)),
+  streamingBroadcastDay: v.optional(v.string()),
   timedReleaseAt: v.optional(v.number()),
   timedReleaseCount: v.optional(v.number()),
   expectedShowVersion: v.optional(v.string()),
@@ -2333,6 +2336,9 @@ export const publishTimedEpisode = internalMutation({
         show.releasedEpisodes == null || show.totalEpisodes == null ||
         show.releasedEpisodes >= show.totalEpisodes) return;
     const size = show.timedReleaseCount ?? 1;
+    if (show.tmdbId === DEXTER_FINALE.tmdbId && episode.seasonNumber === 2 && episode.episodeNumber === 10 &&
+        episode.airTimestamp === (show.streamingRelease?.at ?? DEXTER_FINALE.at) &&
+        !await hasStreamingFinale(ctx, show)) return;
     const releasedEpisodes = show.releasedEpisodes + size;
     let partial: Doc<"shows">["partialSeasonRelease"];
     if (show.timedReleaseCount !== undefined) {
@@ -2497,6 +2503,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
         }
       }
 
+      const previousCalendarWrites = result.scheduleCacheRowsUpdated;
       let scheduleCacheAlreadyMaintained = atAirtime;
       const previousBatch = show?.partialSeasonRelease;
       const showPatch: Partial<Doc<"shows">> = {};
@@ -2509,6 +2516,55 @@ async function applyDeltas(ctx: MutationCtx, args: {
         delta.showId === show._id && show.tmdbId && show.tvmazeId &&
         delta.providerIds.tmdbId === show.tmdbId && delta.providerIds.tvmazeId === show.tvmazeId &&
         (!show.imdbId || !delta.providerIds.imdbId || show.imdbId === delta.providerIds.imdbId);
+      // A retraction can arrive before the replacement day or on the day
+      // itself. The latter can still be tomorrow on the viewer's device.
+      const finale = directUpdate && show?.tmdbId === DEXTER_FINALE.tmdbId &&
+        show.imdbId === DEXTER_FINALE.imdbId && show.tvmazeId === DEXTER_FINALE.tvmazeId &&
+        (releasedEpisodes === 19 || releasedEpisodes === 20) && totalEpisodes === 20
+        ? [delta.nextScheduled, delta.latestReleased].find(e => e?.seasonNumber === 2 && e.episodeNumber === 10)
+        : undefined;
+      const finaleDay = finale?.airDate && /^\d{4}-\d{2}-\d{2}$/.test(finale.airDate) &&
+        finale.airDate >= DEXTER_FINALE.broadcastDay &&
+        Date.parse(finale.airDate) === finale.airTimestamp && finale.airTimestamp + LAST_LOCAL_MIDNIGHT_MS > Date.now()
+        ? finale.airTimestamp : undefined;
+      const finaleClock = finale && episodeAirtimeMs(finale.airDate) === finale.airTimestamp
+        ? finale.airTimestamp : undefined;
+      const broadcastDay = delta.streamingBroadcastDay;
+      const listedStream = broadcastDay && finaleClock && finale?.name === DEXTER_FINALE.name &&
+        /^\d{4}-\d{2}-\d{2}$/.test(broadcastDay) && broadcastDay >= DEXTER_FINALE.broadcastDay &&
+        new Date(finaleClock).getUTCDay() === 5 &&
+        new Date(finaleClock + 2 * 86400000).toISOString().slice(0, 10) === broadcastDay
+        ? { at: finaleClock, broadcastDay } : undefined;
+      const restoredStream = !!listedStream ||
+        (finaleClock === DEXTER_FINALE.at && finale?.name === DEXTER_FINALE.name);
+      // A far move falls outside the ordinary calendar prune window.
+      // Retire just the old stream, including its proof for Details.
+      const previousTimes = finale ? [show?.streamingRelease?.at ?? DEXTER_FINALE.at,
+        ...(show?.postponedEpisodes ?? []).filter(p => p.season === 2 && p.episode === 10).map(p => p.date)] : [];
+      for (const previousStream of previousTimes) {
+        if (!finale?.airTimestamp ||
+            Math.abs(finale.airTimestamp - previousStream) <= SCHEDULE_MOVE_PRUNE_WINDOW_DAYS * 86400000) continue;
+        const previousDate = new Date(previousStream).toISOString().slice(0, 10);
+        for (const bucket of await cache.readDate("tv", previousDate)) {
+          const rows = parseCompactScheduleEntries(bucket.episodes);
+          const keep = rows.filter(e => e.showId !== "tvmaze:" + DEXTER_FINALE.tvmazeId ||
+            e.episode.seasonNumber !== 2 || e.episode.episodeNumber !== 10 ||
+            Date.parse(e.episode.airDate ?? "") !== previousStream);
+          if (keep.length !== rows.length) {
+            cache.write(bucket, { episodes: serializeCompactScheduleEntries(keep), lastUpdated: Date.now() });
+            result.scheduleCacheRowsUpdated++;
+          }
+        }
+      }
+      if (show && !atAirtime && (finale || (show.streamingRelease && totalEpisodes && totalEpisodes > 20)) &&
+          (show.streamingRelease?.at !== listedStream?.at ||
+            show.streamingRelease?.broadcastDay !== listedStream?.broadcastDay)) {
+        showPatch.streamingRelease = listedStream;
+      }
+      const verifiedReplacement = delta.verifiedFinaleClock && finale?.name === DEXTER_FINALE.name &&
+        finaleClock !== undefined && finaleClock >= Date.parse(DEXTER_FINALE.broadcastDay) &&
+        ((releasedEpisodes === 19 && finale === delta.nextScheduled) ||
+          (releasedEpisodes === 20 && finale === delta.latestReleased));
       const corrections = new Map<string, number>();
       if (show?.postponedEpisodes?.length) {
         const armed = delta.timedReleaseAt === undefined ? [] : delta.timedReleaseCount
@@ -2518,6 +2574,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
         const kept = show.postponedEpisodes.filter(p => {
           const matches = (e: Infer<typeof episodeFactValidator> | undefined) =>
             e?.seasonNumber === p.season && e.episodeNumber === p.episode;
+          if ((restoredStream || verifiedReplacement) && matches(finale)) return false;
           if (p.date <= Date.now() || armed.some(matches)) return false;
           if (p.originalAt > Date.now() || [delta.nextScheduled, ...(delta.upcomingEpisodes ?? [])].some(matches)) return true;
           const times = new Set(published.filter(matches).map(publishedTime));
@@ -2548,6 +2605,15 @@ async function applyDeltas(ctx: MutationCtx, args: {
         }
       }
 
+      if (finaleDay && finaleDay > Date.now() && show) {
+        const held = ("postponedEpisodes" in showPatch ? showPatch : show).postponedEpisodes ?? [];
+        const others = held.filter(p => p.season !== 2 || p.episode !== 10);
+        if (!held.some(p => p.season === 2 && p.episode === 10 && p.date === finaleDay)) {
+          showPatch.postponedEpisodes = [...others,
+            { season: 2, episode: 10, date: finaleDay, originalAt: DEXTER_FINALE.at }];
+        }
+      }
+
       if (
         delta.scheduleCacheProviderPrunes &&
         delta.scheduleCacheProviderPrunes.length > 0
@@ -2562,7 +2628,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
         scheduleCacheAlreadyMaintained = prunedRows > 0;
       }
       if (delta.scheduleCachePruneOnly === true) continue;
-      if (delta.scheduleCacheMaintenance === true) {
+      if (delta.scheduleCacheMaintenance === true || finaleDay) {
         const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta, previousBatch);
         result.scheduleCacheRowsUpdated += scheduleCacheResult.updated;
         result.scheduleCacheRowsSkipped += scheduleCacheResult.skippedUnchanged;
@@ -2636,6 +2702,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
         delta.nextScheduled.airTimestamp > args.generatedAt &&
         episodeAirtimeMs(delta.nextScheduled.airDate) === delta.nextScheduled.airTimestamp;
       const shouldVisitUserShows =
+        !!finale ||
         splitHistory ||
         show.timedReleaseAt !== patchedShow.timedReleaseAt ||
         catalogueChanged ||
@@ -2652,6 +2719,10 @@ async function applyDeltas(ctx: MutationCtx, args: {
         continue;
       }
 
+      // Existing per-user windows can outlive the cache update if the
+      // projection step is delayed. Use the corrected shared calendar in
+      // that interval, both on withdrawal and on reinstatement.
+      const movedFinale = !!finale && result.scheduleCacheRowsUpdated > previousCalendarWrites;
       const userShows = reviewedViewers ?? await ctx.db
         .query("userShows")
         .withIndex("by_showId", (q) => q.eq("showId", show._id))
@@ -2664,8 +2735,27 @@ async function applyDeltas(ctx: MutationCtx, args: {
           // remains on the watch for recovery and two-provider date checks.
           const times = [delta.nextScheduled, ...(delta.upcomingEpisodes ?? []), delta.latestReleased];
           const adjusted = userShow.earlyWatches.map(slot => {
+            if (finaleDay && slot.season === 2 && slot.episode === 10) {
+              return slot.at === finaleDay && slot.dateOnly ? slot :
+                { ...slot, at: finaleDay, position: 20, dateOnly: true as const };
+            }
+            if (finale && releasedEpisodes === 20 && slot.season === 2 && slot.episode === 10 &&
+                !finaleClock && !finaleDay) {
+              const released = publishedTime(finale);
+              if (released !== null && released < slot.at) return { season: 2, episode: 10, at: released };
+            }
+            // A published reversal already passed the complete-day guard.
+            // Do not leave the viewer pinned to a retired, later day.
             const corrected = corrections.get(slot.season + ":" + slot.episode);
-            if (corrected !== undefined) return { ...slot, at: corrected };
+            if (corrected !== undefined) return { season: slot.season, episode: slot.episode, at: corrected };
+            // Ignore stale, earlier placeholders. A later clock on the
+            // replacement day must extend protection beyond midnight.
+            if (slot.dateOnly && slot.season === 2 && slot.episode === 10) {
+              if (finaleClock && (restoredStream || verifiedReplacement || finaleClock > slot.at)) {
+                return { season: 2, episode: 10, at: finaleClock };
+              }
+              if (slot.at + LAST_LOCAL_MIDNIGHT_MS > Date.now()) return slot;
+            }
             if (patchedShow.postponedEpisodes?.some(p => p.date > Date.now() &&
                 p.season === slot.season && p.episode === slot.episode)) return slot;
             const dates = new Set(times.flatMap(e => e && e.seasonNumber === slot.season &&
@@ -2673,9 +2763,19 @@ async function applyDeltas(ctx: MutationCtx, args: {
               ? [e.airTimestamp] : []));
             if (dates.size !== 1) return slot;
             const [at] = dates;
-            return at === slot.at ? slot : { season: slot.season, episode: slot.episode, at };
+            return at === slot.at && !slot.dateOnly ? slot : { season: slot.season, episode: slot.episode, at };
           });
           if (adjusted.some((s, i) => s !== userShow.earlyWatches![i])) userPatch.earlyWatches = adjusted;
+        }
+        // If the listing is withdrawn after someone already watched the
+        // release, the mark still belongs to that viewer. Only its credit
+        // waits for the revised day. Never infer the episode from a count.
+        const holdUntil = finaleDay ?? (finaleClock && finaleClock > Date.now() ? finaleClock : undefined);
+        if (holdUntil && !userShow.earlyWatches?.some(s => s.season === 2 && s.episode === 10) &&
+            readWatchedEpisodeRanges(userShow.watchedEpisodeRanges)?.some(
+              ([season, from, to]) => season === 2 && from <= 10 && to >= 10)) {
+          userPatch.earlyWatches = [...(userPatch.earlyWatches ?? userShow.earlyWatches ?? []),
+            { season: 2, episode: 10, at: holdUntil, ...(finaleDay && { position: 20, dateOnly: true as const }) }];
         }
         if (splitHistory) {
           const aliases = reviewedProgress(userShow);
@@ -2704,7 +2804,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
             ? "caught_up"
             : delta.releaseState;
 
-        if (hasReleasedUnwatched && signalAt !== null) {
+        if (hasReleasedUnwatched && signalAt !== null && !isHistoricalCatalogue(patchedShow, signalAt)) {
           const nextSignalAt = Math.max(
             userShow.newEpisodeSignalAt ?? 0,
             signalAt,
@@ -2784,7 +2884,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
           ctx,
           patchedUserShow,
           patchedShow,
-          corrections.size > 0,
+          corrections.size > 0 || movedFinale,
         );
         if (projectionPatched) {
           result.patchedFeedProjections += 1;

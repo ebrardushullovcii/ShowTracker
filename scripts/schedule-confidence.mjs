@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants as zlibConstants, gunzipSync } from "node:zlib";
 import { seasonPremiere } from "./season-premiere.mjs";
-import { reviewedSeasonSize } from "../lib/api/reviewed-tv.ts";
+import { DEXTER_FINALE, isFinaleTitle, matchesDexterFinaleSeason, matchesDexterFinaleSummary, reviewedSeasonSize, reviewedUndatedEpisodes } from "../lib/api/reviewed-tv.ts";
 import { isReviewedSeries, matchesSplitSeasons, needsSplitReview } from "../lib/tracking/reviewed-splits.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1728,6 +1728,17 @@ function buildFreshCanonicalCacheAliasKeys(db, item, catalogues, freshAfter) {
   if (catalogues.get(tmdbCatalogue.providerShowId)?.showId === item.show_id &&
       catalogues.get(tvmazeCatalogue.providerShowId)?.showId === item.show_id &&
       !findProviderConflicts(item, freshRows).length) {
+    // Cache rows for a tracked TV title use its TVMaze key even when
+    // the fallback day comes from a still-listed TMDB episode. Protect
+    // just that date-only row if the streaming entry was removed.
+    const d = DEXTER_FINALE;
+    if (item.tmdb_id === d.tmdbId && item.tvmaze_id === d.tvmazeId && item.imdb_id === d.imdbId) {
+      const episode = freshRows.find(r => r.provider_show_id === tmdbCatalogue.providerShowId &&
+        r.season_number === 2 && r.episode_number === 10 && r.imdb_id === d.imdbId);
+      if (episode && episode.air_date >= d.broadcastDay && /^\d{4}-\d{2}-\d{2}$/.test(episode.air_date)) {
+        keys.add(`${tvmazeCatalogue.providerShowId}:${episode.air_date}:2:10@${episode.air_timestamp}`);
+      }
+    }
     const batch = seasonPremiere(freshRows, item, tmdbCatalogue, tmdbCatalogue.totalEpisodes);
     // A partial season has already been published at its verified time.
     // A premiere-only source can no longer prove the original whole group.
@@ -3351,6 +3362,8 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     nextScheduled: fact.nextScheduled,
     ...(fact.timedReleaseAt ? { timedReleaseAt: fact.timedReleaseAt } : {}),
     ...(fact.verifiedSplitHistory && { verifiedSplitHistory: true }),
+    ...(fact.verifiedFinaleClock && { verifiedFinaleClock: true }),
+    ...(fact.streamingBroadcastDay && { streamingBroadcastDay: fact.streamingBroadcastDay }),
     ...(fact.timedReleaseCount ? { timedReleaseCount: fact.timedReleaseCount } : {}),
     ...(releasedBatch.length ? { releasedBatch } : {}),
     upcomingEpisodes: fact.upcomingEpisodes,
@@ -3777,6 +3790,9 @@ function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons
       if (typeof seasonNumber !== "number" || seasonNumber <= 0 || !Array.isArray(season?.episodes)) {
         continue;
       }
+      for (const number of reviewedUndatedEpisodes(details.id, season, nowMs) ?? []) {
+        hydratedReleasedEpisodeKeys.add(`${seasonNumber}:${number}`);
+      }
       for (const episode of season.episodes) {
         const episodeNumber = positiveIntegerOrNull(episode?.episode_number);
         if (typeof episodeNumber !== "number" || !episode?.air_date) {
@@ -3810,6 +3826,7 @@ function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons
     // and gapped numbering never get added on top of prior-season counts.
     const episodeReleaseStateByNumber = new Map();
     let highestReleasedEpisodeNumber = 0;
+    const historical = reviewedUndatedEpisodes(details.id, season, nowMs);
     for (const episode of season.episodes) {
       const episodeNumber = positiveIntegerOrNull(episode?.episode_number);
       if (typeof episodeNumber !== "number") {
@@ -3821,7 +3838,7 @@ function getTmdbReleasedEpisodeCountFromHydratedSeasons(details, hydratedSeasons
           ? airTimestamp <= nowMs
             ? "released"
             : "future"
-          : "undated";
+          : historical?.has(episodeNumber) ? "released" : "undated";
       const previousState = episodeReleaseStateByNumber.get(episodeNumber);
       if (
         !previousState ||
@@ -3916,6 +3933,11 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
   }
   const fetchJsonImpl = options.fetchJson ?? fetchJson;
   let details = await fetchJsonImpl(url, { headers: auth.headers });
+  const finaleSeries = item.media_type === "tv" && item.tmdb_id === DEXTER_FINALE.tmdbId &&
+    item.tvmaze_id === DEXTER_FINALE.tvmazeId && item.imdb_id === DEXTER_FINALE.imdbId && item.total_episodes === 20;
+  if (finaleSeries && (!details?.seasons?.length || details.id !== item.tmdb_id)) {
+    throw new Error("Incomplete TMDB series response");
+  }
   const externalIds = details.external_ids ?? {};
   const imdbId = externalIds.imdb_id ?? details.imdb_id ?? item.imdb_id;
   const events = [];
@@ -3929,6 +3951,17 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
         seasonUrl.searchParams.set("api_key", auth.apiKey);
       }
       const rawSeason = await fetchJsonImpl(seasonUrl, { headers: auth.headers });
+      if (finaleSeries && seasonNumber === 2) {
+        const list = rawSeason?.episodes;
+        const expectsFinale = details.seasons.some(s => s.season_number === 2 && s.episode_count >= 10) ||
+          [details.last_episode_to_air, details.next_episode_to_air].some(e =>
+            e?.season_number === 2 && e.episode_number === 10);
+        if (!Array.isArray(list) || list.length < 9 || (expectsFinale &&
+            !Array.from({ length: 10 }, (_, i) => i + 1).every(n => list.some(e =>
+              e.season_number === 2 && e.episode_number === n && Number.isFinite(Date.parse(e.air_date)))))) {
+          throw new Error("Incomplete TMDB season response");
+        }
+      }
       const reviewed = details.id === item.tmdb_id && (!item.imdb_id || item.imdb_id === imdbId)
         ? reviewedSeasonSize(details, rawSeason) : null;
       if (reviewed) details = reviewed.show;
@@ -3952,8 +3985,17 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
           releasedEpisodes ?? 0
         ) || null
       : positiveIntegerOrNull(details.runtime) ? 1 : null;
+  const finaleSeason = item.tmdb_id === DEXTER_FINALE.tmdbId && details.id === item.tmdb_id &&
+    externalIds.imdb_id === DEXTER_FINALE.imdbId && details.number_of_seasons === 2 &&
+    details.number_of_episodes === 20 && hydratedSeasons.find(s => s.season_number === 2);
+  const broadcastDay = finaleSeason?.episodes?.[9]?.air_date;
   const metadata = {
     sourceProvider: "tmdb",
+    ...(broadcastDay && matchesDexterFinaleSummary(details, broadcastDay) &&
+      matchesDexterFinaleSeason(details.id, finaleSeason, broadcastDay) && {
+        finaleDay: broadcastDay,
+        dexterFinale: [DEXTER_FINALE.broadcastDay, DEXTER_FINALE.streamingDay].includes(broadcastDay),
+      }),
     ...(item.media_type === "tv" && details.id === item.tmdb_id &&
       details.status === "Returning Series" && item.imdb_id && externalIds.imdb_id === item.imdb_id &&
       { verifiedReturning: true }),
@@ -4076,7 +4118,53 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
     return { events: [], metadata: null };
   }
   const base = process.env.EXPO_PUBLIC_TVMAZE_BASE_URL?.replace(/\/+$/, "") ?? "https://api.tvmaze.com";
-  const episodes = await fetchJson(`${base}/shows/${show.id}/episodes`);
+  let episodes = await fetchJson(`${base}/shows/${show.id}/episodes`);
+  // A successful HTTP status is not proof of a withdrawal. A complete
+  // history of the preceding 19 episodes can report a removed finale.
+  // A truncated catalogue cannot.
+  if (show.id === DEXTER_FINALE.tvmazeId && item.tmdb_id === DEXTER_FINALE.tmdbId &&
+      item.imdb_id === DEXTER_FINALE.imdbId && item.total_episodes === 20) {
+    const raw = Array.isArray(episodes) ? episodes : [];
+    const valid = raw.filter(e =>
+      Number.isSafeInteger(e?.id) && e.id > 0 &&
+      Number.isSafeInteger(e.season) && e.season > 0 && Number.isSafeInteger(e.number) && e.number > 0 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(e.airdate) && Number.isFinite(Date.parse(e.airdate)) &&
+      Number.isFinite(Date.parse(e.airstamp ?? e.airdate)) && (!e.type || e.type === "regular"));
+    // Only an actual dated regular episode can supersede the old
+    // catalogue. An empty next-season placeholder is not a return.
+    if (!valid.some(e => e.season > 2 || (e.season === 2 && e.number > 10))) {
+      const regular = new Set(valid.map(e => e.season + ":" + e.number));
+      for (let i = 1; i <= 19; i++) {
+        if (!regular.has((i <= 10 ? 1 : 2) + ":" + ((i - 1) % 10 + 1))) {
+          throw new Error("Incomplete TVMaze episode response");
+        }
+      }
+      const listed = raw.filter(e => e?.id === DEXTER_FINALE.tvmazeEpisodeId ||
+        (e?.season === 2 && e.number === 10));
+      // Before publication, an otherwise complete catalogue can explicitly
+      // undate E10. A broken row must never retract a published stream.
+      const undated = item.awaitingFinale && listed.length === 1 &&
+        listed[0].id === DEXTER_FINALE.tvmazeEpisodeId && listed[0].season === 2 &&
+        listed[0].number === 10 && !listed[0].airdate;
+      if (regular.size !== valid.length || (!regular.has("2:10") && !undated && (listed.length || valid.length !== 19))) {
+        throw new Error("Incomplete TVMaze finale");
+      }
+    }
+    // Use the same set for verification, stored events and pruning. An
+    // appended undated S3E1 must not invalidate twenty real episodes.
+    episodes = valid;
+  }
+  const finale = show.id === DEXTER_FINALE.tvmazeId && item.tmdb_id === DEXTER_FINALE.tmdbId &&
+    item.imdb_id === DEXTER_FINALE.imdbId
+    ? episodes.filter(e => e.season === 2 && e.number === 10) : [];
+  const slot = finale[0];
+  // Match the actual 19 prior episodes. A duplicated row or a special
+  // must not hide a gap in the stream's history.
+  const completeStream = slot && episodes.length === 20 && episodes.every(e =>
+    (e.season === 1 || e.season === 2) && Number.isInteger(e.number) && e.number >= 1 && e.number <= 10 &&
+    (!e.type || e.type === "regular") && (e === slot ||
+      (e.airdate && Date.parse(e.airstamp ?? e.airdate) <= Math.min(nowMs, DEXTER_FINALE.at - 1)))) &&
+    new Set(episodes.map(e => e.season + ":" + e.number)).size === 20;
   const events = episodes
     .filter((episode) => episode.airdate && episode.season && episode.number)
     .map((episode) => ({
@@ -4116,6 +4204,13 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
     events,
     metadata: {
       sourceProvider: "tvmaze",
+      ...(completeStream && finale.length === 1 && slot.id === DEXTER_FINALE.tvmazeEpisodeId &&
+        isFinaleTitle(slot.name) && {
+          finaleDay: slot.airdate,
+          finaleTime: slot.airtime ? Date.parse(slot.airstamp) : undefined,
+          dexterFinale: slot.airdate === DEXTER_FINALE.streamingDay &&
+            (!slot.airtime || Date.parse(slot.airstamp) === DEXTER_FINALE.at),
+        }),
       ...(rollovers.length && { rollovers }),
       releasedEpisodes: releasedEpisodes > 0 ? releasedEpisodes : null,
       totalEpisodes: null,
@@ -4539,6 +4634,20 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
     }
   } catch (error) {
     errors.push(error instanceof Error ? error.message : String(error));
+    // These are independent sources. A primary failure must not turn an
+    // intact Friday listing into an apparent withdrawal or skip TVMaze.
+    if (!sources.tmdb && item.tmdb_id === DEXTER_FINALE.tmdbId &&
+        item.tvmaze_id === DEXTER_FINALE.tvmazeId && item.imdb_id === DEXTER_FINALE.imdbId &&
+        item.total_episodes === 20) {
+      try {
+        const secondary = await fetchTvMazeEpisodes(item, nowMs);
+        sources.tvmaze = secondary.metadata;
+        upsertEvents(secondary.events);
+        pruneFetchedProviderEvents(secondary.providerEventPrune);
+      } catch (secondaryError) {
+        errors.push(secondaryError instanceof Error ? secondaryError.message : String(secondaryError));
+      }
+    }
   }
 
   try {
@@ -4613,7 +4722,11 @@ async function reconcile(db, options = {}) {
       const group = pending.get(item.show_id);
       providerResult = group?.providerResult;
       if (!providerResult) {
-        providerResult = await hydrateProviderEventsFromRealApis(db, group?.input ?? reconciledItem, Date.now(), nowMs);
+        const input = group?.input ?? reconciledItem;
+        const awaitingFinale = input.tmdb_id === DEXTER_FINALE.tmdbId &&
+          parseJsonField(reconciledItem.show_version, null)?.[1] === 19;
+        providerResult = await hydrateProviderEventsFromRealApis(db, awaitingFinale
+          ? { ...input, awaitingFinale: true } : input, Date.now(), nowMs);
         if (group?.input) group.providerResult = providerResult;
         if (shared) sharedSummary.providerReads++;
       }
@@ -4645,6 +4758,35 @@ async function reconcile(db, options = {}) {
     }
 
     const match = findEventsForItem(db, reconciledItem);
+    // An unavailable provider cannot publish yesterday's cached timestamp.
+    // Keep any fresh primary replacement. Once published, keepPublished
+    // below protects the existing release instead of withdrawing it.
+    const d = DEXTER_FINALE;
+    const incompleteFinale = providerResult?.errors.length && match.confidence === "direct_id" &&
+        reconciledItem.tmdb_id === d.tmdbId && reconciledItem.tvmaze_id === d.tvmazeId &&
+        reconciledItem.imdb_id === d.imdbId && reconciledItem.total_episodes === 20 &&
+        parseJsonField(reconciledItem.show_version, null)?.[1] === 19 &&
+        !match.rows.some(r => r.season_number > 2 || (r.season_number === 2 && r.episode_number > 10));
+    if (incompleteFinale) {
+      const stale = match.rows.filter(r => r.season_number === 2 && r.episode_number === 10 &&
+        (r.inserted_at < startedAt || !providerResult.sources[r.source_provider]));
+      if (stale.length) {
+        match.rows = match.rows.filter(row => !stale.includes(row));
+        // The calendar stores TMDB's fallback day under the TVMaze route.
+        // Prune both aliases when that day is withdrawn, unless the same
+        // coordinate still has a fresh listing on that day.
+        const prunes = stale.flatMap(row => {
+          const episodes = [{ seasonNumber: 2, episodeNumber: 10, airDate: row.air_date }];
+          const direct = { sourceProvider: row.source_provider, providerShowId: row.provider_show_id, episodes };
+          if (row.source_provider !== "tmdb" || match.rows.some(r =>
+            r.season_number === 2 && r.episode_number === 10 && r.source_provider === "tvmaze" &&
+            r.air_date.slice(0, 10) === row.air_date.slice(0, 10))) return [direct];
+          return [direct, { sourceProvider: "tvmaze", providerShowId: "tvmaze:" + d.tvmazeId, episodes }];
+        });
+        providerResult = { ...providerResult, scheduleCacheProviderPrunes:
+          [...providerResult.scheduleCacheProviderPrunes, ...prunes] };
+      }
+    }
     if (match.confidence === "missing_provider") {
       options.capture?.observe(item.show_id, match, providerResult, null);
       if (shared) finish(item.show_id, null);
@@ -4715,7 +4857,11 @@ async function reconcile(db, options = {}) {
       });
     }
 
-    const ceiling = getHistoricalReleaseCeiling(
+    // When the season fetch failed too, a declared total of twenty is
+    // still not evidence of a twentieth release. Bound both the ordinary
+    // calculation and viewer-specific projection repair.
+    const ceiling = incompleteFinale && !match.rows.some(r => r.season_number === 2 &&
+      r.episode_number === 10 && r.air_timestamp <= nowMs) ? 19 : getHistoricalReleaseCeiling(
       db, reconciledItem, match.rows, nowMs, providerResult?.tmdbReleasedEpisodes
     );
     if (ceiling !== null) {
@@ -4786,6 +4932,30 @@ async function reconcile(db, options = {}) {
         releasedEpisodes: version?.[1], totalEpisodes: version?.[2], totalSeasons: version?.[3] });
     });
     if (waitingForSplitReview) decision = { mode: "legacy", reason: "awaiting-split-evidence" };
+    // If the primary is down, viewers with different progress can get
+    // different fallback counts. Only carry forward a previously accepted
+    // Friday slot after the complete fresh streaming listing is itself out.
+    // No new clock is inferred or armed on a failed primary request.
+    const d = DEXTER_FINALE;
+    const freshStreamAired = r => r.match.rows.some(e =>
+      e.provider_show_id === "tvmaze:" + d.tvmazeId && e.season_number === 2 && e.episode_number === 10 &&
+      e.inserted_at >= startedAt && e.air_timestamp <= nowMs && e.air_date.slice(0, 10) === d.streamingDay);
+    if (decision.mode !== "shared" && group.input?.tmdb_id === d.tmdbId &&
+        group.input.tvmaze_id === d.tvmazeId && group.input.imdb_id === d.imdbId &&
+        group.input.total_episodes === 20 && rows.length === groups.get(showId).length &&
+        parseJsonField(rows[0]?.item.show_version, null)?.[1] === 19 && nowMs >= d.at &&
+        rows.every(r => r.match.confidence === "direct_id" && r.providerResult?.errors.length &&
+          !r.providerResult.sources.tmdb && r.providerResult.sources.tvmaze?.dexterFinale &&
+          freshStreamAired(r))) {
+      const previous = db.prepare("SELECT next_scheduled_json FROM release_facts WHERE canonical_key=? AND show_id=?")
+        .get(rows[0].fact.canonicalKey, showId);
+      const accepted = parseJsonField(previous?.next_scheduled_json);
+      if (accepted?.seasonNumber === 2 && accepted.episodeNumber === 10 &&
+          accepted.airTimestamp === d.at && Date.parse(accepted.airDate) === d.at && isFinaleTitle(accepted.name)) {
+        decision = { mode: "shared", prior: 19, count: 20, total: 20, changed: true,
+          aligned: { latestReleased: accepted, nextScheduled: undefined, timedReleaseAt: undefined, upcomingEpisodes: [] } };
+      }
+    }
     if (decision.mode !== "shared") {
       const counts = sharedSummary.fallback;
       counts[decision.reason] = (counts[decision.reason] ?? 0) + 1;
@@ -4795,7 +4965,63 @@ async function reconcile(db, options = {}) {
       const conflicting = new Set(rows.map(r => r.fact.releasedEpisodes)).size > 1;
       const belowHistory = rows.some(r => r.fact.releasedEpisodes < prior &&
         r.fact.releasedEpisodes < r.item.watched_episodes_count);
-      if (conflicting || belowHistory || waitingForSplitReview) {
+      // A transient fetch failure after the timer fired must not replace
+      // Friday's published finale with the later Sunday listing. Only
+      // retain an existing verified slot, never create one from old data.
+      const first = rows[0];
+      let keepPublished = false;
+      if (prior === 20 &&
+          first?.item.tmdb_id === d.tmdbId && first.item.tvmaze_id === d.tvmazeId &&
+          first.item.imdb_id === d.imdbId && first.item.total_episodes === 20 &&
+          rows.every(r => r.providerResult?.errors?.length)) {
+        const old = db.prepare("SELECT next_scheduled_json, latest_released_json FROM release_facts WHERE canonical_key=? AND show_id=?")
+          .get(first.fact.canonicalKey, showId);
+        keepPublished = [old?.next_scheduled_json, old?.latest_released_json].some(raw => {
+          const e = parseJsonField(raw);
+          if (e?.seasonNumber !== 2 || e.episodeNumber !== 10 || !isFinaleTitle(e.name) ||
+              !(e.airTimestamp <= nowMs) || new Date(e.airTimestamp).getUTCDay() !== 5) return false;
+          const stream = new Date(e.airTimestamp).toISOString().slice(0, 10);
+          const sunday = Date.parse(stream) + 2 * 86400000;
+          return stream >= d.streamingDay && nowMs < sunday && rows.every(r => {
+            const { tmdb, tvmaze } = r.providerResult.sources;
+            return (!tmdb || tmdb.finaleDay === stream || Date.parse(tmdb.finaleDay) === sunday) &&
+              (!tvmaze || tvmaze.finaleDay === stream);
+          });
+        });
+      }
+      // The earlier shared decision is the only way a failed primary
+      // fetch can lead to publication. Never let the fallback replace a
+      // later accepted day with a stale, earlier streaming listing.
+      const primaryMissing = prior === 19 && first?.item.tmdb_id === d.tmdbId &&
+        first.item.tvmaze_id === d.tvmazeId && first.item.imdb_id === d.imdbId &&
+        first.item.total_episodes === 20 && rows.every(r => {
+          const { sources, errors } = r.providerResult ?? {};
+          return errors?.length && !sources?.tmdb && !r.match.rows.some(e =>
+            e.season_number > 2 || (e.season_number === 2 && e.episode_number > 10));
+        });
+      let keepPending = false;
+      if (primaryMissing) {
+        const previous = db.prepare("SELECT next_scheduled_json FROM release_facts WHERE canonical_key=? AND show_id=?")
+          .get(first.fact.canonicalKey, showId);
+        const accepted = parseJsonField(previous?.next_scheduled_json);
+        keepPending = rows.some(r => {
+          const source = r.providerResult.sources.tvmaze;
+          if (!source) return true;
+          const slots = r.match.rows.filter(e => e.provider_show_id === "tvmaze:" + d.tvmazeId &&
+            e.season_number === 2 && e.episode_number === 10 && e.inserted_at >= startedAt);
+          // A complete 19-row withdrawal must still remove the calendar.
+          if (slots.length === 0) return false;
+          if (slots.length !== 1 || source.dexterFinale || accepted?.seasonNumber !== 2 ||
+              accepted.episodeNumber !== 10 || !accepted.airTimestamp) return true;
+          // Positive evidence can delay a future listing, never advance
+          // it or stand in for the approval of a new clock.
+          const slot = slots[0];
+          return !(slot.air_timestamp > Math.max(nowMs, accepted.airTimestamp) &&
+            (slot.air_date.slice(0, 10) > accepted.airDate?.slice(0, 10) ||
+             source.finaleTime === slot.air_timestamp));
+        });
+      }
+      if (conflicting || belowHistory || waitingForSplitReview || keepPublished || keepPending) {
         sharedSummary.preserved++;
         for (const row of rows) {
           const key = convexDeltaStorageKey(row.fact.canonicalKey, showId);

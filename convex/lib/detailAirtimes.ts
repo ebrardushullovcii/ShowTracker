@@ -3,12 +3,46 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { writeScheduleCacheBucket } from "./scheduleCacheIndex";
 import { ScheduleCacheWriter } from "./scheduleCacheWriter";
-import { episodeAirtimeMs } from "../../lib/tracking/watchlist-episode-timing";
+import { episodeAirtimeMs, normalizeWatchlistTimeZone, watchlistLocalDate } from "../../lib/tracking/watchlist-episode-timing";
 import { readWatchedEpisodeRanges } from "../../lib/tracking/watched-episode-ranges";
-import { THREE_BODY_PROBLEM } from "../../lib/api/reviewed-tv";
+import { DEXTER_FINALE, THREE_BODY_PROBLEM } from "../../lib/api/reviewed-tv";
 
-type Slot = { season: number; episode: number; at: number };
-type CachedEpisode = { showId?: string; episode?: { seasonNumber: number; episodeNumber: number; airDate?: string } };
+type Slot = { season: number; episode: number; at: number; broadcastDay?: string };
+type CachedEpisode = { showId?: string; episode?: { seasonNumber: number; episodeNumber: number; airDate?: string; name?: string } };
+
+function isFinaleSeries(show: Doc<"shows">) {
+  const d = DEXTER_FINALE;
+  return show.mediaType === "tv" && show.tmdbId === d.tmdbId &&
+    show.tvmazeId === d.tvmazeId && show.imdbId === d.imdbId;
+}
+
+// The common import can publish the corrected time before a viewer's
+// projected event is replaced. That old future event cannot undo it.
+function staleFinaleProjection(show: Doc<"shows">, row: Doc<"userScheduleEvents">) {
+  return row.seasonNumber === 2 && row.episodeNumber === 10 && isFinaleSeries(show) &&
+    show.releasedEpisodes === 20 && show.totalEpisodes === 20 && !show.timedReleaseAt &&
+    row.airtimeMs != null && row.airtimeMs > Date.now();
+}
+
+// The shared calendar is the evidence that a fresh import accepted
+// the streaming listing. Neither a client nor an old projection can
+// enable the earlier date on its own.
+export async function hasStreamingFinale(ctx: QueryCtx, show: Doc<"shows">) {
+  const d = DEXTER_FINALE;
+  if (!isFinaleSeries(show) || show.totalEpisodes !== 20) return false;
+  const at = show.streamingRelease?.at ?? d.at;
+  const date = new Date(at).toISOString().slice(0, 10);
+  const rows = await ctx.db.query("scheduleCache").withIndex("by_date_type",
+    q => q.eq("date", date).eq("mediaType", "tv")).take(2);
+  if (rows.length !== 1) return false;
+  try {
+    const entries: CachedEpisode[] = JSON.parse(rows[0].episodes);
+    const matching = entries.filter(r => r?.showId === "tvmaze:" + d.tvmazeId &&
+      r.episode?.seasonNumber === 2 && r.episode.episodeNumber === 10);
+    return matching.length === 1 && matching[0].episode?.name === d.name &&
+      episodeAirtimeMs(matching[0].episode.airDate) === at;
+  } catch { return false; }
+}
 
 export function activePostponements(show: Doc<"shows">, now = Date.now()) {
   return show.postponedEpisodes?.filter(row => row.date > now) ?? [];
@@ -47,9 +81,28 @@ export function earlyCreditThreshold(
 export function effectiveEarlyAt(
   entry: Doc<"watchedEpisodes">, viewer: Doc<"userShows"> | null,
 ) {
-  if (entry.confirmedEarlyAt === undefined) return undefined;
-  return viewer?.earlyWatches?.find(s => s.season === entry.season && s.episode === entry.episode)?.at
-    ?? entry.confirmedEarlyAt;
+  // A release can be withdrawn after a normal watch, too. The display
+  // hold then belongs to the viewer, with no change to the original mark.
+  const hold = viewer && viewer.showId === entry.showId && viewer.userId === entry.userId
+    ? viewer.earlyWatches?.find(s => s.season === entry.season && s.episode === entry.episode) : undefined;
+  return hold?.at ?? entry.confirmedEarlyAt;
+}
+
+// At UTC midnight the date can still be yesterday as far west as UTC−12.
+// Keep the date marker through that window, even across a tracking refresh.
+export const LAST_LOCAL_MIDNIGHT_MS = 12 * 3600000;
+
+export function mayBulkUnwatch(
+  entry: Doc<"watchedEpisodes">, viewer: Doc<"userShows"> | null, timeZone?: string,
+) {
+  const at = effectiveEarlyAt(entry, viewer);
+  if (at === undefined) return true;
+  const now = Date.now();
+  if (at > now) return false;
+  if (now >= at + LAST_LOCAL_MIDNIGHT_MS || !viewer?.earlyWatches?.some(s =>
+    s.dateOnly && s.season === entry.season && s.episode === entry.episode && s.at === at)) return true;
+  // Older clients supply no location. A single explicit Undo still works.
+  return !!timeZone && watchlistLocalDate(now, normalizeWatchlistTimeZone(timeZone)) >= new Date(at).toISOString().slice(0, 10);
 }
 
 // Only a proved alias that still has a stored mark is excluded. Unwatch,
@@ -70,7 +123,8 @@ export function releasedWatchCount(
 ) {
   // The dated catalogue can already include a future network listing.
   // Subtracting the mark in that case would show a phantom unwatched item.
-  const early = viewer.earlyWatches?.filter(slot => slot.at > now &&
+  const early = viewer.earlyWatches?.filter(slot =>
+    (slot.at > now || (slot.dateOnly && released !== undefined && slot.position !== undefined && slot.position > released)) &&
     (slot.position === undefined || released === undefined || slot.position > released)).length ?? 0;
   return Math.max(0, Math.floor(viewer.watchedEpisodesCount ?? 0) - early - watchedAliases(viewer).length);
 }
@@ -165,13 +219,15 @@ export async function retractSlots(
   }
   await retimeEarlyWatches(ctx, show._id, moved.map(slot => ({
     ...slot, next: delays.find(d => d.season === slot.season && d.episode === slot.episode)!.date,
+    dateOnly: show.tmdbId === DEXTER_FINALE.tmdbId && show.tvmazeId === DEXTER_FINALE.tvmazeId &&
+      show.imdbId === DEXTER_FINALE.imdbId && slot.season === 2 && slot.episode === 10,
   })));
 }
 
 // Keep an existing early mark recoverable at its original confirmation
 // time. Only its per-viewer progress hold moves with the listing.
 export async function retimeEarlyWatches(
-  ctx: MutationCtx, showId: Id<"shows">, changes: (Slot & { next: number })[],
+  ctx: MutationCtx, showId: Id<"shows">, changes: (Slot & { next: number; dateOnly?: boolean })[],
 ) {
   if (!changes.length) return;
   const holders = await ctx.db.query("userShows").withIndex("by_showId", q => q.eq("showId", showId)).collect();
@@ -187,7 +243,8 @@ export async function retimeEarlyWatches(
     if (!holder.earlyWatches?.length) continue;
     const revised = holder.earlyWatches.map(w => {
       const change = changes.find(d => d.season === w.season && d.episode === w.episode && d.at === w.at);
-      return change ? { season: w.season, episode: w.episode, at: change.next } : w;
+      return change ? { season: w.season, episode: w.episode, at: change.next,
+        ...(change.dateOnly && { dateOnly: true as const, position: 20 }) } : w;
     });
     if (revised.some((w, i) => w !== holder.earlyWatches![i])) {
       await ctx.db.patch(holder._id, { earlyWatches: revised });
@@ -299,6 +356,7 @@ async function calendarSlots(
         !row.sourceMatchesTracked || row.matchConfidence !== "direct_id" ||
         row.seasonNumber < 1 || row.episodeNumber < 1 ||
         (row.imdbId && show.imdbId && row.imdbId !== show.imdbId)) continue;
+    if (staleFinaleProjection(show, row)) continue;
     const key = row.seasonNumber + ":" + row.episodeNumber;
     const at = episodeAirtimeMs(row.airDate);
     times.set(key, times.has(key) || at === null || at !== row.airtimeMs ? null :
@@ -308,9 +366,23 @@ async function calendarSlots(
   // projection may still be catching up, especially after a new tracking row.
   for (const s of await pendingAirtimes(ctx, show)) {
     const key = s.season + ":" + s.episode;
-    if (show.timedReleaseAt === s.at || !times.has(key)) times.set(key, s);
+    // After a withdrawal the new evening clock can still be too far
+    // away to arm. Its unique shared entry supersedes the old projection.
+    const correctedFinale = s.season === 2 && s.episode === 10 && isFinaleSeries(show) &&
+      show.totalEpisodes === 20 && s.at > DEXTER_FINALE.at;
+    if (show.timedReleaseAt === s.at || correctedFinale || !times.has(key)) times.set(key, s);
   }
   return Array.from(times.values()).filter((s): s is Slot => s !== null);
+}
+
+async function currentSlots(ctx: QueryCtx, show: Doc<"shows">, viewer: Doc<"userShows"> | null) {
+  const scheduled = viewer ? await calendarSlots(ctx, show, viewer) : await pendingAirtimes(ctx, show);
+  if (!isFinaleSeries(show)) return scheduled;
+  const verified = await hasStreamingFinale(ctx, show);
+  const slots = scheduled.filter(s => s.season !== 2 || s.episode !== 10 ||
+    (!verified && s.at !== DEXTER_FINALE.at));
+  if (verified) slots.push({ season: 2, episode: 10, ...(show.streamingRelease ?? { at: DEXTER_FINALE.at }) });
+  return slots;
 }
 
 export async function detailAirtimes(
@@ -319,7 +391,7 @@ export async function detailAirtimes(
   if (show.mediaType !== "tv" || !show.tmdbId || !show.tvmazeId ||
       (viewer && (viewer.userId !== userId || viewer.showId !== show._id))) return null;
   const postponed = activePostponements(show);
-  const scheduled = viewer ? await calendarSlots(ctx, show, viewer) : await pendingAirtimes(ctx, show);
+  const scheduled = await currentSlots(ctx, show, viewer);
   const slots = scheduled.filter(slot => !postponed.some(p =>
     slot.season === p.season && slot.episode === p.episode && slot.at < p.date));
   if (!slots.length && !viewer?.earlyWatches?.length && !postponed.length) return null;
@@ -339,14 +411,29 @@ export async function pendingEpisodeKeys(
   ctx: QueryCtx,
   stored: Doc<"shows"> | undefined,
   viewer: Doc<"userShows"> | null,
+  timeZone?: string,
 ) {
   if (!stored || stored.mediaType !== "tv" || !stored.tmdbId || !stored.tvmazeId) return new Set<string>();
   // A catch-up action can contain a single remaining episode. A first
   // watch may also predate this viewer's own calendar projection.
-  const slots = viewer ? await calendarSlots(ctx, stored, viewer) : await pendingAirtimes(ctx, stored);
-  const pending = new Set([...slots, ...(viewer?.earlyWatches ?? [])]
-    .filter(s => s.at > Date.now()).map(s => s.season + ":" + s.episode));
-  for (const row of activePostponements(stored)) pending.add(row.season + ":" + row.episode);
+  const slots = await currentSlots(ctx, stored, viewer);
+  const now = Date.now();
+  const localDayStarted = (season: number, episode: number, date: number) =>
+    !!timeZone && isFinaleSeries(stored) && season === 2 && episode === 10 &&
+    date % 86400000 === 0 && date >= Date.parse(DEXTER_FINALE.broadcastDay) &&
+    watchlistLocalDate(now, normalizeWatchlistTimeZone(timeZone)) >= new Date(date).toISOString().slice(0, 10);
+  const pending = new Set(slots.filter(s => s.at > now).map(s => s.season + ":" + s.episode));
+  for (const s of viewer?.earlyWatches ?? []) {
+    if (s.at > now && !(s.dateOnly && localDayStarted(s.season, s.episode, s.at))) {
+      pending.add(s.season + ":" + s.episode);
+    }
+  }
+  for (const row of activePostponements(stored)) {
+    // Home treats a date without an hour as a local day. Never use the
+    // device's zone to bypass an exact clock or a different show's hold.
+    if (localDayStarted(row.season, row.episode, row.date)) continue;
+    pending.add(row.season + ":" + row.episode);
+  }
   return pending;
 }
 
@@ -365,7 +452,7 @@ export async function undidReleasedWatch(
   if (rows.length > 128) return false;
   const held = new Set<string>();
   for (const row of rows) {
-    if (row.showId !== show._id || row.userShowId !== viewer._id) continue;
+    if (row.showId !== show._id || row.userShowId !== viewer._id || staleFinaleProjection(show, row)) continue;
     if (row.date > today || row.airtimeMs > now || (episodeAirtimeMs(row.airDate) ?? 0) > now) {
       held.add(row.seasonNumber + ":" + row.episodeNumber);
     }
@@ -386,9 +473,10 @@ export async function requireReleasedEpisodes<T extends { season?: number; episo
   viewer: Doc<"userShows"> | null,
   episodes: T[],
   season?: number,
+  timeZone?: string,
 ) {
   if (!episodes.length || !stored || stored.mediaType !== "tv" || !stored.tmdbId || !stored.tvmazeId) return;
-  const pending = await pendingEpisodeKeys(ctx, stored, viewer);
+  const pending = await pendingEpisodeKeys(ctx, stored, viewer, timeZone);
   const movedPremiere = activePostponements(stored).some(p => p.season === stored.totalSeasons && p.episode === 1);
   const oldChecklist = stored.tmdbId === THREE_BODY_PROBLEM && stored.imdbId === "tt13016388" &&
     stored.tvmazeId === 53277 && stored.totalSeasons === 2 && stored.totalEpisodes === 14;

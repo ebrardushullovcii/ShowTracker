@@ -5,6 +5,7 @@ export type WidgetEpisode = {
   seasonNumber: number;
   episodeNumber: number;
   airDate?: string;
+  releasedWithoutDate?: boolean;
 };
 
 export type WidgetReleaseContext = {
@@ -43,7 +44,8 @@ export function findWidgetNextEpisodes<T extends WidgetEpisode>(
     const key = widgetEpisodeKey(episode);
     if (episode.seasonNumber < 1 || episode.episodeNumber < 1 || seen.has(key)) continue;
     const release = widgetEpisodeRelease(episode, context);
-    if (!release || release.availableAt > context.now) continue;
+    if (!release && (!episode.releasedWithoutDate || episode.airDate)) continue;
+    if (release && release.availableAt > context.now) continue;
     seen.add(key);
     next.push(episode);
   }

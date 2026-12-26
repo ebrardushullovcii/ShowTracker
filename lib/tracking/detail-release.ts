@@ -1,15 +1,65 @@
 import type { NormalizedEpisode } from "../api/types";
-import { getEpisodeAvailabilityLabel, isEpisodeReleased } from "../show-detail-helpers";
+import { DEXTER_FINALE, isFinaleTitle } from "../api/reviewed-tv";
+import { getEpisodeAvailabilityLabel, isEpisodeReleased, parseEpisodeAirDate } from "../show-detail-helpers";
 
-type Slot = { season: number; episode: number; at: number };
+type Slot = { season: number; episode: number; at: number; broadcastDay?: string };
 export type DetailAirtimes = {
   tmdbId: number;
   afterAirtime: boolean;
   released: number | null;
-  earlyWatches?: (Slot & { position?: number })[];
+  earlyWatches?: (Slot & { position?: number; dateOnly?: boolean })[];
   postponed?: { season: number; episode: number; date: number }[];
   slots: Slot[];
 };
+
+// Date-only postponements are stored at UTC midnight. A viewer west of
+// UTC should still see the hold until their checklist reaches that day.
+export function localWatchHoldEnd(slot: { at: number; dateOnly?: boolean }) {
+  if (!slot.dateOnly) return slot.at;
+  const local = parseEpisodeAirDate(new Date(slot.at).toISOString().slice(0, 10));
+  return Math.max(slot.at, local?.getTime() ?? slot.at);
+}
+
+// The day is local for marking and display. Removing a previously saved
+// early watch still uses the more conservative localWatchHoldEnd.
+export function localReleaseDay(tmdbId: number, season: number, episode: number, date: number) {
+  if (tmdbId !== DEXTER_FINALE.tmdbId || season !== 2 || episode !== 10 ||
+      date % 86400000 !== 0 || date < Date.parse(DEXTER_FINALE.broadcastDay)) return date;
+  return parseEpisodeAirDate(new Date(date).toISOString().slice(0, 10))?.getTime() ?? date;
+}
+
+// An import and the phone's season response can disagree until the next
+// update. A confirmation for nine released episodes must not remove a
+// tenth mark just because its former clock has passed on the server.
+export function omittedTimedWatches(
+  timing: DetailAirtimes | null | undefined,
+  offered: readonly Pick<NormalizedEpisode, "seasonNumber" | "episodeNumber">[],
+  season?: number,
+) {
+  if (!timing) return [];
+  const listed = new Set(offered.map(e => e.seasonNumber + ":" + e.episodeNumber));
+  const omitted = new Set<string>();
+  // A date-only entry may already be available locally while its saved
+  // watch is still protected. Capture that promise even if it is listed.
+  const now = Date.now();
+  for (const slot of timing.earlyWatches ?? []) {
+    if ((season === undefined || slot.season === season) && localWatchHoldEnd(slot) > now) {
+      omitted.add(slot.season + ":" + slot.episode);
+    }
+  }
+  for (const slot of [...timing.slots, ...(timing.earlyWatches ?? []), ...(timing.postponed ?? [])]) {
+    if (season !== undefined && slot.season !== season) continue;
+    const key = slot.season + ":" + slot.episode;
+    if (!listed.has(key)) omitted.add(key);
+  }
+  return Array.from(omitted);
+}
+
+// A sheet can stay open across airtime or a calendar replacement. A fresh
+// restriction can narrow the action, but an expired one cannot widen it.
+export function watchExclusions(atOpen: Iterable<string>, atConfirm: Iterable<string>) {
+  return new Set([...atOpen, ...atConfirm]);
+}
 
 // Only infer a shared time within the provider's broadcast day. A late
 // network listing may cross midnight in UTC.
@@ -32,6 +82,8 @@ export function applySeasonAirtimes(episodes: NormalizedEpisode[], timing?: Deta
     episodes.every((e, i) => e.seasonNumber === season && e.episodeNumber === i + 1) &&
     matches(episodes[0], first.at) ? first.at : undefined;
   const byNumber = new Map(slots.map(s => [s.episode, s.at]));
+  const stream = timing.tmdbId === DEXTER_FINALE.tmdbId && season === 2
+    ? slots.find(s => s.episode === 10) : undefined;
   return episodes.map(e => {
     if (e.seasonNumber !== season) return e;
     const at = byNumber.get(e.episodeNumber) ?? (e.airDate === episodes[0].airDate ? premiere : undefined);
@@ -40,9 +92,16 @@ export function applySeasonAirtimes(episodes: NormalizedEpisode[], timing?: Deta
       // A stale open checklist may still carry today's date. The revised
       // day is known, but it is not an exact early-confirmation time.
       const airDate = Date.parse(e.airDate ?? "") > delay ? e.airDate : new Date(delay).toISOString().slice(0, 10);
-      return { ...e, airDate, postponedUntil: delay };
+      return { ...e, airDate, postponedUntil: localReleaseDay(timing.tmdbId, season, e.episodeNumber, delay) };
     }
     if (at === undefined) return e;
+    const d = DEXTER_FINALE;
+    if (stream && e.episodeNumber === 10 && e.id === "tmdb-episode:" + d.episodeId && isFinaleTitle(e.name) &&
+        (stream.at === d.at || stream.broadcastDay) &&
+        (e.airDate === (stream.broadcastDay ?? d.broadcastDay) ||
+          (!e.airDate && timing.released === 20 && stream.at <= now))) {
+      return { ...e, airDate: new Date(stream.at).toISOString(), scheduledAt: stream.at };
+    }
     const inferred = !byNumber.has(e.episodeNumber);
     // The server rejects a direct future coordinate even when the episode
     // list has an older date. Offer confirmation; never copy this conflict
@@ -56,7 +115,8 @@ export function applySeasonAirtimes(episodes: NormalizedEpisode[], timing?: Deta
 export function canIncludeInBulk(episode: NormalizedEpisode, now = new Date()) {
   if (episode.postponedUntil && now.getTime() < episode.postponedUntil) return false;
   return episode.scheduledAt === undefined
-    ? isEpisodeReleased(episode.airDate, now) : episode.scheduledAt <= now.getTime();
+    ? (!episode.airDate && !!episode.releasedWithoutDate) || isEpisodeReleased(episode.airDate, now)
+    : episode.scheduledAt <= now.getTime();
 }
 
 export function datedEpisodes(episodes: NormalizedEpisode[], now = Date.now(), confirmed?: NormalizedEpisode) {
@@ -88,6 +148,9 @@ export function detailAvailability(episode: NormalizedEpisode, now = new Date())
       stateLabel: "Rescheduled", stateClassName: "text-warning" };
   }
   const at = episode.scheduledAt;
+  if (at === undefined && !episode.airDate && episode.releasedWithoutDate) {
+    return { isReleased: true, dateLabel: "Air date unavailable", stateLabel: "Released", stateClassName: "text-success" };
+  }
   if (at === undefined) return getEpisodeAvailabilityLabel(episode.airDate, now);
   const start = new Date(at);
   const today = start.toDateString() === now.toDateString();
