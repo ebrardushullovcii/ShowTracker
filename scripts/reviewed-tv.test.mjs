@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fetchTmdbDetails } from "./schedule-confidence.mjs";
-import { reviewedSeasonSize, reviewedStreamingPremiere } from "../lib/api/reviewed-tv.ts";
+import { reviewedSeasonSize, reviewedStreamingDates } from "../lib/api/reviewed-tv.ts";
 
 process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
 const { getTmdbSeasonDetails, getTmdbShowDetails } = await import("../lib/api/tmdb.ts");
@@ -77,13 +77,53 @@ test("only AMC's confirmed early release bridges its two premiere dates", () => 
     name: "Salem Coven: Witch City", air_date: "2026-12-30" };
   const season = { id: 529586, season_number: 3, episodes: [episode, { episode_number: 2 }] };
   const start = Date.parse("2026-12-21T17:00:00Z");
-  assert.equal(reviewedStreamingPremiere(207863, season, start - 1), season);
-  assert.equal(reviewedStreamingPremiere(207863, season, Date.parse("2026-12-30")), season);
-  assert.equal(reviewedStreamingPremiere(207864, season, start), season);
-  const corrected = reviewedStreamingPremiere(207863, season, start);
+  assert.equal(reviewedStreamingDates(207863, season, start - 1), season);
+  assert.equal(reviewedStreamingDates(207863, season, Date.parse("2026-12-30")), season);
+  assert.equal(reviewedStreamingDates(207864, season, start), season);
+  const corrected = reviewedStreamingDates(207863, season, start);
   assert.equal(corrected.episodes[0].air_date, "2026-12-21");
   assert.equal(corrected.episodes[1], season.episodes[1]);
   assert.equal(episode.air_date, "2026-12-30");
   episode.air_date = "2027-01-06";
-  assert.equal(reviewedStreamingPremiere(207863, season, start), season);
+  assert.equal(reviewedStreamingDates(207863, season, start), season);
+});
+
+test("a verified Friday stream remains watchable while the Sunday TV listing is still future", async t => {
+  const episode = { id: 7784671, show_id: 259909, season_number: 2, episode_number: 9,
+    name: "Credit Where Credit is Due", air_date: "2026-12-27" };
+  const next = { ...episode, id: 7784673, episode_number: 10, name: "Now You See Me", air_date: "2027-01-03" };
+  const season = { id: 479648, season_number: 2, episodes: [
+    ...Array.from({ length: 8 }, (_, i) => ({ episode_number: i + 1, air_date: "2026-12-20" })),
+    episode, next,
+  ] };
+  const at = Date.parse("2026-12-25T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: at - 1 });
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.ok(new URL(url).pathname.endsWith("/tv/259909/season/2"));
+    return Response.json(season);
+  });
+  const current = async () => (await getTmdbSeasonDetails(259909, 2, { cache: false })).episodes;
+  assert.deepEqual(await current(), season.episodes);
+  t.mock.timers.setTime(at);
+  const entries = await current();
+  assert.equal(entries[8].air_date, "2026-12-25");
+  assert.equal(entries[8].id, episode.id);
+  assert.deepEqual(entries.slice(0, 8), season.episodes.slice(0, 8));
+  assert.deepEqual(entries[9], next);
+  assert.equal(episode.air_date, "2026-12-27");
+  for (const change of [
+    s => { s.id++; }, s => { s.season_number++; }, s => { s.episodes.pop(); },
+    s => { s.episodes[8].id++; }, s => { s.episodes[8].show_id++; }, s => { s.episodes[8].season_number++; },
+    s => { s.episodes[8].episode_number++; }, s => { s.episodes[8].name = "A different episode"; },
+    s => { s.episodes[8].air_date = null; }, s => { s.episodes[8].air_date = "2027-01-02"; },
+  ]) {
+    const changed = structuredClone(season);
+    change(changed);
+    assert.equal(reviewedStreamingDates(259909, changed, at), changed);
+  }
+  assert.equal(reviewedStreamingDates(259910, season, at), season);
+  t.mock.timers.setTime(Date.parse("2026-12-26T20:30Z"));
+  assert.equal((await current())[8].air_date, "2026-12-25");
+  t.mock.timers.setTime(Date.parse("2026-12-28T00:00Z"));
+  assert.deepEqual(await current(), season.episodes);
 });

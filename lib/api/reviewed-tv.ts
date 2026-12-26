@@ -55,3 +55,17 @@ export function reviewedStreamingPremiere(id: number, season: TmdbSeasonDetails,
       first.name !== "Salem Coven: Witch City") return season;
   return { ...season, episodes: [{ ...first, air_date: "2026-12-21" }, ...season.episodes!.slice(1)] };
 }
+
+// Paramount+ lists S2E9 on Dec 25, two days before the Sunday broadcast.
+// Only bridge the observed conflict after the existing Schedule slot.
+// https://www.paramountplus.com/shows/video/ALVE01M4GR83VNECRRDFX0AD1TVZ5M/
+export function reviewedStreamingDates(id: number, season: TmdbSeasonDetails, now = Date.now()) {
+  if (id !== 259909) return reviewedStreamingPremiere(id, season, now);
+  if (season.season_number !== 2 || season.id !== 479648 || season.episodes?.length !== 10 ||
+      now < Date.parse("2026-12-25T12:00Z") || now >= Date.parse("2026-12-28T00:00Z")) return season;
+  const e = season.episodes[8];
+  if (e?.id !== 7784671 || e.show_id !== id || e.season_number !== 2 || e.episode_number !== 9 ||
+      e.name !== "Credit Where Credit is Due" || e.air_date !== "2026-12-27") return season;
+  return { ...season, episodes: season.episodes.map((row, i) =>
+    i === 8 ? { ...row, air_date: "2026-12-25" } : row) };
+}

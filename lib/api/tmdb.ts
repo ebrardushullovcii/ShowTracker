@@ -2,7 +2,7 @@ import { plainBio, type Person } from "../people";
 import { getCached, setCached } from "./cache";
 import { waitWithAbort } from "./cooldown";
 import { readErrorBody } from "./error-body";
-import { reviewedSeasonSize, reviewedStreamingPremiere, THREE_BODY_PROBLEM } from "./reviewed-tv";
+import { reviewedSeasonSize, reviewedStreamingDates, THREE_BODY_PROBLEM } from "./reviewed-tv";
 import type { TmdbCreditsPayload } from "./credits";
 import { normalizeTmdbMedia } from "./normalize";
 import type { NormalizedShow } from "./types";
@@ -637,7 +637,7 @@ export async function getTmdbSeasonDetails(
     cache: options?.cache,
     shouldCache: (season) => Array.isArray(season?.episodes),
   });
-  return reviewedStreamingPremiere(id, season);
+  return reviewedStreamingDates(id, season);
 }
 
 /** Only how long a season's episodes are, 0 where nobody knows. Small enough to keep. */
