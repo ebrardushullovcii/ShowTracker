@@ -3139,6 +3139,27 @@ async function ensureShowRecord(
   return { showId: existing._id, show };
 }
 
+function resolveAnimeRelationRoot(
+  show: Pick<ShowPayload, "mediaType" | "rootAnilistId" | "anilistId">,
+  existingUserShow?: Pick<Doc<"userShows">, "relationRootAnilistId"> | null,
+  incomingRootAnilistId?: number
+): number | undefined {
+  if (show.mediaType !== "anime") {
+    return undefined;
+  }
+  if (typeof incomingRootAnilistId === "number") {
+    return incomingRootAnilistId;
+  }
+  if (
+    typeof show.rootAnilistId === "number" &&
+    (show.rootAnilistId !== show.anilistId ||
+      typeof existingUserShow?.relationRootAnilistId !== "number")
+  ) {
+    return show.rootAnilistId;
+  }
+  return existingUserShow?.relationRootAnilistId ?? show.rootAnilistId ?? show.anilistId;
+}
+
 async function ensureShowRecordId(ctx: MutationCtx, args: ShowPayload) {
   return (await ensureShowRecord(ctx, args)).showId;
 }
@@ -5879,20 +5900,22 @@ export const addToWatchlist = mutation({
   args: showInput,
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args);
-    const relationRootAnilistId =
-      args.mediaType === "anime"
-        ? args.rootAnilistId ?? args.anilistId
-        : undefined;
-    const isAnimeRoot =
-      args.mediaType === "anime" &&
-      typeof args.anilistId === "number" &&
-      relationRootAnilistId === args.anilistId;
+    const { showId, show } = await ensureShowRecord(ctx, args);
 
     const existing = await ctx.db
       .query("userShows")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
+
+    const relationRootAnilistId = resolveAnimeRelationRoot(
+      show,
+      existing,
+      args.rootAnilistId
+    );
+    const isAnimeRoot =
+      args.mediaType === "anime" &&
+      typeof args.anilistId === "number" &&
+      relationRootAnilistId === args.anilistId;
 
     if (existing) {
       if (typeof relationRootAnilistId === "number") {
@@ -6108,22 +6131,23 @@ export const setWatchlistStatus = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, show } = await ensureShowRecord(ctx, args.show);
     const now = Date.now();
     const watchingWithOthers = args.status === "watching" && args.watchingWithOthers === true;
     const watchingWithNames = watchingWithOthers
       ? normalizeWatchingWithNames(args.watchingWithNames)
       : [];
 
-    const relationRootAnilistId =
-      args.show.mediaType === "anime"
-        ? args.show.rootAnilistId ?? args.show.anilistId
-        : undefined;
-
     const existing = await ctx.db
       .query("userShows")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
+
+    const relationRootAnilistId = resolveAnimeRelationRoot(
+      show,
+      existing,
+      args.show.rootAnilistId
+    );
 
     const nextStatus = resolveManualTrackingStatus(
       args.status,
@@ -6358,10 +6382,11 @@ export const importTrackedShows = mutation({
       let userShowId: Id<"userShows">;
 
       const hasWatchedEpisodes = item.watchedEpisodes.length > 0;
-      const relationRootAnilistId =
-        item.show.mediaType === "anime"
-          ? item.show.rootAnilistId ?? item.show.anilistId
-          : undefined;
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        existingUserShow,
+        item.show.rootAnilistId
+      );
       const importedAddedAt =
         typeof item.followedAt === "number" && Number.isFinite(item.followedAt)
           ? Math.min(item.followedAt, now)
@@ -6873,6 +6898,11 @@ export const toggleEpisodeWatched = mutation({
     }
 
     if (!userShow) {
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        null,
+        args.show.rootAnilistId
+      );
       const userShowId = await ctx.db.insert("userShows", {
         userId,
         showId,
@@ -6881,6 +6911,12 @@ export const toggleEpisodeWatched = mutation({
         watchedEpisodesCount: 0,
         watchedTotalCount: 0,
         watchedRuntimeMinutes: 0,
+        ...(typeof relationRootAnilistId === "number"
+          ? {
+              relationRootAnilistId,
+              isAutoTracked: false,
+            }
+          : {}),
         addedAt: Date.now(),
         lastWatchedAt: Date.now(),
       });
@@ -7029,6 +7065,11 @@ export const batchRewatchEpisodes = mutation({
       .unique();
 
     if (!userShow) {
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        null,
+        args.show.rootAnilistId
+      );
       const userShowId = await ctx.db.insert("userShows", {
         userId,
         showId,
@@ -7037,6 +7078,12 @@ export const batchRewatchEpisodes = mutation({
         watchedEpisodesCount: 0,
         watchedTotalCount: 0,
         watchedRuntimeMinutes: 0,
+        ...(typeof relationRootAnilistId === "number"
+          ? {
+              relationRootAnilistId,
+              isAutoTracked: false,
+            }
+          : {}),
         addedAt: now,
         lastWatchedAt: now,
       });
@@ -7230,6 +7277,11 @@ export const batchMarkEpisodesWatched = mutation({
       .unique();
 
     if (!userShow) {
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        null,
+        args.show.rootAnilistId
+      );
       const userShowId = await ctx.db.insert("userShows", {
         userId,
         showId,
@@ -7238,6 +7290,12 @@ export const batchMarkEpisodesWatched = mutation({
         watchedEpisodesCount: 0,
         watchedTotalCount: 0,
         watchedRuntimeMinutes: 0,
+        ...(typeof relationRootAnilistId === "number"
+          ? {
+              relationRootAnilistId,
+              isAutoTracked: false,
+            }
+          : {}),
         addedAt: now,
         lastWatchedAt: now,
       });
@@ -7391,6 +7449,11 @@ export const markSeasonWatched = mutation({
       .unique();
 
     if (!userShow) {
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        null,
+        args.show.rootAnilistId
+      );
       const userShowId = await ctx.db.insert("userShows", {
         userId,
         showId,
@@ -7399,6 +7462,12 @@ export const markSeasonWatched = mutation({
         watchedEpisodesCount: 0,
         watchedTotalCount: 0,
         watchedRuntimeMinutes: 0,
+        ...(typeof relationRootAnilistId === "number"
+          ? {
+              relationRootAnilistId,
+              isAutoTracked: false,
+            }
+          : {}),
         addedAt: now,
         lastWatchedAt: now,
       });
@@ -7652,17 +7721,98 @@ export const clearRelatedAnimeWatched = mutation({
       return { removedCount: 0, showsCleared: 0 };
     }
 
-    const relationRootAnilistId = sourceShow.rootAnilistId ?? sourceShow.anilistId;
+    const sourceUserShow = await ctx.db
+      .query("userShows")
+      .withIndex("by_user_show", (q) =>
+        q.eq("userId", userId).eq("showId", sourceShow._id)
+      )
+      .unique();
+    const relationRootAnilistId = resolveAnimeRelationRoot(sourceShow, sourceUserShow);
     if (typeof relationRootAnilistId !== "number") {
       return { removedCount: 0, showsCleared: 0 };
     }
 
-    const relatedUserShows = await ctx.db
+    const relatedUserShowsById = new Map<Id<"userShows">, Doc<"userShows">>();
+    const seenShowIds = new Set<Id<"shows">>();
+    const addUserShow = (entry: Doc<"userShows"> | null) => {
+      if (!entry) return;
+      relatedUserShowsById.set(entry._id, entry);
+      seenShowIds.add(entry.showId);
+    };
+
+    addUserShow(sourceUserShow);
+
+    const byRootUserShows = await ctx.db
       .query("userShows")
       .withIndex("by_user_relation_root", (q) =>
         q.eq("userId", userId).eq("relationRootAnilistId", relationRootAnilistId)
       )
-      .take(RELATION_SYNC_MAX_GRAPH_NODES);
+      .collect();
+    for (const entry of byRootUserShows) {
+      addUserShow(entry);
+    }
+
+    const franchiseShowIds = new Set<Id<"shows">>([sourceShow._id]);
+    const franchiseShowsByRoot = await ctx.db
+      .query("shows")
+      .withIndex("by_rootAnilistId", (q) => q.eq("rootAnilistId", relationRootAnilistId))
+      .collect();
+    const relatedAnilistIds = new Set<number>([relationRootAnilistId]);
+    for (const id of sourceShow.relatedAnilistIds ?? []) {
+      relatedAnilistIds.add(id);
+    }
+    const coveredAnilistIds = new Set<number>();
+    if (typeof sourceShow.anilistId === "number") {
+      coveredAnilistIds.add(sourceShow.anilistId);
+    }
+    for (const candidate of franchiseShowsByRoot) {
+      if (candidate.mediaType !== "anime") continue;
+      franchiseShowIds.add(candidate._id);
+      if (typeof candidate.anilistId === "number") {
+        coveredAnilistIds.add(candidate.anilistId);
+      }
+      for (const id of candidate.relatedAnilistIds ?? []) {
+        relatedAnilistIds.add(id);
+      }
+    }
+
+    const missingAnilistIds = Array.from(relatedAnilistIds).filter(
+      (id) => !coveredAnilistIds.has(id)
+    );
+    if (missingAnilistIds.length > 0) {
+      const extraRows = await Promise.all(
+        missingAnilistIds.map((id) =>
+          ctx.db
+            .query("shows")
+            .withIndex("by_anilistId", (q) => q.eq("anilistId", id))
+            .collect()
+        )
+      );
+      for (const rows of extraRows) {
+        for (const row of rows) {
+          if (row.mediaType === "anime") {
+            franchiseShowIds.add(row._id);
+          }
+        }
+      }
+    }
+
+    const missingShowIds = Array.from(franchiseShowIds).filter((id) => !seenShowIds.has(id));
+    if (missingShowIds.length > 0) {
+      const extraUserShows = await Promise.all(
+        missingShowIds.map((showId) =>
+          ctx.db
+            .query("userShows")
+            .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
+            .unique()
+        )
+      );
+      for (const entry of extraUserShows) {
+        addUserShow(entry);
+      }
+    }
+
+    const relatedUserShows = Array.from(relatedUserShowsById.values());
 
     let removedCount = 0;
     let showsCleared = 0;
@@ -8769,6 +8919,11 @@ export const batchMarkWatched = mutation({
       .unique();
 
     if (!userShow) {
+      const relationRootAnilistId = resolveAnimeRelationRoot(
+        show,
+        null,
+        args.show.rootAnilistId
+      );
       const userShowId = await ctx.db.insert("userShows", {
         userId,
         showId,
@@ -8777,6 +8932,12 @@ export const batchMarkWatched = mutation({
         watchedEpisodesCount: 0,
         watchedTotalCount: 0,
         watchedRuntimeMinutes: 0,
+        ...(typeof relationRootAnilistId === "number"
+          ? {
+              relationRootAnilistId,
+              isAutoTracked: false,
+            }
+          : {}),
         addedAt: Date.now(),
         lastWatchedAt: Date.now(),
       });

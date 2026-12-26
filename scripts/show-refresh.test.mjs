@@ -433,3 +433,98 @@ test("a verified season publishes once at airtime, with current progress and no 
   assert.equal(JSON.parse(ctx.tables.scheduleCache[0].episodes).length, 10);
   assert.deepEqual(ctx.tables.userShows, after.userShows);
 });
+
+test("tracking metadata enrichment before airtime does not cancel a scheduled full-season drop", async t => {
+  const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { ctx, nightly } = fixture(t, { initial: 10, total: 20, provider: 20 });
+  const { shows: showRows, userShows, feedProjections } = ctx.tables;
+  const show = showRows[0];
+  Object.assign(show, { tvmazeId: 12, totalSeasons: 1, totalEpisodes: 20, releasedEpisodes: 10 });
+  ctx.tables.watchedEpisodes.splice(10);
+  userShows[0].watchedEpisodesCount = 10;
+  userShows[0].status = "completed";
+  const now = Date.now(), at = now + 3_600_000;
+  const autoPaused = {
+    ...userShows[0], _id: "auto", userId: "auto", status: "paused",
+    watchedEpisodesCount: 9, autoPausedAt: now - day,
+  };
+  const manualPaused = {
+    ...userShows[0], _id: "manual", userId: "manual", status: "paused",
+    watchedEpisodesCount: 9, autoPausedAt: undefined,
+  };
+  userShows.push(autoPaused, manualPaused);
+
+  const jobs = [];
+  ctx.scheduler = { runAt: async (_time, _fn, args) => jobs.push(args) };
+  const episodes = Array.from({ length: 10 }, (_, i) => ({
+    seasonNumber: 2, episodeNumber: i + 1,
+    airDate: new Date(at).toISOString(), airTimestamp: at,
+  }));
+  await nightly(10, now, {
+    providerIds: { tmdbId: 42, tvmazeId: 12 }, expectedShowVersion: showRefreshVersion(show),
+    timedReleaseAt: at, timedReleaseCount: 10, totalEpisodes: 20, releaseState: "upcoming",
+    latestReleased: undefined, nextScheduled: episodes[0], upcomingEpisodes: episodes,
+  });
+  assert.equal(jobs.length, 1);
+
+  // Before airtime, a viewer favorites the show and watches an episode carrying fresh two-season metadata
+  // and a previously missing IMDb ID.
+  const clientShow = {
+    title: "Mystery", mediaType: "tv", tmdbId: 42, imdbId: "tt20261228",
+    status: "returning", totalEpisodes: 20, totalSeasons: 2, lastUpdated: now + 1000,
+  };
+  await shows.setFavoriteStatus._handler(ctx, { show: clientShow, isFavorite: true });
+  await shows.toggleEpisodeWatched._handler(ctx, {
+    show: clientShow, season: 1, episode: 1, action: "toggle", watched: false,
+  });
+  await shows.toggleEpisodeWatched._handler(ctx, {
+    show: clientShow, season: 1, episode: 1, action: "toggle", watched: true,
+  });
+  assert.equal(show.totalSeasons, 2);
+  assert.equal(show.imdbId, "tt20261228");
+  assert.notEqual(showRefreshVersion(show), jobs[0].version);
+
+  t.mock.method(Date, "now", () => at);
+  await publishTimedEpisode._handler(ctx, jobs[0]);
+
+  assert.equal(show.releasedEpisodes, 20);
+  assert.equal(show.timedReleaseAt, undefined);
+  assert.equal(show.timedReleaseCount, undefined);
+  assert.deepEqual(userShows.map(r => r.status), ["watching", "watching", "paused"]);
+  assert.equal(feedProjections.find(p => p.userId === "auto").remainingEpisodes, 11);
+  assert.equal(feedProjections.find(p => p.userId === "u").remainingEpisodes, 10);
+
+  // Replay must still be a no-op once published.
+  const after = structuredClone(ctx.tables);
+  await publishTimedEpisode._handler(ctx, jobs[0]);
+  assert.deepEqual(ctx.tables, after);
+});
+
+test("timed release version compatibility rejects shrunk seasons, overwritten IDs, and rescheduled timers", async () => {
+  const { isTimedReleaseVersionCompatible, showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const base = {
+    lastUpdated: 100, releasedEpisodes: 10, totalEpisodes: 20, totalSeasons: 1,
+    status: "returning", confirmedRelease: undefined, mediaType: "tv",
+    tmdbId: 42, tvdbId: undefined, tvmazeId: 12, anilistId: undefined, malId: undefined, imdbId: undefined,
+    timedReleaseAt: 5000, timedReleaseCount: 10,
+  };
+  const scheduled = showRefreshVersion(base);
+
+  assert.equal(isTimedReleaseVersionCompatible(base, scheduled), true);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, totalSeasons: 2, imdbId: "tt123", tvdbId: 99 }, scheduled), true);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, totalSeasons: 0 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, status: "ended" }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, totalEpisodes: 21 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, releasedEpisodes: 11 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, lastUpdated: 101 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, timedReleaseAt: 6000 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, timedReleaseCount: 8 }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible({ ...base, timedReleaseAt: undefined, timedReleaseCount: undefined }, scheduled), false);
+  assert.equal(isTimedReleaseVersionCompatible(base, "not-json"), false);
+
+  const withImdb = { ...base, imdbId: "tt111" };
+  assert.equal(isTimedReleaseVersionCompatible({ ...withImdb, imdbId: "tt222" }, showRefreshVersion(withImdb)), false);
+  const withoutStatus = { ...base, status: undefined };
+  assert.equal(isTimedReleaseVersionCompatible({ ...withoutStatus, status: "returning" }, showRefreshVersion(withoutStatus)), true);
+});
