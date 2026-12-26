@@ -36,4 +36,9 @@ crons.cron(
 //   internal.shows.sendDroppedReminders
 // );
 
+// Catch date changes even when the watch was recorded before the new
+// schedule arrived. A separate job keeps provider failures off the Home path.
+crons.cron("verifiedFutureWatches", "10 1,5,9,13,17,21 * * *",
+  internal.scheduleWatchConflicts.reconcile, { dryRun: false });
+
 export default crons;

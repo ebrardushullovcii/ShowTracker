@@ -32,6 +32,7 @@ const ownedReaders: OwnedReader[] = [
   async (ctx, id) => (await ctx.db.query("userProfiles").withIndex("by_userId", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("userSocial").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
   async (ctx, id) => (await ctx.db.query("userStats").withIndex("by_user", q => q.eq("userId", id)).paginate(PAGE)).page,
+  async (ctx, id) => (await ctx.db.query("deferredEpisodeWatches").withIndex("by_user_show", q => q.eq("userId", id)).paginate(PAGE)).page,
 ];
 
 export const request = mutation({
