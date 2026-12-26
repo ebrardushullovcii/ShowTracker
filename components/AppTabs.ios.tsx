@@ -27,7 +27,7 @@ export default function IosTabsLayout() {
         <Label>For You</Label>
         <Icon sf="sparkles" />
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="trailers">
+      <NativeTabs.Trigger name="trailers" disableScrollToTop>
         <Label>Trailers</Label>
         <Icon sf={{ default: "film", selected: "film.fill" }} />
       </NativeTabs.Trigger>

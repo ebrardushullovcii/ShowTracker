@@ -15,7 +15,7 @@ export type TrailerCandidateSource = {
 };
 
 /** Finds a title's trailers. Resolves to null when it has no usable video. */
-export type TrailerResolver = (show: NormalizedShow) => Promise<TrailerFeedItem | null>;
+export type TrailerResolver = (show: NormalizedShow, signal?: AbortSignal) => Promise<TrailerFeedItem | null>;
 
 export type TrailerFeedOptions = {
   source: TrailerCandidateSource;
@@ -82,6 +82,28 @@ export class TrailerFeed {
 
   snapshot(): TrailerFeedSnapshot {
     return { items: this.items, exhausted: this.exhausted, failed: this.failed };
+  }
+
+  knows(key: string) {
+    return this.known.has(key);
+  }
+
+  /** Keep unseen pages and unresolved picks, including returning seasons.
+   * Already visited trailers wait behind them, as on the next visit. */
+  startWith(first: TrailerFeedItem, seen: ReadonlySet<string>) {
+    // A new head expands the queue by one, but promoting a queued title
+    // doesn't. Preserve the remaining work in either case so fill() can
+    // still deliver every lookup it already started.
+    const outstanding = Math.max(0, this.target - this.items.length);
+    this.known.add(first.key);
+    this.failed = false;
+    for (const key of seen) this.recentlySeen.add(key);
+    const rest = this.items.filter(item => item.key !== first.key);
+    const earlier = rest.filter(item => seen.has(item.key));
+    this.items = [first, ...rest.filter(item => !seen.has(item.key))];
+    this.heldBack.push(...earlier.map(item => ({ show: item.show, ready: item })));
+    if (earlier.length) this.exhausted = false;
+    this.target = this.items.length + outstanding;
   }
 
   dispose() {

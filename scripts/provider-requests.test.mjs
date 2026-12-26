@@ -8,7 +8,26 @@ import { requestTvMaze } from "../lib/api/tvmaze.ts";
 
 // TMDB reads its credentials at module load. All requests below use mocked fetch.
 process.env.EXPO_PUBLIC_TMDB_API_KEY = "test-key";
-const { requestTmdb } = await import("../lib/api/tmdb.ts");
+const { getTmdbCandidateList, requestTmdb } = await import("../lib/api/tmdb.ts");
+
+test("an explicit trailer refresh bypasses just its candidate page and keeps the last good response on failure", async t => {
+  let reply = 1;
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    reply ? Response.json({ results: [{ id: reply, title: "Film" }], page: 1, total_pages: 2 }) :
+      new Response("Offline", { status: 503 }));
+  const read = async (page, cache) =>
+    (await getTmdbCandidateList("movie", "/discover/movie", { page }, { cache })).candidates[0].show.tmdbId;
+  assert.equal(await read(1), 1);
+  assert.equal(await read(2), 1);
+  reply = 2;
+  assert.equal(await read(1), 1);
+  assert.equal(await read(1, false), 2);
+  assert.equal(await read(2), 1);
+  reply = 0;
+  await assert.rejects(read(1, false), { status: 503 });
+  assert.equal(await read(1), 2);
+  assert.equal(fetch.mock.callCount(), 4);
+});
 
 const requests = {
   TMDB: signal => requestTmdb("/test", {}, { signal }),

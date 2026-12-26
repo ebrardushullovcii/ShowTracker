@@ -377,6 +377,199 @@ test("each feed holds only its own titles, and starts when it is wanted", async 
   assert.deepEqual(ids(), [2, 4]);
 });
 
+function refreshFixture(source: Parameters<typeof createTrailerFeeds>[0]["fresh"]) {
+  const lists = { upcoming: [] as number[], out: [] as number[] };
+  const replaced: string[] = [];
+  const feeds = createTrailerFeeds({
+    tracked: none,
+    fresh: source,
+    resolve: async (show) => show.tmdbId === 99 ? null : {
+      key: `movie:${show.tmdbId}`, routeId: `tmdb:movie:${show.tmdbId}`, show,
+      videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+    },
+    onChange: (scope, snapshot, reset) => {
+      lists[scope] = snapshot.items.map((item) => item.show.tmdbId!);
+      if (reset) replaced.push(scope);
+    },
+  });
+  return { lists, feeds, replaced };
+}
+
+test("refresh starts the selected feed on a different playable trailer and leaves the other list intact", async () => {
+  const calls: string[] = [];
+  const { lists, feeds, replaced } = refreshFixture(async (scope, page, refresh) => {
+    calls.push([scope, page, !!refresh].join("/"));
+    return {
+      lists: [scope === "out" ? [out(10), out(11)] : refresh
+        ? [fresh(1), fresh(2), fresh(99), fresh(3), fresh(4)] : [fresh(1), fresh(2), fresh(3)]],
+      hasMore: false,
+    };
+  });
+  await feeds.open("out");
+  feeds.reach("out", 1);
+  await feeds.open("upcoming");
+  feeds.reach("upcoming", 1);
+  assert.equal(await feeds.refresh("upcoming", ["movie:3"]), "updated");
+  await feeds.open("upcoming");
+  assert.equal(lists.upcoming[0], 4);
+  assert.deepEqual(lists.out, [10, 11]);
+  assert.deepEqual(calls, ["out/1/false", "upcoming/1/false", "upcoming/1/true"]);
+  assert.equal(await feeds.refresh("out"), "updated");
+  assert.equal(lists.out[0], 10);
+  assert.equal(lists.upcoming[0], 4);
+  assert.deepEqual(replaced, ["upcoming", "out"]);
+});
+
+test("repeat presses do not duplicate requests or clear the playing trailer while loading", async () => {
+  let calls = 0;
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const { feeds, lists, replaced } = refreshFixture(async (_scope, _, refresh) => {
+    if (refresh) {
+      calls++;
+      await ready;
+    }
+    return { lists: [[fresh(1), fresh(2)]], hasMore: false };
+  });
+  await feeds.open("upcoming");
+  const first = feeds.refresh("upcoming");
+  assert.equal(await feeds.refresh("upcoming"), "ignored");
+  assert.equal(calls, 1);
+  assert.deepEqual(lists.upcoming, [1, 2]);
+  finish();
+  assert.equal(await first, "updated");
+  assert.equal(lists.upcoming[0], 2);
+  assert.deepEqual(replaced, ["upcoming"]);
+});
+
+test("empty, unchanged, failed and unplayable refreshes keep the old feed and allow retry", async () => {
+  let attempt = 0;
+  const { feeds, lists, replaced } = refreshFixture(async (_scope, _, refresh) => {
+    if (!refresh) return { lists: [[fresh(1), fresh(2)]], hasMore: false };
+    attempt++;
+    if (attempt === 1) throw new Error("temporary failure");
+    return { lists: [attempt === 2 ? [] : [fresh(attempt === 3 ? 1 : attempt === 4 ? 99 : 4)]], hasMore: false };
+  });
+  await feeds.open("upcoming");
+  for (const result of ["failed", "unchanged", "unchanged", "unchanged"]) {
+    assert.equal(await feeds.refresh("upcoming"), result);
+    assert.deepEqual(lists.upcoming, [1, 2]);
+    assert.deepEqual(replaced, []);
+  }
+  assert.equal(await feeds.refresh("upcoming"), "updated");
+  assert.deepEqual(lists.upcoming, [4, 2], "the unseen second pick is retained");
+});
+
+test("All time refreshes never consume recommendation rounds, returning picks or ratings, even on cancellation", async t => {
+  const candidates = Array.from({ length: 12 }, (_, i) => out(i + 1));
+  const ranker = rankerOf(Object.fromEntries(candidates.map((_, i) => [i + 1, 1 - i / 100]))) as LearningRanker;
+  ranker.learn = () => [];
+  const rounds = t.mock.method(ranker, "nextRound");
+  const news = t.mock.method(ranker, "askNews");
+  const ratings = t.mock.method(ranker, "scoreTitles");
+  const counts = () => [rounds, news, ratings].map(fn => fn.mock.callCount());
+  const returning = { ready: [], recall: t.mock.fn(async () => {}), search: t.mock.fn(async () => {}) };
+  let mode = "ok";
+  let active: number[] = [];
+  const feeds = createTrailerFeeds({
+    ranker, returning, tracked: none,
+    fresh: async () => {
+      if (mode === "failed") throw new Error("provider offline");
+      return { lists: [candidates], hasMore: false };
+    },
+    resolve: async show => ({
+      key: `movie:${show.tmdbId}`, routeId: `tmdb:movie:${show.tmdbId}`, show,
+      videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+    }),
+    onChange: (_, state) => { active = state.items.map(item => item.show.tmdbId!); },
+  });
+  await feeds.open("out");
+  const initial = counts();
+  const first = active;
+  assert.ok(initial[0] > 0 && first.length === 6);
+  for (let i = 0; i < 10; i++) {
+    const pending = feeds.refresh("out");
+    feeds.cancelRefresh("out");
+    assert.equal(await pending, "cancelled");
+  }
+  mode = "failed";
+  assert.equal(await feeds.refresh("out"), "failed");
+  assert.deepEqual(active, first);
+  mode = "ok";
+  assert.equal(await feeds.refresh("out"), "updated");
+  assert.deepEqual(active, first.slice(1));
+  assert.deepEqual(counts(), initial);
+  assert.equal(returning.recall.mock.callCount(), 1);
+  assert.equal(returning.search.mock.callCount(), 0);
+  feeds.reach("out", 1);
+  await feeds.open("out");
+  assert.equal(new Set(active).size, active.length);
+  assert.ok(active.length >= 8);
+});
+
+test("refresh skips watched and dropped shows, stops video lookups on a swipe and accepts a later retry", async () => {
+  const attempts: number[] = [];
+  let started!: () => void;
+  const resolving = new Promise<void>(done => { started = done; });
+  let last = 0;
+  const feeds = createTrailerFeeds({
+    tracked: none,
+    fresh: async (_, page, signal) => {
+      assert.equal(page, 1);
+      return { lists: [signal ? [fresh(2), fresh(3), fresh(4), fresh(5)] : [fresh(1)]], hasMore: false };
+    },
+    resolve: async (show, signal) => {
+      if (signal) {
+        attempts.push(show.tmdbId!);
+        if (attempts.length === 1) {
+          started();
+          await new Promise<void>(done => signal.addEventListener("abort", () => done(), { once: true }));
+        }
+      }
+      return {
+        key: `movie:${show.tmdbId}`, routeId: `tmdb:movie:${show.tmdbId}`, show,
+        videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+      };
+    },
+    onChange: (_, state) => { last = state.items[0]?.show.tmdbId ?? 0; },
+  });
+  const tracked = new Map<string, TrackedTitleState>([["movie:2", "watched"], ["movie:3", "dropped"]]);
+  await feeds.open("upcoming");
+  const pending = feeds.refresh("upcoming", [], tracked);
+  await resolving;
+  feeds.cancelRefresh("upcoming");
+  assert.equal(await pending, "cancelled");
+  assert.deepEqual(attempts, [4]);
+  assert.equal(last, 1);
+  assert.equal(await feeds.refresh("upcoming", [], tracked), "updated");
+  assert.equal(last, 4);
+});
+
+for (const reason of ["switch tabs", "swipe", "leave"] as const) {
+  test("late refresh is ignored when viewers " + reason, async () => {
+    let signal: AbortSignal | undefined;
+    let finish!: () => void;
+    const ready = new Promise<void>(resolve => { finish = resolve; });
+    const { feeds, lists, replaced } = refreshFixture(async (_scope, _, refresh) => {
+      if (refresh) {
+        signal = refresh;
+        await ready;
+      }
+      return { lists: [refresh ? [fresh(3)] : [fresh(1), fresh(2)]], hasMore: false };
+    });
+    await feeds.open("upcoming");
+    const work = feeds.refresh("upcoming");
+    if (reason === "leave") feeds.dispose();
+    else if (reason === "swipe") feeds.reach("upcoming", 1);
+    else feeds.cancelRefresh("upcoming");
+    assert.equal(signal?.aborted, true);
+    finish();
+    assert.equal(await work, "cancelled");
+    assert.deepEqual(lists.upcoming, [1, 2]);
+    assert.deepEqual(replaced, []);
+  });
+}
+
 test("a like brings up titles of its sort within a few swipes, and says why", async () => {
   // Three cartoons near the end of a long list of dramas.
   const titles = [...Array.from({ length: 40 }, (_, index) => fresh(index + 1, "movie", ["drama"])), ...[91, 92, 93].map((id) => fresh(id, "movie", CARTOON))];

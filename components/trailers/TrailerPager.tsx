@@ -76,6 +76,7 @@ type TrailerPagerProps = {
   /** Where to go on from the end. */
   onward?: { label: string; onPress: () => void };
   onRetry?: () => void;
+  onSwipeStart?: () => void;
   onIndexChange?: (index: number) => void;
   /**
    * A trailer further down turned out to be unplayable. Taking it out here
@@ -150,7 +151,7 @@ type LiftEvent = NativeScrollEvent & { eventName: string };
  * turn only after that. This runs where the scrolling does: JavaScript is often
  * drawing pages just then.
  */
-function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: number, onLanding: (page: number) => void) {
+function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: number, onLanding: (page: number) => void, listKey: string) {
   const feed = useSharedValue({ height, pages });
   useEffect(() => {
     feed.value = { height, pages };
@@ -162,11 +163,11 @@ function useLanding(scroller: AnimatedRef<ScrollView>, height: number, pages: nu
   const tell = useCallback((page: number) => told.current(page), []);
   const glide = useSharedValue(0);
   const gliding = useSharedValue(false);
-  // It aims at a place measured in the pages' old height.
+  // An old spring must not move a replacement list past its opening page.
   useLayoutEffect(() => {
     gliding.value = false;
     cancelAnimation(glide);
-  }, [glide, gliding, height]);
+  }, [glide, gliding, height, listKey]);
   useAnimatedReaction(
     () => (gliding.value ? glide.value : null),
     (y) => {
@@ -258,6 +259,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     tail,
     onward,
     onRetry,
+    onSwipeStart,
     onIndexChange,
     onDrop,
     desktop,
@@ -481,12 +483,13 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
 
   const handleDragStart = () => {
     dragging.current = true;
+    onSwipeStart?.();
   };
   const handleDragEnd = () => {
     dragging.current = false;
     if (Platform.OS !== "ios") setIndex(current.current);
   };
-  useLanding(scroller, height, pages, setIndex);
+  useLanding(scroller, height, pages, setIndex, feed);
 
   // A mouse wheel notch is far less than a page, so scroll snapping alone
   // springs back. One wheel gesture moves exactly one page instead.
@@ -540,6 +543,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     const onStart = () => {
       clearTimeout(restore);
       hold();
+      onSwipeStart?.();
       from = Math.round(node.scrollTop / node.clientHeight) * node.clientHeight;
       dragging.current = true;
     };
@@ -571,7 +575,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
       node.removeEventListener("touchend", onEnd);
       node.removeEventListener("touchcancel", onEnd);
     };
-  }, [full, setIndex, visible]);
+  }, [full, onSwipeStart, setIndex, visible]);
 
   const [held, setHeld] = useState(false);
   const [pauseSignal, setPauseSignal] = useState(0);
