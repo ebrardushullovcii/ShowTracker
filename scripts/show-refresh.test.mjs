@@ -52,6 +52,47 @@ function fixture(t, { initial = 50, provider = 50, total = provider, releaseDate
   return { ctx, fetch, refresh, nightly };
 }
 
+test("Details keeps the released streaming episode actionable until the Sunday broadcast", async t => {
+  const { ctx, fetch } = fixture(t, { initial: 19 });
+  const now = Date.parse("2026-12-26T06:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const ids = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892" };
+  const name = "Dexter: Resurrection";
+  Object.assign(ctx.tables.shows[0], { ...ids, title: name, totalSeasons: 2, totalEpisodes: 20 });
+  const viewer = ctx.tables.userShows[0];
+  Object.assign(viewer, { status: "watching", watchedEpisodesCount: 18,
+    watchedEpisodeRanges: "[[1,1,10],[2,1,8]]" });
+  ctx.tables.watchedEpisodes.splice(18);
+  ctx.tables.watchedEpisodes.slice(10).forEach((e, i) => Object.assign(e, { season: 2, episode: i + 1 }));
+  const saved = structuredClone(ctx.tables.watchedEpisodes);
+  fetch.mock.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (!path.includes("/season/")) return Response.json({ id: ids.tmdbId, name, status: "Returning Series",
+      number_of_episodes: 20, number_of_seasons: 2, episode_run_time: [50],
+      seasons: [1, 2].map(season_number => ({ season_number, episode_count: 10 })) });
+    const season = Number(path.at(-1));
+    return Response.json({ id: season === 2 ? 479648 : 403778, season_number: season,
+      episodes: Array.from({ length: 10 }, (_, i) => ({
+        id: season === 2 && i === 8 ? 7784671 : i + 1, season_number: season, episode_number: i + 1,
+        show_id: ids.tmdbId, name: i === 8 ? "Credit Where Credit is Due" : "Episode " + (i + 1),
+        air_date: season === 1 || i < 8 ? "2026-12-20" : i === 8 ? "2026-12-27" : "2027-01-03",
+      })) });
+  });
+  const result = await shows.refreshTrackedShowMetadata._handler(ctx, { mediaType: "tv", tmdbId: ids.tmdbId });
+  assert.equal(result.releasedEpisodes, 19);
+  assert.deepEqual(ctx.tables.watchedEpisodes, saved);
+  const [item] = await shows.getHomeActiveFeed._handler(ctx, { limit: 24 });
+  assert.equal(item.remainingEpisodes, 1);
+  assert.ok(shouldShowActiveWatchlistItem(item, undefined, "after_airtime"));
+  const mark = { show: { ...ids, title: name, mediaType: "tv", lastUpdated: now },
+    action: "toggle", season: 2, episode: 9, watched: true };
+  await shows.toggleEpisodeWatched._handler(ctx, mark);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
+  await shows.toggleEpisodeWatched._handler(ctx, { ...mark, watched: false });
+  assert.deepEqual(ctx.tables.watchedEpisodes, saved);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+});
+
 for (const order of ["detail first", "nightly first", "nightly first with same timestamp"]) {
   test(`Home retains both new episodes when refreshes overlap: ${order}`, async t => {
     const { ctx, refresh, nightly } = fixture(t);
