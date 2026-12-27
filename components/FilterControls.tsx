@@ -322,6 +322,7 @@ export function FilterControls({
   return (
     <View className={className}>
       <View className="flex-row items-center justify-end gap-2">
+        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={reset} /> : null}
         {genres.length > 0 ? (
           <DropdownFilterChip
             className="min-w-0 shrink"
@@ -352,7 +353,6 @@ export function FilterControls({
           onClear={() => selectRating(null)}
           clearAccessibilityLabel="Clear rating filter"
         />
-        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={reset} /> : null}
       </View>
 
       <Sheet visible={openSheet === "genres"} onClose={close} label="Genres">
