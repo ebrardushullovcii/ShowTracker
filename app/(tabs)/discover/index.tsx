@@ -1,7 +1,7 @@
 import type { RatingFilter } from "@/lib/filters/rating";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Feather } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import {
   Platform,
   Pressable,
@@ -15,7 +15,7 @@ import { useQuery } from "convex/react";
 import { Link, router } from "expo-router";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
-import { FilterControls } from "@/components/FilterControls";
+import { FilterControls, type FilterControlsHandle } from "@/components/FilterControls";
 import { HeroDetailsButton, HeroSection } from "@/components/HeroSection";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
 import {
@@ -164,10 +164,11 @@ export function DiscoverScreen() {
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
     [availableFilters]
   );
-  const hasActiveFilters = useMemo(
-    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== null,
-    [selectedGenres, selectedYear, selectedRating]
-  );
+  const filterControls = useRef<FilterControlsHandle>(null);
+  const openFilters = useCallback(() => filterControls.current?.open(), []);
+  const activeFilterCount = selectedGenres.length + Number(!!selectedYear) + Number(!!selectedRating);
+  const hasActiveFilters = activeFilterCount > 0;
+  const filterLabel = hasActiveFilters ? `Filters, ${activeFilterCount} active` : "Filters";
 
   const clearFilters = useCallback(() => {
     // The initial fetch depends on this array. Replacing an already empty
@@ -302,6 +303,10 @@ export function DiscoverScreen() {
     isLoading
   );
 
+  const resultLabel = stableDiscoverCount == null
+    ? undefined
+    : stableDiscoverCount + (stableDiscoverCount === 1 ? " title" : " titles");
+
   const getTrackedStateLabel = useCallback(
     (item: NormalizedShow) => {
       const key = trackedKey(item);
@@ -351,7 +356,7 @@ export function DiscoverScreen() {
       return (
         <View className="items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
           <BrandLoader compact />
-          <Text className="text-sm text-text-secondary">Loading trending titles</Text>
+          <Text className="text-sm text-text-secondary">Loading filtered titles</Text>
         </View>
       );
     }
@@ -365,9 +370,11 @@ export function DiscoverScreen() {
     }
 
     return (
-      <View className="mt-5 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
+      <View className="rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
         <Text className="text-sm text-text-secondary">
-          {selectedRating ? "No titles match this rating and your other filters." : "No discovery data available right now."}
+          {selectedRating
+            ? "No titles match this rating and your other filters."
+            : hasActiveFilters ? "No titles match these filters." : "No discovery data available right now."}
         </Text>
         {selectedRating ? (
           <Pressable accessibilityRole="button" onPress={() => setSelectedRating(null)}
@@ -402,16 +409,42 @@ export function DiscoverScreen() {
           </Pressable>
         ) : null}
 
-        <SegmentedControl
-          options={tabOptions}
-          value={activeTab}
-          onValueChange={(newTab) => {
-            setActiveTab(newTab);
-            if (hasActiveFilters) clearFilters();
-          }}
-          className={isDesktop ? "mb-4 w-[480px]" : "mb-4"}
-          compact={isCompactLayout}
-        />
+        <View className={isDesktop ? "mb-4 flex-row items-center justify-between gap-3" : ""}>
+          <SegmentedControl
+            options={tabOptions}
+            value={activeTab}
+            onValueChange={(newTab) => {
+              setActiveTab(newTab);
+              if (hasActiveFilters) clearFilters();
+            }}
+            className={isDesktop ? "w-[480px] shrink" : "mb-4"}
+            compact={isCompactLayout}
+          />
+          <FilterControls
+            className={isDesktop ? "max-w-[60%]" : undefined}
+            externalTrigger={isDesktop ? undefined : filterControls}
+            resultLabel={isDesktop ? undefined : resultLabel}
+            genres={genreOptions}
+            selectedGenres={selectedGenres}
+            onToggleGenre={toggleGenre}
+            onClearGenres={() => setSelectedGenres([])}
+            selectedYear={selectedYear}
+            onSelectYear={setSelectedYear}
+            selectedRating={selectedRating}
+            onSelectRating={setSelectedRating}
+            hasActiveFilters={hasActiveFilters}
+            onClearAll={clearFilters}
+          />
+        </View>
+
+        {isDesktop && hasActiveFilters ? (
+          <Text accessibilityRole="header" className="mb-4 text-xl font-display tracking-tight text-white">
+            Filtered results
+            {resultLabel ? (
+              <Text className="text-sm font-normal text-text-secondary">{"\u2002"}{resultLabel}</Text>
+            ) : null}
+          </Text>
+        ) : null}
 
         {!hasActiveFilters && !heroShow && isLoading ? (
           <View className="mb-4 overflow-hidden rounded-[22px]" aria-hidden>
@@ -435,38 +468,6 @@ export function DiscoverScreen() {
             </Pressable>
           </Link>
         ) : null}
-
-        <View className={isDesktop ? "mb-4 flex-row flex-wrap items-center justify-between gap-3" : ""}>
-          {isDesktop ? (
-            <Text accessibilityRole="header" className="text-xl font-display tracking-tight text-white">
-              {hasActiveFilters ? "Filtered results" : "Trending"}
-              {stableDiscoverCount != null && (
-                <Text className="text-sm font-normal text-text-secondary">
-                  {"\u2002"}{stableDiscoverCount} titles
-                </Text>
-              )}
-            </Text>
-          ) : null}
-          <FilterControls
-            className={isDesktop ? "max-w-[75%]" : "mb-3"}
-            heading={isDesktop ? undefined : hasActiveFilters ? "Filtered results" : "Trending"}
-            resultLabel={
-              !isDesktop && stableDiscoverCount != null
-                ? stableDiscoverCount + (stableDiscoverCount === 1 ? " title" : " titles")
-                : undefined
-            }
-            genres={genreOptions}
-            selectedGenres={selectedGenres}
-            onToggleGenre={toggleGenre}
-            onClearGenres={() => setSelectedGenres([])}
-            selectedYear={selectedYear}
-            onSelectYear={setSelectedYear}
-            selectedRating={selectedRating}
-            onSelectRating={setSelectedRating}
-            hasActiveFilters={hasActiveFilters}
-            onClearAll={clearFilters}
-          />
-        </View>
       </View>
     ),
     [
@@ -481,7 +482,7 @@ export function DiscoverScreen() {
       selectedYear,
       selectedRating,
       genreOptions,
-      stableDiscoverCount,
+      resultLabel,
       isCompactLayout,
     ]
   );
@@ -490,10 +491,34 @@ export function DiscoverScreen() {
     <ScreenWrapper
       header={{
         title: "Discover",
-        subtitle: hasActiveFilters ? "Filtered results" : "Trending across TV, anime, and movies",
-        eyebrow: hasActiveFilters ? "Filtered" : "Fresh picks",
+        subtitle: "Trending across TV, anime, and movies",
+        eyebrow: "Fresh picks",
         icon: "compass-outline",
-        rightLabel: stableDiscoverCount ? stableDiscoverCount + " live" : undefined,
+        iosAction: {
+          type: "button",
+          label: filterLabel,
+          accessibilityLabel: filterLabel,
+          icon: { type: "sfSymbol", name: "line.3.horizontal.decrease" },
+          onPress: openFilters,
+          ...(hasActiveFilters && { tintColor: "#ef4444", badge: { value: activeFilterCount } }),
+        },
+        rightSlot: !isDesktop && Platform.OS !== "ios" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={filterLabel}
+            onPress={openFilters}
+            className={`min-h-11 min-w-11 items-center justify-center rounded-full active:bg-bg-elevated ${
+              hasActiveFilters ? "border border-primary/40 bg-primary/20" : "bg-bg-surface"
+            }`}
+          >
+            <Ionicons name="options-outline" size={20} color={hasActiveFilters ? "#f87171" : "#fafafa"} />
+            {hasActiveFilters ? (
+              <View className="absolute -right-1 -top-1 min-h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1">
+                <Text className="text-xs font-bold text-white">{activeFilterCount}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        ) : undefined,
         className: "mb-4",
       }}
     >
