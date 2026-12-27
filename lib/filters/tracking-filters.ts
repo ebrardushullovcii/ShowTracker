@@ -94,3 +94,28 @@ export function applyTrackingFilters<T extends TrackingFilterableItem>(
       matchesStatusFilter(item, filters.status)
   );
 }
+
+const seriesStatuses = [
+  { value: "watching", label: "Watching" },
+  { value: "plan_to_watch", label: "Planned" },
+  { value: "paused", label: "Paused" },
+  { value: "completed", label: "Completed" },
+  { value: "dropped", label: "Dropped" },
+];
+
+// "Watched" is the movie label for the same stored completion status.
+const movieStatuses = [
+  { value: "plan_to_watch", label: "Planned" },
+  { value: "completed", label: "Watched" },
+  { value: "dropped", label: "Dropped" },
+];
+
+export function libraryStatuses(media: TrackingMediaFilter, selected: string[]) {
+  const options = media === "movie" ? movieStatuses : seriesStatuses;
+  const valid = new Set(options.map((option) => option.value));
+  return { options, effectiveStatuses: selected.filter((status) => valid.has(status)) };
+}
+
+export function filterLibraryStatuses<T extends { status: string }>(items: T[], statuses: string[]) {
+  return statuses.length ? items.filter((item) => statuses.includes(item.status)) : items;
+}
