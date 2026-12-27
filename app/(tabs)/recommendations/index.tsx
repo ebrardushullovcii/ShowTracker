@@ -249,14 +249,14 @@ export function RecommendationsScreen() {
           showsVerticalScrollIndicator={false}
           ItemSeparatorComponent={() => <View style={{ height: POSTER_GRID_GAP }} />}
           ListHeaderComponent={
-            <View className="pb-2">
+            <View>
               <PageHeading />
 
               <SegmentedControl
                 options={tabOptions}
                 value={activeTab}
                 onValueChange={setActiveTab}
-                className={effectiveWidth >= 860 ? "mb-4 w-[480px]" : "mb-4"}
+                className={isDesktop ? "mb-4 w-[480px]" : "mb-4"}
                 compact={isCompactLayout}
               />
 
@@ -289,14 +289,14 @@ export function RecommendationsScreen() {
                       heroBounds.current = event.nativeEvent.layout;
                       updateVisibility();
                     }}
-                    className="mb-2 rounded-[22px] active:opacity-90"
+                    className="mb-4 overflow-hidden rounded-[22px] active:opacity-90"
                   >
                     <HeroSection
                       imageUrl={heroItem.show.backdropUrl}
                       eyebrow={eyebrow}
                       eyebrowHighlight={heroItem.reason?.kind === "seed" ? heroItem.reason.title : undefined}
                       title={heroItem.show.title}
-                      subtitle={isDesktop ? heroItem.show.overview : undefined}
+                      subtitle={heroItem.show.overview ?? undefined}
                       mobileHeight={254}
                     >
                       <HeroDetailsButton />
@@ -304,7 +304,9 @@ export function RecommendationsScreen() {
                   </Pressable>
                 </Link>
               ) : isLoading && !error && hasTaste !== false && !recommendations.length ? (
-                <HeroSection loading showEyebrowSkeleton showSubtitleSkeleton={isDesktop} mobileHeight={254} className="mb-2" />
+                <View className="mb-4 overflow-hidden rounded-[22px]" aria-hidden>
+                  <HeroSection loading mobileHeight={254} />
+                </View>
               ) : null}
 
               {!isLoading && hasTaste === false && (

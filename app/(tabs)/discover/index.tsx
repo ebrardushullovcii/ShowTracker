@@ -402,9 +402,20 @@ export function DiscoverScreen() {
           </Pressable>
         ) : null}
 
+        <SegmentedControl
+          options={tabOptions}
+          value={activeTab}
+          onValueChange={(newTab) => {
+            setActiveTab(newTab);
+            if (hasActiveFilters) clearFilters();
+          }}
+          className={isDesktop ? "mb-4 w-[480px]" : "mb-4"}
+          compact={isCompactLayout}
+        />
+
         {!hasActiveFilters && !heroShow && isLoading ? (
           <View className="mb-4 overflow-hidden rounded-[22px]" aria-hidden>
-            <HeroSection loading showSubtitleSkeleton mobileHeight={254} />
+            <HeroSection loading mobileHeight={254} />
           </View>
         ) : heroShow && !hasActiveFilters ? (
           <Link href={{ pathname: "/show/[id]", params: { id: createShowRouteId(heroShow) } }} asChild>
@@ -413,6 +424,7 @@ export function DiscoverScreen() {
               className="mb-4 overflow-hidden rounded-[22px] active:opacity-90"
             >
               <HeroSection
+                eyebrow="Trending now"
                 imageUrl={heroShow.backdropUrl ?? heroShow.posterUrl}
                 title={heroShow.title}
                 subtitle={heroShow.overview ?? undefined}
@@ -423,17 +435,6 @@ export function DiscoverScreen() {
             </Pressable>
           </Link>
         ) : null}
-
-        <SegmentedControl
-          options={tabOptions}
-          value={activeTab}
-          onValueChange={(newTab) => {
-            setActiveTab(newTab);
-            if (hasActiveFilters) clearFilters();
-          }}
-          className={isDesktop ? "mb-2 w-[480px]" : "mb-3"}
-          compact={isCompactLayout}
-        />
 
         <View className={isDesktop ? "mb-4 flex-row flex-wrap items-center justify-between gap-3" : ""}>
           {isDesktop ? (
