@@ -4,7 +4,7 @@
     "description": "Track shows, anime, and movies across web and mobile.",
     "slug": "showtracker",
     "scheme": "showtracker",
-    "version": "0.1.11",
+    "version": "0.1.12",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -36,6 +36,7 @@
     "ios": {
       "bundleIdentifier": "com.ebrardushullovci.showtracker",
       "appleTeamId": "Q482PG5S54",
+      "associatedDomains": ["webcredentials:showtrackerapp.netlify.app"],
       "supportsTablet": false,
       "icon": "./assets/icon.png",
       "userInterfaceStyle": "dark",

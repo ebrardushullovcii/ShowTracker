@@ -1,12 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applySeasonAirtimes, canIncludeInBulk, countEligibleWatched, countsInDetail, datedEpisodes, detailAvailability } from "./detail-release";
+import { applySeasonAirtimes, canIncludeInBulk, countEligibleWatched, countsInDetail, datedEpisodes, detailAvailability, localWatchHoldEnd, watchExclusions } from "./detail-release";
 
 const at = Date.parse("2026-12-26T09:25:00Z");
 const date = "2026-12-26";
 const episode = (n: number, airDate = date) => ({ id: String(n), seasonNumber: 2, episodeNumber: n, airDate });
 const timing = { tmdbId: 73223, afterAirtime: true, released: 182,
   slots: [{ season: 2, episode: 13, at }] };
+
+test("bulk exclusions cover the original confirmation and any new hold", () => {
+  const atOpen = ["1:7", "2:10"];
+  const current = new Set(["1:7", "2:11"]);
+  assert.deepEqual([...watchExclusions(atOpen, current)], ["1:7", "2:10", "2:11"]);
+  assert.deepEqual([...watchExclusions(atOpen, [])], atOpen);
+  assert.equal(watchExclusions([], []).size, 0);
+});
+
+test("a moved watch stays out of a local checklist through the last second before its release day", t => {
+  const old = process.env.TZ;
+  t.after(() => { if (old === undefined) delete process.env.TZ; else process.env.TZ = old; });
+  const day = Date.parse("2027-01-03");
+  for (const [zone, hours] of [["America/New_York", 5], ["Pacific/Honolulu", 10], ["Europe/Belgrade", 0]] as const) {
+    process.env.TZ = zone;
+    const end = localWatchHoldEnd({ at: day, dateOnly: true });
+    assert.equal(end, day + hours * 3600000);
+    assert.equal(localWatchHoldEnd({ at: day }), day, "an exact clock is never shifted");
+    const [moved] = applySeasonAirtimes([episode(10, "2027-01-03")], {
+      ...timing, postponed: [{ season: 2, episode: 10, date: day }],
+    }, day - 1000);
+    assert.equal(canIncludeInBulk(moved, new Date(end - 1)), false);
+    assert.equal(canIncludeInBulk(moved, new Date(end)), true);
+  }
+});
 
 test("only eligible watched coordinates complete a bulk action and a delayed hole isn't counted", () => {
   const episodes = Array.from({ length: 52 }, (_, i) => episode(i + 1));
@@ -51,6 +76,34 @@ test("old cached dates and a different episode cannot control the checklist", ()
   });
   assert.equal(canIncludeInBulk(held, new Date(rollover - 1)), false);
   assert.equal(canIncludeInBulk(held, new Date(rollover)), true);
+});
+
+test("the reviewed Friday finale uses its own clock only with matching calendar and primary identities", () => {
+  const air = Date.parse("2027-01-01T08:00:00Z");
+  const guide = { ...timing, tmdbId: 259909, released: 19, slots: [{ season: 2, episode: 10, at: air }] };
+  const original = { ...episode(10, "2027-01-03"), id: "tmdb-episode:7784673", name: "Now You See Me" };
+  const [adjusted] = applySeasonAirtimes([original], guide, air - 1);
+  assert.equal(adjusted.scheduledAt, air);
+  assert.equal(canIncludeInBulk(adjusted, new Date(air - 1)), false);
+  assert.equal(countsInDetail(adjusted, true, new Date(air - 1)), false);
+  assert.equal(detailAvailability(adjusted, new Date(air - 1)).isReleased, false);
+  assert.equal(canIncludeInBulk(adjusted, new Date(air)), true);
+  assert.equal(countsInDetail(adjusted, true, new Date(air)), true);
+  assert.equal(applySeasonAirtimes([original], guide, air + 1)[0].scheduledAt, air);
+  assert.equal(original.airDate, "2027-01-03");
+  const noDate = { ...original, airDate: undefined };
+  assert.equal(canIncludeInBulk(applySeasonAirtimes([noDate], guide, air + 1)[0], new Date(air + 1)), false);
+  assert.equal(canIncludeInBulk(applySeasonAirtimes([noDate], { ...guide, released: 20 }, air + 1)[0], new Date(air + 1)), true);
+  assert.equal(canIncludeInBulk(applySeasonAirtimes([noDate], { ...guide, released: 20 }, air - 1)[0], new Date(air - 1)), false);
+  for (const different of [null, { ...guide, slots: [] }, { ...guide, tmdbId: 123 },
+    { ...guide, slots: [{ season: 2, episode: 10, at: air + 4 * 3600000 }] }]) {
+    assert.deepEqual(applySeasonAirtimes([original], different, air - 1), [original]);
+  }
+  for (const change of [{ id: "tmdb-episode:99" }, { seasonNumber: 1 }, { episodeNumber: 9 },
+    { name: "Replacement" }, { airDate: "2027-01-10" }]) {
+    const other = { ...original, ...change };
+    assert.deepEqual(applySeasonAirtimes([other], guide, air - 1), [other]);
+  }
 });
 
 test("a stale open page respects a newly postponed coordinate even after its old clock disappears", () => {

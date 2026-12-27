@@ -1,9 +1,12 @@
 import { useDrawerBottomInset } from "@/components/DialogBackdrop";
+import { EpisodeListingPanel } from "@/components/EpisodeListingPanel";
+import { dueListings, receiptFor } from "@/lib/tracking/release-matching";
+import { includeVerifiedSeasons, includeVerifiedShow, mergeVerifiedSeason } from "@/lib/tracking/listing-checklist";
 import { IncompleteClearError, runFranchiseClear } from "@/lib/clear-until-done";
 import { applyConfirmedRelease } from "@/lib/tracking/confirmed-release";
 import { changedLoadedSeasons } from "@/lib/tracking/changed-seasons";
-import { applySeasonAirtimes, canIncludeInBulk, countEligibleWatched, countsInDetail, datedEpisodes, detailAvailability } from "@/lib/tracking/detail-release";
-import { isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
+import { applySeasonAirtimes, canIncludeInBulk, countEligibleWatched, countsInDetail, datedEpisodes, detailAvailability, localReleaseDay, localWatchHoldEnd, omittedTimedWatches, watchExclusions } from "@/lib/tracking/detail-release";
+import { confirmedRange, isEpisodeAtOrAfter, parseEpisodeKey } from "@/lib/tracking/episode-order";
 import {
   isSeasonCompletedWithBackfill,
   parseEpisodeAirDate,
@@ -31,6 +34,7 @@ import {
 } from "react-native";
 import { Link, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useAction, useConvex, useConvexAuth, useMutation, useQuery } from "convex/react";
+import { ConvexError } from "convex/values";
 import { api } from "@/convex/_generated/api";
 import { PAGE_SCROLL_CONTENT_STYLE } from "@/constants/layout";
 import { ScreenWrapper } from "@/components/ScreenWrapper";
@@ -264,6 +268,9 @@ type WatchActionTarget =
       subtitle: string;
       episode: NormalizedEpisode;
       laterWatchedCount: number;
+      keepEpisodeKeys: string[];
+      // The checked episodes this dialog was opened for.
+      confirmedEpisodeKeys: string[];
       // Opened from the Unwatch swipe, so Rewatch is not offered.
       unwatchOnly: boolean;
     }
@@ -273,12 +280,15 @@ type WatchActionTarget =
       subtitle: string;
       season: NormalizedSeason;
       releasedEpisodes: NormalizedEpisode[];
+      keepEpisodeKeys: string[];
     }
   | {
       kind: "show";
+      listingWatches?: { tvmazeId: number; episodeId: number; watchedAt: number }[];
       title: string;
       subtitle: string;
       releasedEpisodes: NormalizedEpisode[];
+      keepEpisodeKeys: string[];
     };
 
 const seriesTrackingStatusOptions: {
@@ -836,7 +846,7 @@ export function ShowDetailScreen() {
     router.replace("/home");
   }, [router]);
 
-  const [show, setShow] = useState<NormalizedShow | null>(null);
+  const [providerShow, setShow] = useState<NormalizedShow | null>(null);
   const [rawSeasons, setSeasons] = useState<NormalizedSeason[]>([]);
   const [showSummaries, setShowSummaries] = useState(false);
   const [expandedSeasons, setExpandedSeasons] = useState<Record<number, boolean>>({});
@@ -970,17 +980,45 @@ export function ShowDetailScreen() {
   );
   const toggleMovieWatched = useMutation(api.shows.toggleMovieWatched);
 
-  const trackingArgs = useMemo(() => buildTrackingArgs(show), [show]);
+  const trackingArgs = useMemo(() => buildTrackingArgs(providerShow), [providerShow]);
+  const tracking = useQuery(api.shows.getUserShowTracking,
+    error && !providerShow && parsedId?.source === "tmdb" && parsedId.mediaType === "tv"
+      ? { tmdbId: parsedId.externalId } : trackingArgs);
+  const verified = parsedId?.source === "tmdb" && parsedId.mediaType === "tv" &&
+    tracking?.verifiedChecklist?.tmdbId === parsedId.externalId ? tracking.verifiedChecklist : undefined;
+  const show = useMemo(() => includeVerifiedShow(providerShow, verified), [providerShow, verified]);
   const showLookupArgs = useMemo(() => buildShowLookupArgs(show), [show]);
-  const tracking = useQuery(api.shows.getUserShowTracking, trackingArgs);
+  const listing = parsedId?.source === "tmdb" && parsedId.mediaType === "tv" &&
+    tracking?.listing?.window.group.tmdbId === parsedId.externalId ? tracking.listing : undefined;
+  const nowForListings = Math.max(Date.now(), clockCheck);
+  const releasedListings = dueListings(listing?.window, tracking?.airtimes?.postponed, nowForListings);
+  const watchedListings = listing ? releasedListings.flatMap(e => {
+    const receipt = receiptFor(listing.receipts, listing.window.group, e);
+    return receipt ? [{ tvmazeId: receipt.tvmazeId, episodeId: e.id, watchedAt: receipt.watchedAt }] : [];
+  }) : [];
+  const openListing = useRef<number | null>(null);
+  useEffect(() => {
+    if (!tracking) return;
+    const previous = openListing.current;
+    openListing.current = listing?.window.group.tmdbId ?? null;
+    if (!listing && previous && tracking.inWatchlist &&
+        parsedId?.source === "tmdb" && parsedId.externalId === previous) {
+      reloadLocalTrackingProgress();
+    }
+  }, [listing, tracking, parsedId, reloadLocalTrackingProgress]);
   const confirmedRelease = tracking && "confirmedRelease" in tracking ? tracking.confirmedRelease : null;
   const timing = tracking?.airtimes && tracking.airtimes.tmdbId === show?.tmdbId && show?.mediaType === "tv"
     ? tracking.airtimes : null;
   useEffect(() => {
-    if (!timing) return;
+    if (!timing && !listing) return;
     const now = Date.now();
-    const upcoming = [...timing.slots, ...timing.earlyWatches].map(s => s.at);
-    const next = Math.min(...upcoming.concat(timing.postponed?.map(p => p.date) ?? []).filter(at => at > now));
+    const upcoming = timing ? [...timing.slots, ...timing.earlyWatches].map(localWatchHoldEnd) : [];
+    if (listing) {
+      for (const e of listing.window.group.episodes) {
+        upcoming.push(e.availableAt, Date.parse(e.day) - 14 * 3600000);
+      }
+    }
+    const next = Math.min(...upcoming.concat(timing?.postponed?.map(p => p.date) ?? []).filter(at => at > now));
     if (!Number.isFinite(next)) return;
     const midnight = new Date(now);
     midnight.setHours(24, 0, 0, 0);
@@ -988,15 +1026,15 @@ export function ShowDetailScreen() {
     const timer = setTimeout(tick, Math.min(next, midnight.getTime()) - now + 50);
     const subscription = AppState.addEventListener("change", state => { if (state === "active") tick(); });
     return () => { clearTimeout(timer); subscription.remove(); };
-  }, [timing, clockCheck]);
+  }, [timing, clockCheck, listing]);
   const applyDates = useCallback((episodes: NormalizedEpisode[]) => {
     const now = Math.max(Date.now(), clockCheck);
     return applySeasonAirtimes(episodes.map(e => applyConfirmedRelease(e, confirmedRelease, now)), timing, now);
   }, [confirmedRelease, timing, clockCheck]);
-  const seasons = useMemo(() => rawSeasons.map(season => ({
+  const seasons = useMemo(() => includeVerifiedSeasons(rawSeasons, verified).map(season => ({
     ...season,
     episodes: season.episodes && applyDates(season.episodes),
-  })), [rawSeasons, applyDates]);
+  })), [rawSeasons, applyDates, verified]);
   const averageRuntime = useAverageRuntime(
     parsedId?.source === "tmdb" && parsedId.mediaType === "tv" ? parsedId.externalId : null,
     rawSeasons,
@@ -1214,12 +1252,37 @@ export function ShowDetailScreen() {
 
   // Keep the actual checkmarks visible. A confirmed early watch must not
   // cover an older missing episode in the progress bar or season action.
-  const heldEarly = useMemo(() => {
+  const protectedWatches = useMemo(() => {
     const now = Math.max(Date.now(), clockCheck);
-    return timing?.earlyWatches.filter(slot => slot.at > now) ?? [];
+    return timing?.earlyWatches.filter(slot => localWatchHoldEnd(slot) > now) ?? [];
   }, [timing, clockCheck]);
-  const heldKeys = useMemo(() => new Set(heldEarly.map(s => s.season + ":" + s.episode)), [heldEarly]);
-  const preCounted = useMemo(() => heldEarly.filter(s => s.position !== undefined &&
+  const heldEarly = useMemo(() => protectedWatches.filter(slot => !timing || !slot.dateOnly ||
+    localReleaseDay(timing.tmdbId, slot.season, slot.episode, slot.at) > Math.max(Date.now(), clockCheck)),
+    [timing, clockCheck, protectedWatches]);
+  const pendingDates = useMemo(() => timing?.postponed?.filter(p =>
+    localReleaseDay(timing.tmdbId, p.season, p.episode, p.date) > Math.max(Date.now(), clockCheck)) ?? [],
+    [timing, clockCheck]);
+  // An older server never returns this marker and needs no new arguments.
+  const bulkRemovalOptions = timing?.earlyWatches.some(slot => slot.dateOnly)
+    ? { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {};
+  const markOptions = timing?.postponed?.length
+    ? { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {};
+  const heldKeys = useMemo(() => {
+    const keys = new Set(protectedWatches.map(s => s.season + ":" + s.episode));
+    const now = new Date(Math.max(Date.now(), clockCheck));
+    // Another device may mark an episode while this menu stays open.
+    // Protect it even when its season has not been expanded here.
+    for (const slot of pendingDates) keys.add(slot.season + ":" + slot.episode);
+    for (const slot of timing?.slots ?? []) {
+      if (slot.at > now.getTime()) keys.add(slot.season + ":" + slot.episode);
+      const entries = seasons.find(s => s.seasonNumber === slot.season)?.episodes;
+      if (!entries) continue;
+      const row = entries.find(e => e.episodeNumber === slot.episode);
+      if (!row || !canIncludeInBulk(row, now)) keys.add(slot.season + ":" + slot.episode);
+    }
+    return keys;
+  }, [protectedWatches, pendingDates, timing, seasons, clockCheck]);
+  const preCounted = useMemo(() => heldEarly.filter(s => !s.dateOnly && s.position !== undefined &&
     s.position <= (timing?.released ?? 0)), [heldEarly, timing?.released]);
   const uncredited = useMemo(() => [...(tracking?.progressAliases ?? []),
     ...heldEarly.filter(s => timing?.afterAirtime || !preCounted.includes(s))],
@@ -1794,7 +1857,7 @@ export function ShowDetailScreen() {
         parsedId.externalId,
         season.seasonNumber
       );
-      const normalizedSeason = normalizeTmdbSeason(seasonDetails);
+      const normalizedSeason = mergeVerifiedSeason(normalizeTmdbSeason(seasonDetails, parsedId.externalId), verified);
       if (normalizedSeason.episodes === undefined) {
         throw new Error("Season response is missing episodes.");
       }
@@ -1826,7 +1889,7 @@ export function ShowDetailScreen() {
       inFlightSeasonsRef.current.delete(inFlightKey);
       setSeasonLoading((prev) => ({ ...prev, [season.seasonNumber]: false }));
     }
-  }, [parsedId, seasonLoading, applyDates]);
+  }, [parsedId, seasonLoading, applyDates, verified]);
 
   // Auto-expand earliest season with unwatched episodes. When every season is
   // watched, keep the list collapsed and load only the last season so the quick
@@ -2493,6 +2556,7 @@ export function ShowDetailScreen() {
     try {
       const result = await toggleEpisodeWatched({
         show: buildShowPayload(show),
+        ...markOptions,
         season: episode.seasonNumber,
         episode: episode.episodeNumber,
         runtime: episode.runtime,
@@ -2626,6 +2690,7 @@ export function ShowDetailScreen() {
     try {
       const result = await batchMarkEpisodesWatched({
         show: buildShowPayload(show),
+        ...markOptions,
         episodes: uniqueEpisodes.map((entry) => ({
           season: entry.seasonNumber,
           episode: entry.episodeNumber,
@@ -2755,14 +2820,18 @@ export function ShowDetailScreen() {
       if (heldKeys.has(key)) continue;
       const position = parseEpisodeKey(key);
       if (
-        position?.season === anchor.seasonNumber &&
-        position.episode > anchor.episodeNumber
+        position && (
+          (position.season === anchor.seasonNumber && position.episode > anchor.episodeNumber) ||
+          (position.season > anchor.seasonNumber && seasonWatchedKeys[position.season] !== undefined &&
+            !seasonWatchedKeyErrors[position.season])
+        )
       ) {
         count++;
       }
     }
     for (const season of seasons) {
-      if (season.seasonNumber > anchor.seasonNumber) {
+      if (season.seasonNumber > anchor.seasonNumber &&
+          (seasonWatchedKeys[season.seasonNumber] === undefined || seasonWatchedKeyErrors[season.seasonNumber])) {
         count += getSeasonWatchedCount(season.seasonNumber);
         // The range action also removes historical split coordinates,
         // even though progress counts the corresponding story only once.
@@ -2773,17 +2842,39 @@ export function ShowDetailScreen() {
     return count;
   };
 
-  const openEpisodeWatchActions = (
+  const openEpisodeWatchActions = async (
     episode: NormalizedEpisode,
     laterWatchedCount: number,
     unwatchOnly: boolean
   ) => {
+    // The server only removes a watch from an early listing if it is on the
+    // confirmed list, so include the seasons that are still collapsed.
+    const confirmed = new Set(watchedEpisodeKeys);
+    if (laterWatchedCount > 0 && trackingArgs !== "skip" && Boolean(tracking?.listing || tracking?.verifiedChecklist)) {
+      const generation = seasonLoadGenerationRef.current;
+      try {
+        const loaded = await loadSeasonKeysTogether({
+          seasons: seasons.map(s => s.seasonNumber).filter(number => number > episode.seasonNumber &&
+            (seasonWatchedKeys[number] === undefined || seasonWatchedKeyErrors[number])),
+          askTogether: numbers => convex.query(api.shows.getWatchedEpisodesForSeasons, { ...trackingArgs, seasons: numbers }),
+          askOne: season => getWatchedEpisodesForSeasonAction({ ...trackingArgs, season }),
+        });
+        for (const keys of loaded.values()) for (const key of keys) confirmed.add(key);
+      } catch {
+        setTrackingError("Could not load your watched episodes. Please try again.");
+        return;
+      }
+      if (generation !== seasonLoadGenerationRef.current) return;
+    }
     setWatchActionTarget({
       kind: "episode",
       title: episode.name ?? `Episode ${episode.episodeNumber}`,
       subtitle: `S${String(episode.seasonNumber).padStart(2, "0")}E${String(episode.episodeNumber).padStart(2, "0")}`,
       episode,
       laterWatchedCount,
+      keepEpisodeKeys: Array.from(heldKeys),
+      confirmedEpisodeKeys: confirmedRange(confirmed, heldKeys,
+        { season: episode.seasonNumber, episode: episode.episodeNumber }),
       unwatchOnly,
     });
   };
@@ -2795,7 +2886,7 @@ export function ShowDetailScreen() {
     const releasedEpisodes = getReleasedEpisodesForSeason(episode.seasonNumber);
 
     if (wasWatched) {
-      openEpisodeWatchActions(episode, countLaterWatchedEpisodes(episode), false);
+      await openEpisodeWatchActions(episode, countLaterWatchedEpisodes(episode), false);
       return;
     }
 
@@ -2915,6 +3006,7 @@ export function ShowDetailScreen() {
         subtitle: `${releasedEpisodes.length} released episodes`,
         season,
         releasedEpisodes,
+        keepEpisodeKeys: omittedTimedWatches(timing, releasedEpisodes, season.seasonNumber),
       });
       return;
     }
@@ -2938,6 +3030,7 @@ export function ShowDetailScreen() {
     try {
       await markSeasonWatched({
         show: buildShowPayload(show),
+        ...markOptions,
         season: season.seasonNumber,
         episodes: releasedEpisodes.map((episode) => ({
           episode: episode.episodeNumber,
@@ -3024,16 +3117,19 @@ export function ShowDetailScreen() {
       );
       const showActionEpisodeCount = watchableEpisodeCount ?? releasedEpisodeCount;
       const isFullyWatched =
-        !heldEarly.length && showActionEpisodeCount > 0
+        !heldEarly.length && !timing?.postponed?.length && showActionEpisodeCount > 0
           ? totalWatchedEpisodesCount >= showActionEpisodeCount
           : watchedCountInPayloads >= releasedEpisodeCount;
 
       if (isFullyWatched) {
+        const releasedEpisodes = seasonPayloads.flatMap((payload) => payload.episodes);
         setWatchActionTarget({
           kind: "show",
           title: show.title,
           subtitle: `${releasedEpisodeCount} released episodes`,
-          releasedEpisodes: seasonPayloads.flatMap((payload) => payload.episodes),
+          listingWatches: watchedListings,
+          releasedEpisodes,
+          keepEpisodeKeys: omittedTimedWatches(timing, releasedEpisodes),
         });
         return;
       }
@@ -3057,6 +3153,7 @@ export function ShowDetailScreen() {
 
       const result = await batchMarkEpisodesWatched({
         show: buildShowPayload(show),
+        ...markOptions,
         episodes: seasonPayloads.flatMap((payload) =>
           payload.episodes.map((episode) => ({
             season: episode.seasonNumber,
@@ -3201,26 +3298,27 @@ export function ShowDetailScreen() {
 
     const laterWatchedCount = countLaterWatchedEpisodes(episode);
     if (laterWatchedCount > 0) {
-      openEpisodeWatchActions(episode, laterWatchedCount, true);
+      await openEpisodeWatchActions(episode, laterWatchedCount, true);
       return;
     }
 
     await runEpisodeToggle(episode, "toggle");
   };
 
-  const handleUnwatchEpisodeAndLater = async (anchorEpisode: NormalizedEpisode) => {
+  const handleUnwatchEpisodeAndLater = async (target: Extract<WatchActionTarget, { kind: "episode" }>) => {
     if (!show || !canTrackShow) {
       setTrackingError("This title cannot be tracked yet.");
       return;
     }
 
-    const anchor = { season: anchorEpisode.seasonNumber, episode: anchorEpisode.episodeNumber };
+    const anchor = { season: target.episode.seasonNumber, episode: target.episode.episodeNumber };
+    const keep = watchExclusions(target.keepEpisodeKeys, heldKeys);
     const isAffectedKey = (key: string) => {
-      if (heldKeys.has(key)) return false;
+      if (keep.has(key)) return false;
       const position = parseEpisodeKey(key);
       return position !== null && isEpisodeAtOrAfter(position, anchor);
     };
-    const affectedKeys = Array.from(watchedEpisodeKeys).filter(isAffectedKey);
+    const affectedKeys = target.confirmedEpisodeKeys.filter(isAffectedKey);
 
     setTrackingError(null);
     setPendingOverrides((prev) => {
@@ -3234,6 +3332,10 @@ export function ShowDetailScreen() {
     try {
       const result = await unmarkEpisodesWatchedFrom({
         show: buildShowPayload(show),
+        ...bulkRemovalOptions,
+        ...(keep.size && { keepEpisodeKeys: Array.from(keep) }),
+        confirmedCount: target.laterWatchedCount + 1,
+        confirmedEpisodeKeys: target.confirmedEpisodeKeys,
         season: anchor.season,
         episode: anchor.episode,
       });
@@ -3304,6 +3406,7 @@ export function ShowDetailScreen() {
     try {
       await batchRewatchEpisodes({
         show: buildShowPayload(show),
+        ...markOptions,
         episodes: episodes.map((episode) => ({
           season: episode.seasonNumber,
           episode: episode.episodeNumber,
@@ -3397,6 +3500,7 @@ export function ShowDetailScreen() {
     try {
       await batchRewatchEpisodes({
         show: buildShowPayload(show),
+        ...markOptions,
         episodes: allEpisodes.map((episode) => ({
           season: episode.seasonNumber,
           episode: episode.episodeNumber,
@@ -3424,14 +3528,14 @@ export function ShowDetailScreen() {
 
   const handleUnwatchSeason = async (
     season: NormalizedSeason,
-    releasedEpisodesOverride?: NormalizedEpisode[]
+    episodes: NormalizedEpisode[],
+    heldAtOpen: string[]
   ) => {
     if (!show || !canTrackShow) {
       setTrackingError("This title cannot be tracked yet.");
       return;
     }
 
-    const episodes = releasedEpisodesOverride ?? (season.episodes ?? []);
     const episodeKeys = episodes.map((ep) => `${ep.seasonNumber}:${ep.episodeNumber}`);
 
     setSeasonActionLoading((prev) => ({ ...prev, [season.seasonNumber]: true }));
@@ -3445,11 +3549,16 @@ export function ShowDetailScreen() {
     });
 
     try {
+      const keepEpisodeKeys = Array.from(watchExclusions(heldAtOpen,
+        omittedTimedWatches(timing, episodes, season.seasonNumber)));
       await unmarkSeasonWatched({
         show: buildShowPayload(show),
+        ...bulkRemovalOptions,
+        ...(keepEpisodeKeys.length && { keepEpisodeKeys }),
+        confirmedEpisodes: episodes.map(ep => ep.episodeNumber),
         season: season.seasonNumber,
       });
-      if (heldEarly.some(slot => slot.season === season.seasonNumber) ||
+      if (keepEpisodeKeys.length || protectedWatches.some(slot => slot.season === season.seasonNumber) ||
           tracking?.progressAliases?.some(slot => slot.season === season.seasonNumber)) {
         reloadLocalTrackingProgress();
         return;
@@ -3527,7 +3636,7 @@ export function ShowDetailScreen() {
         if (choice === "rewatch") {
           await handleRewatchEpisode(watchActionTarget.episode);
         } else if (choice === "not_watched_from") {
-          await handleUnwatchEpisodeAndLater(watchActionTarget.episode);
+          await handleUnwatchEpisodeAndLater(watchActionTarget);
         } else {
           await runEpisodeToggle(watchActionTarget.episode, "toggle");
         }
@@ -3542,7 +3651,8 @@ export function ShowDetailScreen() {
         } else {
           await handleUnwatchSeason(
             watchActionTarget.season,
-            watchActionTarget.releasedEpisodes
+            watchActionTarget.releasedEpisodes,
+            watchActionTarget.keepEpisodeKeys
           );
         }
       }
@@ -3609,10 +3719,16 @@ export function ShowDetailScreen() {
             });
           } else {
             try {
+              const keepEpisodeKeys = Array.from(watchExclusions(watchActionTarget.keepEpisodeKeys,
+                omittedTimedWatches(timing, watchActionTarget.releasedEpisodes)));
               await clearShowWatched({
                 show: buildShowPayload(show),
+                ...(watchActionTarget.listingWatches?.length && { listingWatches: watchActionTarget.listingWatches }),
+                confirmedEpisodeKeys: watchActionTarget.releasedEpisodes.map(ep => `${ep.seasonNumber}:${ep.episodeNumber}`),
+                ...bulkRemovalOptions,
+                ...(keepEpisodeKeys.length && { keepEpisodeKeys }),
               });
-              if (heldEarly.length || tracking?.progressAliases?.length) reloadLocalTrackingProgress();
+              if (keepEpisodeKeys.length || protectedWatches.length || tracking?.progressAliases?.length) reloadLocalTrackingProgress();
               else applyClearedSeasonKeys("plan_to_watch");
             } catch (mutationError) {
               setPendingOverrides(previousPendingOverrides);
@@ -3624,6 +3740,12 @@ export function ShowDetailScreen() {
       }
       didSucceed = true;
     } catch (mutationError) {
+      if (mutationError instanceof ConvexError && mutationError.data === "WATCH_RANGE_CHANGED") {
+        setWatchActionTarget(null);
+        reloadLocalTrackingProgress();
+        setTrackingError("Your watch history changed. Review the episodes and try again.");
+        return;
+      }
       console.error("Failed to apply watch action", mutationError);
       setTrackingError(
         mutationError instanceof IncompleteClearError
@@ -3827,7 +3949,7 @@ export function ShowDetailScreen() {
           continue;
         }
         const parsedAirDate = parseEpisodeAirDate(episode.airDate);
-        const state: "released" | "future" | "undated" = parsedAirDate
+        const state: "released" | "future" | "undated" = parsedAirDate || episode.releasedWithoutDate
           ? countsInDetail(episode, timing?.afterAirtime ?? false)
             ? "released"
             : "future"
@@ -3903,7 +4025,7 @@ export function ShowDetailScreen() {
       return totalEpisodesCount;
     }
 
-    const awaitingAirtime = timing?.postponed?.some(p => p.date > Date.now()) ||
+    const awaitingAirtime = pendingDates.length > 0 ||
       (timing?.afterAirtime && seasons.some(season =>
       season.episodes?.some(e => e.scheduledAt && e.scheduledAt > Date.now() &&
         (parseEpisodeAirDate(e.airDate)?.getTime() ?? Infinity) <= Date.now())));
@@ -3921,6 +4043,7 @@ export function ShowDetailScreen() {
     releasedEpisodeCountForShowAction,
     showReleasedEpisodesCount,
     timing,
+    pendingDates,
     preCounted.length,
     seasons,
     totalEpisodesCount,
@@ -3932,11 +4055,18 @@ export function ShowDetailScreen() {
       ? Math.min(watchedEpisodesCount, watchableEpisodeCount)
       : watchedEpisodesCount;
 
-  const watchProgressRatio = watchableEpisodeCount
-    ? Math.min(1, clampedWatchedEpisodesCount / watchableEpisodeCount)
+  // The top progress bar includes available listings. Bulk mark, season
+  // ranges and the regular checklist still use canonical coordinates only.
+  const includeListings = listing && releasedListings.length > 0 &&
+    (watchableEpisodeCount ?? 0) <= listing.window.group.previous;
+  const progressTotal = includeListings
+    ? (watchableEpisodeCount ?? listing.window.group.previous) + releasedListings.length : watchableEpisodeCount;
+  const progressWatched = clampedWatchedEpisodesCount + (includeListings ? watchedListings.length : 0);
+  const watchProgressRatio = progressTotal
+    ? Math.min(1, progressWatched / progressTotal)
     : 0;
   const watchProgressPercent =
-    watchableEpisodeCount && clampedWatchedEpisodesCount >= watchableEpisodeCount
+    progressTotal && progressWatched >= progressTotal
       ? 100
       : Math.floor(watchProgressRatio * 100);
 
@@ -4142,6 +4272,7 @@ export function ShowDetailScreen() {
     });
     const canShowCaughtUp =
       railAnchorMeta.latestWatchedIndex >= 0 &&
+      (!listing || !progressTotal || progressWatched >= progressTotal) &&
       !hasLoadedReleasedUnwatchedEpisode &&
       !canLoadNextRail &&
       !hasRailWatchedKeyError;
@@ -4152,8 +4283,8 @@ export function ShowDetailScreen() {
         kind: "caught-up",
         text: line.text,
         credit: line.credit,
-        progressLabel: watchableEpisodeCount
-          ? `${Math.min(totalWatchedEpisodesCount, watchableEpisodeCount)}/${watchableEpisodeCount} episodes`
+        progressLabel: progressTotal
+          ? `${listing ? progressWatched : Math.min(totalWatchedEpisodesCount, progressTotal)}/${progressTotal} episodes`
           : `${totalWatchedEpisodesCount} episodes watched`,
       });
     }
@@ -4170,7 +4301,9 @@ export function ShowDetailScreen() {
     show,
     seasonWatchedKeyErrors,
     totalWatchedEpisodesCount,
-    watchableEpisodeCount,
+    progressTotal,
+    progressWatched,
+    listing,
     watchedEpisodeKeys,
   ]);
 
@@ -4339,6 +4472,12 @@ export function ShowDetailScreen() {
   if (error) {
     return wrapShowDetail(
       <ScreenWrapper contentClassName="px-page-gutter py-6" edges={detailScreenEdges}>
+        {listing && (
+          <>
+            <Text className="mb-3 font-title text-xl text-text-primary">{listing.title}</Text>
+            <EpisodeListingPanel details={listing} now={nowForListings} postponed={tracking?.airtimes?.postponed} onMatched={reloadLocalTrackingProgress} />
+          </>
+        )}
         <View className="rounded-xl border-2 border-primary/30 bg-primary/10 p-6">
           <Text className="text-lg font-title text-primary">Error</Text>
           <Text className="mt-2 text-sm text-text-secondary">{error}</Text>
@@ -4529,11 +4668,11 @@ export function ShowDetailScreen() {
                   {show.genres?.slice(0, 4).map((genre) => (
                     <Badge key={genre} label={genre} variant="default" />
                   ))}
-                  {show.mediaType !== "movie" && show.totalSeasons && (
-                    <Badge label={`${show.totalSeasons} Seasons`} variant="default" />
+                  {show.mediaType !== "movie" && show.totalSeasons && !includeListings && (
+                    <Badge label={`${show.totalSeasons} ${show.totalSeasons === 1 ? "Season" : "Seasons"}`} variant="default" />
                   )}
                   {show.mediaType !== "movie" && show.totalEpisodes && (
-                    <Badge label={`${show.totalEpisodes} Episodes`} variant="default" />
+                    <Badge label={`${includeListings ? progressTotal : show.totalEpisodes} Episodes`} variant="default" />
                   )}
                   {show.mediaType === "movie" && show.episodeRuntime && (
                     <Badge label={`${show.episodeRuntime} min`} variant="default" />
@@ -4546,6 +4685,12 @@ export function ShowDetailScreen() {
             )}
           />
 
+          {listing && displayIsInWatchlist && (
+            <EpisodeListingPanel key={listing.window.group.anchor.id}
+              details={{ ...listing, image: show.backdropUrl ?? show.posterUrl ?? listing.image }}
+              now={nowForListings} postponed={tracking?.airtimes?.postponed} onMatched={reloadLocalTrackingProgress} />
+          )}
+
           {/* Progress Section - Hide for movies */}
           {canTrackShow && show.mediaType !== "movie" && (
             <View className="mb-6 rounded-[20px] bg-bg-surface p-4">
@@ -4554,9 +4699,9 @@ export function ShowDetailScreen() {
                   Watch progress
                 </Text>
                 <Text className="text-sm font-semibold text-text-secondary">
-                  {watchableEpisodeCount
-                    ? `${clampedWatchedEpisodesCount}/${watchableEpisodeCount}`
-                    : clampedWatchedEpisodesCount}{" "}
+                  {progressTotal
+                    ? `${progressWatched}/${progressTotal}`
+                    : progressWatched}{" "}
                   episodes
                 </Text>
               </View>
@@ -5120,8 +5265,13 @@ export function ShowDetailScreen() {
             </Text>
             {(watchActionTarget?.kind === "show" || watchActionTarget?.kind === "season") && (
               <>
-                {heldEarly.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
-                  <Text className="mt-0.5 text-sm text-text-secondary">Keeps episodes you marked early until they air.</Text>
+                {watchActionTarget.kind === "show" && !!watchActionTarget.listingWatches?.length && (
+                  <Text className="mt-0.5 text-sm text-text-secondary">
+                    Also clears {watchActionTarget.listingWatches.length} watched from early listings.
+                  </Text>
+                )}
+                {protectedWatches.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
+                  <Text className="mt-0.5 text-sm text-text-secondary">Keeps protected early watches. You can undo them individually.</Text>
                 )}
                 {tracking?.progressAliases?.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
                   <Text className="mt-0.5 text-sm text-text-secondary">Also removes saved marks for split episodes.</Text>

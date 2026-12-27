@@ -3,8 +3,10 @@ import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
 import { confirmedReleaseFields } from "./confirmedReleaseValidator";
 import { sharedGameFields } from "./shareValidators";
+import { checklistGap, listingReceipt, listingWindow } from "./episodeListingValidators";
 
 const watchFields = {
+  listingOrigins: v.optional(v.array(listingReceipt)),
   userId: v.id("users"),
   showId: v.id("shows"),
   season: v.number(),
@@ -189,7 +191,12 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_root", ["userId", "relationRootAnilistId"]),
   shows: defineTable({
+    episodeWindow: v.optional(listingWindow),
+    checklistGap: v.optional(checklistGap),
     confirmedRelease: v.optional(v.object(confirmedReleaseFields)),
+    // A verified Friday time supplied by the listing instead of the
+    // reported hour. Always recheck the corresponding calendar entry.
+    streamingRelease: v.optional(v.object({ at: v.number(), broadcastDay: v.string() })),
     timedReleaseAt: v.optional(v.number()),
     timedReleaseCount: v.optional(v.number()),
     // A withdrawn slot is gone from Schedule. Stale screens still need
@@ -240,6 +247,7 @@ export default defineSchema({
     .index("by_tvmazeId", ["tvmazeId"])
     .index("by_mediaType", ["mediaType"]),
   userShows: defineTable({
+    listingReceipts: v.optional(v.array(listingReceipt)),
     userId: v.id("users"),
     showId: v.id("shows"),
     status: v.union(
@@ -262,6 +270,9 @@ export default defineSchema({
     watchedEpisodeRanges: v.optional(v.string()),
     earlyWatches: v.optional(v.array(v.object({
       season: v.number(), episode: v.number(), at: v.number(), position: v.optional(v.number()),
+      // A postponed calendar day has no verified time. Protect bulk
+      // removal through the start of that day on the viewer's device.
+      dateOnly: v.optional(v.literal(true)),
     }))),
     // Imported second parts of combined episodes. Keep their history, while
     // counting each canonical checklist episode once for this viewer.
@@ -335,6 +346,7 @@ export default defineSchema({
   // Eliminates the N+1 join of userShows → shows on every page load.
   // Updated incrementally by mutations and scheduled refresh jobs.
   feedProjections: defineTable({
+    listingProgress: v.optional(v.string()),
     userId: v.id("users"),
     showId: v.id("shows"),
     userShowId: v.id("userShows"),

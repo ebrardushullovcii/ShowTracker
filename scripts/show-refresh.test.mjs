@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { getFunctionName } from "convex/server";
 import { database } from "./convex-test-db.mjs";
+import { historicalCases, historicalSeries } from "./historical-catalogue-fixture.mjs";
 import { shouldShowActiveWatchlistItem, shouldShowWatchingWithOthersItem } from "../lib/tracking/home-watchlist-visibility.ts";
 
 // TMDB reads its configuration when imported. All provider calls stay in this test process.
@@ -52,6 +53,87 @@ function fixture(t, { initial = 50, provider = 50, total = provider, releaseDate
   return { ctx, fetch, refresh, nightly };
 }
 
+for (const sample of historicalCases) {
+  test(sample.title + " stays off Home until Undo and keeps the gap through Details and repair", async t => {
+    const { normalizeTmdbSeason } = await import("../lib/api/normalize.ts");
+    const { canIncludeInBulk, detailAvailability } = await import("../lib/tracking/detail-release.ts");
+    const { findWidgetNextEpisodes } = await import("../lib/tracking/widget-episode.ts");
+    const { episodes, seasons, fetch: response } = historicalSeries(sample);
+    const total = episodes.length;
+    const { ctx, fetch, nightly } = fixture(t, { initial: total });
+    const now = Date.parse("2026-12-26T17:00Z");
+    t.mock.timers.enable({ apis: ["Date"], now });
+    fetch.mock.mockImplementation(response);
+    const { tmdbId, imdbId, title } = sample;
+    const input = { tmdbId, imdbId, title, mediaType: "tv", lastUpdated: 1 };
+    const stored = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+    Object.assign(stored, input, { totalSeasons: seasons.length, status: sample.ended ? "ended" : "returning" });
+    Object.assign(viewer, { watchedEpisodesCount: total, status: sample.ended ? "completed" : "watching",
+      watchedEpisodeRanges: JSON.stringify(seasons.filter(s => s.episodes.length)
+        .map(s => [s.season_number, 1, s.episodes.length])) });
+    ctx.tables.watchedEpisodes = episodes.map((e, i) => ({ _id: "w" + i, userId: "u", showId: "s",
+      season: e.season_number, episode: e.episode_number, watchedAt: now - 60000 }));
+    const screen = seasons.flatMap(s => normalizeTmdbSeason(s, tmdbId).episodes);
+    const old = screen.filter(e => !e.airDate);
+    assert.equal(old.length, sample.missing.reduce((count, row) => count + row[3].length, 0));
+    assert.ok(old.every(e => canIncludeInBulk(e) && detailAvailability(e).isReleased));
+    const context = { day: "2026-12-26", timeZone: "Europe/Belgrade", airtimeMode: "after_airtime", now };
+    assert.deepEqual(findWidgetNextEpisodes(old, new Set(), context, 1), [old[0]]);
+    const open = async () => {
+      stored.lastUpdated = 1;
+      const result = await shows.refreshTrackedShowMetadata._handler(ctx, { tmdbId, mediaType: "tv" });
+      assert.equal(result.releasedEpisodes, total);
+    };
+    const active = async () => (await shows.getHomeActiveFeed._handler(ctx, { limit: 24 }))
+      .filter(x => shouldShowActiveWatchlistItem(x, undefined, "after_airtime")).map(x => x.remainingEpisodes);
+    await open();
+    assert.deepEqual(await active(), []);
+    for (const e of [screen[0], old.at(-1)]) {
+      const toggle = watched => shows.toggleEpisodeWatched._handler(ctx,
+        { show: input, season: e.seasonNumber, episode: e.episodeNumber, action: "toggle", watched });
+      await toggle(false);
+      const marks = structuredClone(ctx.tables.watchedEpisodes);
+      assert.deepEqual(await active(), [1]);
+      await open();
+      assert.deepEqual(await active(), [1]);
+      await nightly(total, now, { providerIds: { tmdbId }, canonicalKey: "tmdb:tv:" + tmdbId,
+        title, latestReleased: { seasonNumber: 1, episodeNumber: 1, airDate: "2001-01-01" } });
+      assert.deepEqual(ctx.tables.watchedEpisodes, marks);
+      assert.deepEqual(await active(), [1]);
+      await toggle(true);
+      assert.deepEqual(await active(), []);
+    }
+  });
+}
+
+test("a historical count repair is not a premiere, but a later season can resume a completed show", async t => {
+  const { ctx, fetch, nightly } = fixture(t, { initial: 6 });
+  const { tmdbId, imdbId, title } = historicalCases[0];
+  const series = historicalSeries(historicalCases[0]);
+  const now = Date.parse("2026-12-26T17:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const stored = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+  Object.assign(stored, { title, tmdbId, imdbId, totalEpisodes: 13, totalSeasons: 1 });
+  Object.assign(viewer, { watchedEpisodesCount: 6, watchedEpisodeRanges: "[[1,1,6]]", completedAt: now - 86400000 });
+  ctx.tables.watchedEpisodes.splice(6);
+  const history = structuredClone(ctx.tables.watchedEpisodes);
+  fetch.mock.mockImplementation(series.fetch);
+  await shows.refreshTrackedShowMetadata._handler(ctx, { tmdbId, mediaType: "tv" });
+  assert.equal(stored.releasedEpisodes, 13);
+  assert.equal(viewer.status, "completed");
+  const ids = { title, providerIds: { tmdbId }, canonicalKey: "tmdb:tv:" + tmdbId };
+  await nightly(13, now, { ...ids, latestReleased: { seasonNumber: 1, episodeNumber: 6, airDate: "2002-06-29" } });
+  assert.equal(viewer.status, "completed");
+  assert.equal(viewer.newEpisodeSignalAt, undefined);
+  series.seasons[0].episodes.splice(6);
+  stored.lastUpdated = 1;
+  await shows.refreshTrackedShowMetadata._handler(ctx, { tmdbId, mediaType: "tv" });
+  assert.equal(stored.releasedEpisodes, 13, "a partial response is not a withdrawal");
+  await nightly(14, now + 1, { ...ids, latestReleased: { seasonNumber: 2, episodeNumber: 1, airDate: "2026-12-26" } });
+  assert.equal(viewer.status, "watching");
+  assert.deepEqual(ctx.tables.watchedEpisodes, history);
+});
+
 test("Details keeps the released streaming episode actionable until the Sunday broadcast", async t => {
   const { ctx, fetch } = fixture(t, { initial: 19 });
   const now = Date.parse("2026-12-26T06:00Z");
@@ -92,6 +174,722 @@ test("Details keeps the released streaming episode actionable until the Sunday b
   assert.deepEqual(ctx.tables.watchedEpisodes, saved);
   assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
 });
+
+for (const variant of ["standard", "early", "withdrawn", "postponed", "enrichment",
+  "early before timer", "early after timer set", "watched then moved", "summary moved", "late summary"]) {
+  test("Friday finale survives Details and publishes exactly once, case " + variant, async t => {
+    const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { ctx, fetch, nightly } = fixture(t, { initial: 19 });
+    const at = Date.parse("2027-01-01T08:00:00Z");
+    t.mock.timers.enable({ apis: ["Date"], now: at - 12 * 3600000 });
+    const jobs = [];
+    ctx.scheduler = { runAt: async (_, ref, args) => jobs.push(args), runAfter: async () => {} };
+    const ids = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892" };
+    const show = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+    const title = "Dexter: Resurrection";
+    Object.assign(show, { ...ids, title, totalSeasons: 2, totalEpisodes: 20 });
+    Object.assign(viewer, { status: "watching", watchedEpisodesCount: 19,
+      watchedEpisodeRanges: "[[1,1,10],[2,1,9]]" });
+    ctx.tables.watchedEpisodes.splice(19);
+    ctx.tables.watchedEpisodes.slice(10).forEach((e, i) => Object.assign(e, { season: 2, episode: i + 1 }));
+    for (const status of ["paused", "completed", "dropped", "plan_to_watch"]) {
+      ctx.tables.users.push({ _id: status });
+      ctx.tables.userShows.push({ ...viewer, _id: "other-" + status, userId: status, status,
+        ...(status === "plan_to_watch" ? { watchedEpisodesCount: 0, watchedEpisodeRanges: "[]" } : {}) });
+    }
+    const expected = structuredClone(ctx.tables.watchedEpisodes);
+    const slot = { seasonNumber: 2, episodeNumber: 10, name: "Now You See Me",
+      airTimestamp: at, airDate: new Date(at).toISOString() };
+    const tvDate = variant === "postponed" ? "2027-01-10" : "2027-01-03";
+    fetch.mock.mockImplementation(async url => {
+      const path = new URL(url).pathname;
+      if (!path.includes("/season/")) return Response.json({ id: ids.tmdbId, name: title, status: "Returning Series",
+        number_of_episodes: 20, number_of_seasons: 2, episode_run_time: [50],
+        ...((variant === "summary moved" || (variant === "late summary" && Date.now() >= at)) &&
+          { next_episode_to_air: { id: 7784673, show_id: ids.tmdbId,
+          season_number: 2, episode_number: 10, name: slot.name, air_date: "2027-01-10" } }),
+        seasons: [1, 2].map(season_number => ({ season_number, episode_count: 10 })) });
+      const sn = Number(path.at(-1));
+      return Response.json({ id: sn === 2 ? 479648 : 403778, season_number: sn,
+        episodes: Array.from({ length: 10 }, (_, i) => ({
+          id: i === 9 ? 7784673 : i + 1, season_number: sn, episode_number: i + 1, show_id: ids.tmdbId,
+          name: i === 9 ? slot.name : "Episode " + (i + 1),
+          air_date: sn === 1 || i < 9 ? "2026-12-20" : tvDate,
+        })) });
+    });
+    const refresh = () => shows.repairShowMetadataById._handler(ctx, { showId: "s", force: true });
+    const tracking = () => shows.getUserShowTracking._handler(ctx, { tmdbId: ids.tmdbId, mediaType: "tv" });
+    const input = { ...ids, title, mediaType: "tv", lastUpdated: 1 };
+    const finale = { show: input, season: 2, episode: 10, action: "toggle", watched: true };
+    const batch = () => shows.batchMarkEpisodesWatched._handler(ctx, {
+      show: input, episodes: [{ season: 2, episode: 10 }],
+    });
+    const args = { providerIds: ids, totalEpisodes: 20, latestReleased: undefined,
+      nextScheduled: slot, upcomingEpisodes: [slot], releaseState: "upcoming" };
+    const sunday = Date.parse("2027-01-03");
+    const withdraw = async () => {
+      t.mock.timers.setTime(Date.now() + 1000);
+      const changeTime = Date.now();
+      const changed = { ...slot, airDate: "2027-01-03", airTimestamp: sunday };
+      const before = structuredClone(ctx.tables.watchedEpisodes);
+      const result = await nightly(19, Date.now(), { ...args, nextScheduled: changed, upcomingEpisodes: [changed],
+        expectedShowVersion: showRefreshVersion(show) });
+      assert.deepEqual(result.supersededShowIds, []);
+      assert.deepEqual(ctx.tables.watchedEpisodes, before);
+      assert.equal(show.releasedEpisodes, 19);
+      assert.equal(show.timedReleaseAt, undefined);
+      assert.equal(viewer.earlyWatches[0].at, sunday);
+      assert.deepEqual((await tracking()).airtimes.postponed, [{ season: 2, episode: 10, date: sunday }]);
+      assert.equal(ctx.tables.feedProjections.find(f => f.userId === "u").scheduleProjectionUpdatedAt, changeTime);
+      // Another client can have the old confirmation sheet open without
+      // having made an early mark of its own.
+      ctx.auth.getUserIdentity = async () => ({ subject: "paused|session" });
+      await assert.rejects(batch(), /not aired/);
+      await assert.rejects(shows.toggleEpisodeWatched._handler(ctx, { ...finale, confirmedEarlyAt: at }), /schedule changed/);
+      ctx.auth.getUserIdentity = async () => ({ subject: "u|session" });
+    };
+    // More than two days away and no viewer projection. The calendar
+    // must still show the same slot in Details without arming early.
+    t.mock.timers.setTime(at - 4 * 86400000);
+    await nightly(19, Date.now(), { ...args, expectedShowVersion: showRefreshVersion(show) });
+    assert.equal(jobs.length, 0);
+    assert.deepEqual((await tracking()).airtimes.slots, [{ season: 2, episode: 10, at }]);
+    await assert.rejects(batch(), /not aired/);
+    if (variant.startsWith("early ")) {
+      await shows.toggleEpisodeWatched._handler(ctx, { ...finale, episode: 9, watched: false });
+      await shows.toggleEpisodeWatched._handler(ctx, { ...finale, confirmedEarlyAt: at,
+        confirmedSeasonSizes: [10, 10], confirmedDatedEpisodes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+      if (variant === "early after timer set") {
+        t.mock.timers.setTime(at - 7 * 3600000);
+        await nightly(19, Date.now(), { ...args, expectedShowVersion: showRefreshVersion(show), timedReleaseAt: at });
+      }
+      await withdraw();
+      t.mock.timers.setTime(at + 1);
+      if (jobs.length) await publishTimedEpisode._handler(ctx, jobs[0]);
+      await refresh();
+      const feed = ctx.tables.feedProjections.find(f => f.userId === "u");
+      assert.equal(feed.watchedEpisodesCount, 18);
+      assert.equal(feed.remainingEpisodes, 1);
+      await shows.unmarkSeasonWatched._handler(ctx, { show: input, season: 2 });
+      const remaining = ctx.tables.watchedEpisodes.filter(w => w.season === 2);
+      assert.deepEqual(remaining.map(w => [w.episode, w.confirmedEarlyAt]), [[10, at]]);
+      return;
+    }
+    t.mock.timers.setTime(at - 7 * 3600000);
+    await nightly(19, Date.now(), { ...args, expectedShowVersion: showRefreshVersion(show), timedReleaseAt: at });
+    assert.equal(jobs.length, 1);
+    if (variant === "withdrawn") {
+      ctx.tables.scheduleCache.find(r => r.date === "2027-01-01").episodes = "[]";
+      ctx.tables.userScheduleEvents = [{ userId: "u", userShowId: "us", showId: "s",
+        routeId: "tmdb:tv:259909", date: "2027-01-01", mediaType: "tv", sourceMediaType: "tv",
+        ...ids, ...slot, airtimeMs: at, sourceMatchesTracked: true, matchConfidence: "direct_id" }];
+      assert.equal((await tracking()).airtimes, null);
+      await assert.rejects(shows.toggleEpisodeWatched._handler(ctx, { ...finale, confirmedEarlyAt: at }), /schedule changed/);
+    } else {
+      await refresh();
+      if (variant === "postponed" || variant === "summary moved") {
+        assert.equal(show.timedReleaseAt, undefined);
+        assert.equal(show.postponedEpisodes[0].date, Date.parse(tvDate));
+      } else {
+        assert.equal(show.timedReleaseAt, at);
+        if (variant === "early") {
+          await shows.toggleEpisodeWatched._handler(ctx, { ...finale, confirmedEarlyAt: at });
+          assert.equal(viewer.watchedEpisodesCount, 20);
+          assert.equal(ctx.tables.feedProjections.find(f => f.userId === "u").watchedEpisodesCount, 19);
+        }
+        if (variant === "enrichment") show.totalSeasons = 3;
+        await assert.rejects(batch(), /not aired/);
+      }
+    }
+    t.mock.timers.setTime(at - 1);
+    await publishTimedEpisode._handler(ctx, jobs[0]);
+    assert.equal(show.releasedEpisodes, 19);
+    const home = async () => {
+      const [item] = await shows.getHomeActiveFeed._handler(ctx, { limit: 24 });
+      const [counts] = await scheduleQueries.getFutureUpcomingCountsForWatchlist._handler(ctx,
+        { startDate: "2026-12-25", endDate: "2027-01-10", timeZone: "Europe/Belgrade" });
+      return !!item && shouldShowActiveWatchlistItem(item, counts, "after_airtime");
+    };
+    assert.equal(await home(), false);
+    const beforeAir = structuredClone(ctx.tables.watchedEpisodes);
+    t.mock.timers.setTime(at);
+    await publishTimedEpisode._handler(ctx, jobs[0]);
+    await publishTimedEpisode._handler(ctx, jobs[0]);
+    assert.deepEqual(ctx.tables.watchedEpisodes, beforeAir);
+    if (["postponed", "withdrawn", "summary moved"].includes(variant)) {
+      assert.equal(show.releasedEpisodes, 19);
+      assert.equal(await home(), false);
+      return;
+    }
+    assert.equal(show.releasedEpisodes, 20);
+    assert.equal(show.timedReleaseAt, undefined);
+    assert.deepEqual(ctx.tables.userShows.slice(1).map(u => u.status), ["paused", "watching", "dropped", "plan_to_watch"]);
+    for (const time of [at, at + 1, at + 86400000]) {
+      t.mock.timers.setTime(time);
+      await refresh();
+      assert.equal(show.releasedEpisodes, 20);
+      assert.equal(await home(), variant !== "early");
+    }
+    if (variant === "standard") {
+      // A provider outage can leave only the stale series summary.
+      await shows.upsertShowByInternalId._handler(ctx, { showId: show._id, expectedVersion: showRefreshVersion(show),
+        show: { ...input, totalEpisodes: 20, totalSeasons: 2, releasedEpisodes: 19 } });
+      assert.equal(show.releasedEpisodes, 20);
+    }
+    if (variant === "late summary") {
+      // A partial refresh may not split the calendar and released count.
+      assert.deepEqual((await tracking()).airtimes.slots, [{ season: 2, episode: 10, at }]);
+      assert.equal(await home(), true);
+    }
+    if (variant !== "early") assert.equal((await batch()).addedCount, 1);
+    assert.equal(await home(), false);
+    if (variant === "watched then moved") {
+      await withdraw();
+      assert.equal(viewer.watchedEpisodesCount, 20);
+      assert.equal(ctx.tables.feedProjections.find(f => f.userId === "u").watchedEpisodesCount, 19);
+      await shows.toggleEpisodeWatched._handler(ctx, { ...finale, episode: 9, watched: false });
+      assert.equal(await home(), true);
+      await shows.unmarkSeasonWatched._handler(ctx, { show: input, season: 2 });
+      assert.deepEqual(ctx.tables.watchedEpisodes.filter(e => e.season === 2).map(e => e.episode), [10]);
+      return;
+    }
+    await shows.toggleEpisodeWatched._handler(ctx, { ...finale, watched: false });
+    assert.deepEqual(ctx.tables.watchedEpisodes, expected);
+    assert.equal(await home(), true);
+  });
+}
+
+// A changed streaming ID invalidates the earlier hour. Run the actual
+// worker and mutations through the next import, including the interval
+// when UTC is Sunday but the viewer's checklist still says Saturday.
+for (const [variant, timeZone] of [
+  ["early withdrawal", "America/New_York"], ["early withdrawal", undefined],
+  ["first change Sunday", "America/New_York"], ["first change Sunday", undefined],
+  ["Sunday noon", "Europe/Belgrade"], ["Sunday noon", "America/New_York"],
+  ["Sunday evening", "Europe/Belgrade"], ["Sunday evening", "America/New_York"],
+  ["first Sunday noon", "Europe/Belgrade"], ["first Sunday noon", "America/New_York"],
+  ["first Sunday evening", "Europe/Belgrade"], ["first Sunday evening", "America/New_York"],
+  ["twice Sunday noon", "Europe/Belgrade"], ["twice Sunday evening", "America/New_York"],
+  ["reinstated", "America/New_York"], ["reinstated", undefined],
+]) {
+  test("streaming watch across reimport, " + variant + ", " + (timeZone ?? "legacy"), async t => {
+    const { streamingFixture, streamingAt } = await import("./streaming-finale-fixture.mjs");
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { ctx, fetch, nightly } = fixture(t, { initial: 19 });
+    fetch.mock.restore();
+    const { maze, run, season } = streamingFixture(t);
+    t.mock.timers.enable({ apis: ["Date"], now: streamingAt - 7 * 3600000 });
+    ctx.scheduler = { runAt: async () => {}, runAfter: async () => {} };
+    const show = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+    const input = { mediaType: "tv", tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892",
+      title: "Dexter: Resurrection", lastUpdated: 1 };
+    Object.assign(show, input, { totalSeasons: 2, totalEpisodes: 20 });
+    Object.assign(viewer, { status: "watching", watchedEpisodesCount: 19,
+      watchedEpisodeRanges: "[[1,1,10],[2,1,9]]" });
+    ctx.tables.watchedEpisodes.splice(19);
+    ctx.tables.watchedEpisodes.slice(10).forEach((w, i) => Object.assign(w, { season: 2, episode: i + 1 }));
+    const apply = async delta => {
+      const result = await nightly(delta.releasedEpisodes, Date.now(), {
+        ...delta, showId: show._id, expectedShowVersion: showRefreshVersion(show),
+      });
+      assert.deepEqual(result.supersededShowIds, []);
+    };
+    await apply(await run(Date.now()));
+    assert.equal(show.timedReleaseAt, streamingAt);
+    await shows.toggleEpisodeWatched._handler(ctx, { show: input, season: 2, episode: 10,
+      action: "toggle", watched: true, confirmedEarlyAt: streamingAt });
+    const history = structuredClone(ctx.tables.watchedEpisodes);
+    const revised = variant.startsWith("twice ");
+    const firstChange = variant.startsWith("first ") || revised;
+    const viewers = firstChange ? [20, 19, 18, 0] : [19, 18, 0];
+    if (firstChange) {
+      t.mock.timers.setTime(streamingAt + 17 * 3600000);
+      await apply(await run(Date.now(), 20, viewers));
+      assert.equal(show.releasedEpisodes, 20);
+      assert.equal(viewer.earlyWatches[0].dateOnly, undefined);
+      maze[19].id++;
+    } else {
+      maze[19].id++;
+      t.mock.timers.setTime(streamingAt - 3600000);
+      await apply(await run(Date.now()));
+      assert.equal(show.timedReleaseAt, undefined);
+      assert.equal(viewer.earlyWatches[0].dateOnly, true);
+    }
+    const later = variant.includes("Sunday ");
+    if (variant === "reinstated" || later) maze[19].id--;
+    if (revised) {
+      t.mock.timers.setTime(Date.parse("2027-01-02T02:00Z"));
+      season.episodes[9].air_date = "2027-01-08";
+      Object.assign(maze[19], { airdate: "2027-01-08", airstamp: "2027-01-08T12:00:00Z" });
+      const moved = await run(Date.now(), show.releasedEpisodes, viewers);
+      assert.equal(moved.verifiedFinaleClock, undefined);
+      await apply(moved);
+      assert.equal(viewer.earlyWatches[0].at, Date.parse("2027-01-08"));
+      assert.equal(viewer.earlyWatches[0].dateOnly, true);
+      assert.deepEqual(ctx.tables.watchedEpisodes, history);
+      season.episodes[9].air_date = "2027-01-03";
+    }
+    if (later) {
+      const evening = variant.endsWith("evening");
+      maze[19].airdate = "2027-01-03";
+      maze[19].airtime = evening ? "21:00" : "";
+      maze[19].airstamp = evening ? "2027-01-04T02:00:00Z" : "2027-01-03T12:00:00Z";
+    }
+    t.mock.timers.setTime(Date.parse("2027-01-03T00:42Z"));
+    const sunday = await run(Date.now(), show.releasedEpisodes, viewers);
+    await apply(sunday);
+    const clear = () => shows.unmarkSeasonWatched._handler(ctx, {
+      show: input, season: 2, ...(timeZone && { timeZone }),
+    });
+    if (later || variant === "reinstated") {
+      const expected = later ? Date.parse(maze[19].airstamp) : streamingAt;
+      assert.equal(viewer.earlyWatches[0].at, expected);
+      assert.equal(viewer.earlyWatches[0].dateOnly, undefined);
+      assert.deepEqual(ctx.tables.watchedEpisodes, history);
+      if (later) {
+        assert.equal(sunday.verifiedFinaleClock, true);
+        assert.ok(!show.postponedEpisodes?.length);
+        assert.equal(show.releasedEpisodes, 19);
+        await clear();
+        assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [history.at(-1)]);
+        t.mock.timers.setTime(expected - 1);
+        await clear();
+        assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [history.at(-1)]);
+        t.mock.timers.setTime(expected);
+      }
+      await clear();
+      assert.equal(ctx.tables.watchedEpisodes.some(w => w.season === 2), false);
+      return;
+    }
+    assert.equal(sunday.latestReleased.airDate, "2027-01-03");
+    assert.equal(show.releasedEpisodes, 20);
+    // A partial/older worker may still return the noon placeholder.
+    await apply({ ...sunday, latestReleased: { ...sunday.latestReleased,
+      airDate: maze[19].airstamp, airTimestamp: Date.parse(maze[19].airstamp) } });
+    assert.deepEqual(ctx.tables.watchedEpisodes, history);
+    assert.equal(viewer.earlyWatches[0].dateOnly, true);
+    assert.equal(viewer.earlyWatches[0].at, Date.parse("2027-01-03"));
+    await clear();
+    assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [history.at(-1)]);
+    await shows.toggleEpisodeWatched._handler(ctx, { show: input, season: 2, episode: 10,
+      action: "toggle", watched: false });
+    assert.equal(ctx.tables.watchedEpisodes.some(w => w.season === 2), false);
+  });
+}
+
+function watchedFinaleFixture(t, now, count = 19) {
+  const { ctx, fetch, nightly } = fixture(t, { initial: count });
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const show = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+  const ids = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892" };
+  const input = { ...ids, mediaType: "tv", title: "Dexter: Resurrection", lastUpdated: 1 };
+  Object.assign(show, input, { totalSeasons: 2, totalEpisodes: 20 });
+  Object.assign(viewer, { status: "watching", watchedEpisodesCount: count,
+    watchedEpisodeRanges: JSON.stringify([[1,1,10],[2,1,count - 10]]) });
+  ctx.tables.watchedEpisodes.splice(count);
+  ctx.tables.watchedEpisodes.slice(10).forEach((e, i) => Object.assign(e, { season: 2, episode: i + 1 }));
+  const jobs = [];
+  ctx.scheduler = { runAt: async (_, ref, args) => jobs.push(args), runAfter: async () => {} };
+  const tracking = () => shows.getUserShowTracking._handler(ctx, { mediaType: "tv", tmdbId: 259909 });
+  const batch = () => shows.batchMarkEpisodesWatched._handler(ctx, {
+    show: input, episodes: [{ season: 2, episode: 10 }],
+  });
+  return { ctx, show, viewer, input, ids, nightly, fetch, jobs, tracking, batch };
+}
+
+for (const zone of ["Europe/Belgrade", "Asia/Tokyo", "Pacific/Kiritimati"]) {
+  test("a postponed date without a clock can be marked from local midnight in " + zone, async t => {
+    const { applySeasonAirtimes, canIncludeInBulk } = await import("../lib/tracking/detail-release.ts");
+    const { watchlistDayStart } = await import("../lib/tracking/watchlist-episode-timing.ts");
+    const previous = process.env.TZ;
+    t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+    process.env.TZ = zone;
+    const at = watchlistDayStart("2027-01-03", zone);
+    const { show, tracking, ctx, input } = watchedFinaleFixture(t, at - 1);
+    show.postponedEpisodes = [{ season: 2, episode: 10, date: Date.parse("2027-01-03"),
+      originalAt: Date.parse("2027-01-01T08:00Z") }];
+    const row = { id: "tmdb-episode:7784673", name: "Now You See Me", seasonNumber: 2, episodeNumber: 10,
+      airDate: "2027-01-03" };
+    const [held] = applySeasonAirtimes([row], (await tracking()).airtimes);
+    const toggle = timeZone => shows.toggleEpisodeWatched._handler(ctx, {
+      show: input, season: 2, episode: 10, action: "toggle", watched: true, timeZone,
+    });
+    assert.equal(canIncludeInBulk(held), false);
+    await assert.rejects(toggle(zone), /not aired/);
+    t.mock.timers.setTime(at);
+    assert.equal(canIncludeInBulk(held), true);
+    await assert.rejects(toggle("America/New_York"), /not aired/);
+    await assert.rejects(toggle(undefined), /not aired/);
+    await toggle(zone);
+    assert.equal(ctx.tables.watchedEpisodes.length, 20);
+    // The new mark has pending credit until the worker counts 20.
+    // Local mark and rewatch remain available; removal stays guarded.
+    const mark = ctx.tables.watchedEpisodes.find(w => w.season === 2 && w.episode === 10);
+    const { localReleaseDay } = await import("../lib/tracking/detail-release.ts");
+    const { mayBulkUnwatch, pendingEpisodeKeys } = await import("../convex/lib/detailAirtimes.ts");
+    const viewer = ctx.tables.userShows[0];
+    assert.equal(viewer.earlyWatches[0].dateOnly, true);
+    assert.equal(localReleaseDay(show.tmdbId, 2, 10, viewer.earlyWatches[0].at), at);
+    assert.equal(mayBulkUnwatch(mark, viewer, zone), false);
+    assert.equal((await pendingEpisodeKeys(ctx, show, viewer, zone)).has("2:10"), false);
+    assert.equal((await pendingEpisodeKeys(ctx, show, viewer, "America/New_York")).has("2:10"), true);
+    const args = { show: input, timeZone: zone };
+    await shows.markSeasonWatched._handler(ctx, { ...args, season: 2, episodes: [{ episode: 9 }, { episode: 10 }] });
+    await shows.batchMarkEpisodesWatched._handler(ctx, { ...args, episodes: [{ season: 2, episode: 10 }] });
+    assert.equal(ctx.tables.watchedEpisodes.length, 20);
+    await shows.batchRewatchEpisodes._handler(ctx, { ...args, episodes: [{ season: 2, episode: 10 }] });
+    assert.equal(ctx.tables.watchedEpisodes.length, 20);
+    assert.equal(mayBulkUnwatch(mark, viewer, zone), false);
+  });
+}
+
+for (const action of ["toggleEpisodeWatched", "batchMarkEpisodesWatched", "markSeasonWatched"]) {
+  test("watching only the local-day finale leaves E5 visible until and after import via " + action, async t => {
+    const now = Date.parse("2027-01-02T23:05Z");
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { ctx, show, viewer, input, ids, nightly } = watchedFinaleFixture(t, now);
+    const date = Date.parse("2027-01-03");
+    show.postponedEpisodes = [{ season: 2, episode: 10, date, originalAt: Date.parse("2027-01-01T08:00Z") }];
+    await shows.toggleEpisodeWatched._handler(ctx, { show: input, season: 2, episode: 5,
+      watched: false, action: "toggle" });
+    const other = { show: input, timeZone: "Europe/Belgrade" };
+    if (action === "toggleEpisodeWatched") {
+      await shows[action]._handler(ctx, { ...other, season: 2, episode: 10, watched: true, action: "toggle" });
+    } else if (action === "markSeasonWatched") {
+      await shows[action]._handler(ctx, { ...other, season: 2, episodes: [{ episode: 10 }] });
+    } else {
+      await shows[action]._handler(ctx, { ...other, episodes: [{ season: 2, episode: 10 }] });
+    }
+    const marks = structuredClone(ctx.tables.watchedEpisodes);
+    assert.equal(viewer.watchedEpisodesCount, 19);
+    assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+    assert.equal(ctx.tables.feedProjections[0].watchedEpisodesCount, 18);
+    t.mock.timers.setTime(date + 42 * 60000);
+    await nightly(20, Date.now(), { providerIds: ids, expectedShowVersion: showRefreshVersion(show),
+      totalEpisodes: 20, latestReleased: { seasonNumber: 2, episodeNumber: 10, name: "Now You See Me",
+        airDate: "2027-01-03", airTimestamp: date } });
+    assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+    assert.equal(ctx.tables.feedProjections[0].watchedEpisodesCount, 19);
+    assert.deepEqual(ctx.tables.watchedEpisodes, marks);
+  });
+}
+
+test("a fully elapsed primary day restores credit after a later exact time is retracted", async t => {
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const now = Date.parse("2027-01-04T00:42Z");
+  const { ctx, show, viewer, ids, nightly } = watchedFinaleFixture(t, now, 20);
+  show.releasedEpisodes = 19;
+  viewer.earlyWatches = [{ season: 2, episode: 10, at: Date.parse("2027-01-11T02:00Z") }];
+  const rows = structuredClone(ctx.tables.watchedEpisodes);
+  await nightly(20, now, { providerIds: ids, expectedShowVersion: showRefreshVersion(show), totalEpisodes: 20,
+    latestReleased: { seasonNumber: 2, episodeNumber: 10, name: "Now You See Me",
+      airDate: "2027-01-03", airTimestamp: Date.parse("2027-01-03") } });
+  assert.equal(viewer.earlyWatches[0].at, Date.parse("2027-01-03"));
+  assert.deepEqual(ctx.tables.watchedEpisodes, rows);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
+});
+
+test("range confirmation counts distinct visible episodes and leaves out-of-bounds history alone", async t => {
+  const { ctx } = fixture(t, { initial: 3 });
+  const show = { mediaType: "tv", tmdbId: 42, title: "Mystery", totalEpisodes: 3, totalSeasons: 1, lastUpdated: 1 };
+  Object.assign(ctx.tables.shows[0], show);
+  ctx.tables.watchedEpisodes.splice(3);
+  const duplicate = { ...ctx.tables.watchedEpisodes[2], _id: "duplicate" };
+  const hidden = { ...duplicate, _id: "outside", season: 3, episode: 1 };
+  ctx.tables.watchedEpisodes.push(duplicate, hidden);
+  const result = await shows.unmarkEpisodesWatchedFrom._handler(ctx,
+    { show, season: 1, episode: 2, confirmedCount: 2 });
+  assert.equal(result.removedCount, 2);
+  assert.deepEqual(ctx.tables.watchedEpisodes.map(e => e._id), ["watch-1", "outside"]);
+});
+
+test("a later watch on a second device cannot enlarge an open removal with an unloaded season", async t => {
+  const at = Date.parse("2027-01-01T08:00Z");
+  const { ctx, input, viewer } = watchedFinaleFixture(t, at - 1);
+  const entries = ctx.tables.watchedEpisodes;
+  entries.splice(2);
+  entries.push({ ...entries[0], _id: "newer", season: 2, episode: 10, confirmedEarlyAt: at });
+  Object.assign(viewer, { watchedEpisodesCount: 3, watchedEpisodeRanges: "[[1,1,2],[2,10,10]]" });
+  const before = structuredClone(entries);
+  const args = { show: input, season: 1, episode: 1, confirmedCount: 2 };
+  t.mock.timers.setTime(at);
+  await assert.rejects(shows.unmarkEpisodesWatchedFrom._handler(ctx, args), /WATCH_RANGE_CHANGED/);
+  assert.deepEqual(ctx.tables.watchedEpisodes, before);
+  const result = await shows.unmarkEpisodesWatchedFrom._handler(ctx, { ...args, keepEpisodeKeys: ["2:10"] });
+  assert.equal(result.removedCount, 2);
+  assert.deepEqual(ctx.tables.watchedEpisodes, [before[2]]);
+});
+
+test("a published earlier replacement beats a stale future viewer entry and the retired day-only hold", async t => {
+  const now = Date.parse("2027-01-04T00:42Z");
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { ctx, show, viewer, ids, nightly, tracking, batch } = watchedFinaleFixture(t, now);
+  const removed = Date.parse("2027-01-08");
+  const older = Date.parse("2027-01-01T08:00Z");
+  show.postponedEpisodes = [{ season: 2, episode: 10, date: removed, originalAt: older }];
+  const holder = { ...viewer, _id: "holder-show", userId: "holder", watchedEpisodesCount: 20,
+    watchedEpisodeRanges: "[[1,1,10],[2,1,10]]", earlyWatches: [{ season: 2, episode: 10,
+      position: 20, dateOnly: true, at: removed }] };
+  ctx.tables.users.push({ _id: "holder" });
+  ctx.tables.userShows.push(holder);
+  const mark = { ...ctx.tables.watchedEpisodes[18], _id: "confirmed", userId: "holder",
+    episode: 10, confirmedEarlyAt: older };
+  ctx.tables.watchedEpisodes.push(mark);
+  const saved = structuredClone(ctx.tables.watchedEpisodes);
+  const published = Date.parse("2027-01-03");
+  const late = "2027-01-04T02:00:00Z";
+  await nightly(20, now, { providerIds: ids, expectedShowVersion: showRefreshVersion(show), totalEpisodes: 20,
+    latestReleased: { seasonNumber: 2, episodeNumber: 10, name: "Now You See Me", airDate: "2027-01-03", airTimestamp: published } });
+  assert.equal(show.postponedEpisodes, undefined);
+  assert.deepEqual(holder.earlyWatches, [{ season: 2, episode: 10, at: published }]);
+  assert.deepEqual(ctx.tables.watchedEpisodes, saved);
+  ctx.tables.userScheduleEvents = [{ ...ids, _id: "old", userId: "u", userShowId: "us", showId: "s",
+    mediaType: "tv", sourceMediaType: "tv", sourceMatchesTracked: true, matchConfidence: "direct_id",
+    routeId: "tmdb:tv:259909", date: "2027-01-04", seasonNumber: 2, episodeNumber: 10,
+    airDate: late, airtimeMs: Date.parse(late) }];
+  assert.equal((await tracking()).airtimes?.slots?.some(s => s.episode === 10) ?? false, false);
+  await batch();
+  assert.equal(viewer.watchedEpisodesCount, 20);
+});
+
+test("an eight-week delay retires the old Friday slot without pruning its neighbours", async t => {
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const now = Date.parse("2026-12-31T21:00Z");
+  const { ctx, show, ids, nightly, tracking } = watchedFinaleFixture(t, now);
+  const slot = { seasonNumber: 2, episodeNumber: 10, name: "Now You See Me",
+    airDate: "2027-01-01T08:00:00Z", airTimestamp: Date.parse("2027-01-01T08:00Z") };
+  const available = { ...slot, airDate: "2027-02-28", airTimestamp: Date.parse("2027-02-28") };
+  const apply = nextScheduled => nightly(19, now, { providerIds: ids, totalEpisodes: 20,
+    expectedShowVersion: showRefreshVersion(show), latestReleased: undefined, releaseState: "upcoming",
+    nextScheduled, upcomingEpisodes: [nextScheduled], scheduleCacheMaintenance: true });
+  await apply(slot);
+  const prior = ctx.tables.scheduleCache.find(c => c.date === "2027-01-01");
+  const entries = JSON.parse(prior.episodes);
+  const neighbour = { ...entries[0], showId: "tvmaze:999", normalizedTitle: "other" };
+  prior.episodes = JSON.stringify([...entries, neighbour]);
+  await apply(available);
+  assert.deepEqual(JSON.parse(prior.episodes), [neighbour]);
+  const info = await tracking();
+  assert.equal(info.airtimes.slots.some(s => s.episode === 10), false);
+  assert.equal(info.airtimes.postponed[0].date, available.airTimestamp);
+  await apply(slot);
+  const far = ctx.tables.scheduleCache.find(c => c.date === "2027-02-28");
+  assert.equal(JSON.parse(far?.episodes ?? "[]").some(e => e.showId === "tvmaze:78665"), false);
+  assert.deepEqual((await tracking()).airtimes.slots, [{ season: 2, episode: 10, at: slot.airTimestamp }]);
+});
+
+test("a verified revised Friday hour persists through publication and opening Details", async t => {
+  const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+  const { publishTimedEpisode } = await import("../convex/scheduleConfidence.ts");
+  const { streamingFixture } = await import("./streaming-finale-fixture.mjs");
+  const { applySeasonAirtimes, canIncludeInBulk } = await import("../lib/tracking/detail-release.ts");
+  const now = Date.parse("2027-01-01T00:42Z");
+  const { ctx, show, fetch, nightly, tracking, jobs, batch } = watchedFinaleFixture(t, now);
+  fetch.mock.restore();
+  const { maze, run } = streamingFixture(t);
+  const stamp = "2027-01-01T11:00:00Z", at = Date.parse(stamp);
+  Object.assign(maze[19], { airtime: "06:00", airstamp: stamp });
+  const delta = await run(now);
+  await nightly(19, now, { ...delta, showId: show._id, expectedShowVersion: showRefreshVersion(show) });
+  assert.equal(show.timedReleaseAt, at);
+  const episode = { id: "tmdb-episode:7784673", name: "Now You See Me", seasonNumber: 2, episodeNumber: 10,
+    airDate: "2027-01-03" };
+  const row = async () => applySeasonAirtimes([episode], (await tracking()).airtimes)[0];
+  assert.equal((await row()).scheduledAt, at);
+  await assert.rejects(batch(), /not aired/);
+  t.mock.timers.setTime(at);
+  await publishTimedEpisode._handler(ctx, jobs.at(-1));
+  assert.equal(show.releasedEpisodes, 20);
+  assert.ok(canIncludeInBulk(await row()));
+  assert.equal((await row()).scheduledAt, at);
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 1);
+  await batch();
+  assert.equal(ctx.tables.feedProjections[0].remainingEpisodes, 0);
+});
+
+for (const stamp of ["2027-01-03T12:00:00Z", "2027-01-04T02:00:00Z"]) {
+  test("a Sunday time known Saturday stays unavailable through Belgrade midnight, " + stamp, async t => {
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { streamingFixture } = await import("./streaming-finale-fixture.mjs");
+    const now = Date.parse("2027-01-02T00:15Z");
+    const { show, fetch, nightly, tracking, batch } = watchedFinaleFixture(t, now);
+    fetch.mock.restore();
+    const { maze, run } = streamingFixture(t);
+    Object.assign(maze[19], { airdate: "2027-01-03", airtime: stamp.endsWith("02:00:00Z") ? "21:00" : "", airstamp: stamp });
+    const delta = await run(now);
+    await nightly(19, now, { ...delta, showId: show._id, expectedShowVersion: showRefreshVersion(show) });
+    assert.equal(show.timedReleaseAt, undefined);
+    for (const iso of ["2027-01-02T23:00Z","2027-01-03T00:05Z"]) {
+      t.mock.timers.setTime(Date.parse(iso));
+      assert.deepEqual((await tracking()).airtimes?.slots, [{ season: 2, episode: 10, at: Date.parse(stamp) }]);
+      await assert.rejects(batch(), /not aired/);
+    }
+  });
+}
+
+for (const previous of ["2027-01-03", "2027-01-03T12:00:00Z"]) {
+  test("a delayed viewer projection cannot bypass Sunday's corrected evening clock, prior " + previous, async t => {
+    const { streamingFixture } = await import("./streaming-finale-fixture.mjs");
+    const { showRefreshVersion } = await import("../convex/lib/showRefreshVersion.ts");
+    const { ctx, fetch, nightly } = fixture(t, { initial: 19 });
+    fetch.mock.restore();
+    const { maze, run } = streamingFixture(t);
+    const now = Date.parse("2027-01-03T00:42Z");
+    const next = "2027-01-04T02:00:00Z";
+    const at = Date.parse(next);
+    t.mock.timers.enable({ apis: ["Date"], now });
+    ctx.scheduler = { runAt: async () => {}, runAfter: async () => {} };
+    const show = ctx.tables.shows[0], viewer = ctx.tables.userShows[0];
+    const ids = { mediaType: "tv", tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892" };
+    const input = { ...ids, title: "Dexter: Resurrection", lastUpdated: 1 };
+    Object.assign(show, input, { totalSeasons: 2, totalEpisodes: 20 });
+    Object.assign(viewer, { status: "watching", watchedEpisodesCount: 19,
+      watchedEpisodeRanges: "[[1,1,10],[2,1,9]]" });
+    ctx.tables.watchedEpisodes.splice(19);
+    ctx.tables.watchedEpisodes.slice(10).forEach((w, i) => Object.assign(w, { season: 2, episode: i + 1 }));
+    const history = structuredClone(ctx.tables.watchedEpisodes);
+    Object.assign(maze[19], { airdate: "2027-01-03", airtime: "21:00", airstamp: next });
+    const delta = await run(now);
+    await nightly(19, now, { ...delta, showId: show._id, expectedShowVersion: showRefreshVersion(show) });
+    assert.equal(show.timedReleaseAt, undefined, "over 24 hours away");
+    ctx.tables.userScheduleEvents = [{ ...ids, _id: "old", userId: "u", userShowId: "us", showId: "s",
+      sourceMediaType: "tv", sourceMatchesTracked: true, matchConfidence: "direct_id", routeId: "tmdb:tv:259909",
+      date: "2027-01-03", seasonNumber: 2, episodeNumber: 10, airDate: previous, airtimeMs: Date.parse(previous) }];
+    const target = { season: 2, episode: 10 };
+    const batch = () => shows.batchMarkEpisodesWatched._handler(ctx, { show: input, episodes: [target] });
+    for (const time of [now, at - 1]) {
+      t.mock.timers.setTime(time);
+      const tracking = await shows.getUserShowTracking._handler(ctx, { tmdbId: ids.tmdbId, mediaType: "tv" });
+      assert.deepEqual(tracking.airtimes?.slots, [{ ...target, at }]);
+      await assert.rejects(batch(), /not aired/);
+      await assert.rejects(shows.toggleEpisodeWatched._handler(ctx,
+        { show: input, ...target, action: "toggle", watched: true }), /not aired|confirm/i);
+      assert.deepEqual(ctx.tables.watchedEpisodes, history);
+    }
+    t.mock.timers.setTime(at);
+    await batch();
+    assert.equal(ctx.tables.watchedEpisodes.length, 20);
+  });
+}
+
+for (const [action, args] of [["unmarkSeasonWatched", { season: 2 }], ["clearShowWatched", {}]]) {
+  test("a locally offered but protected watch survives an open " + action + " confirmation across UTC midnight", async t => {
+    const { omittedTimedWatches, watchExclusions } = await import("../lib/tracking/detail-release.ts");
+    const date = Date.parse("2027-01-03");
+    const { ctx, input, show, viewer, tracking } = watchedFinaleFixture(t, date - 3300000, 20);
+    show.releasedEpisodes = 19;
+    show.postponedEpisodes = [{ season: 2, episode: 10, date, originalAt: Date.parse("2027-01-01T08:00Z") }];
+    viewer.earlyWatches = [{ season: 2, episode: 10, at: date, dateOnly: true, position: 20 }];
+    const mark = structuredClone(ctx.tables.watchedEpisodes.at(-1));
+    const all = ctx.tables.watchedEpisodes.map(e => ({ seasonNumber: e.season, episodeNumber: e.episode }));
+    const snapshot = omittedTimedWatches((await tracking()).airtimes, all, args.season);
+    assert.deepEqual(snapshot, ["2:10"]);
+    t.mock.timers.setTime(date + 60000);
+    show.postponedEpisodes = undefined;
+    const current = omittedTimedWatches((await tracking()).airtimes, all, args.season);
+    assert.deepEqual(current, []);
+    const clear = keepEpisodeKeys => shows[action]._handler(ctx, { show: input, ...args,
+      timeZone: "Europe/Belgrade", keepEpisodeKeys });
+    await clear(Array.from(watchExclusions(snapshot, current)));
+    assert.deepEqual(ctx.tables.watchedEpisodes.filter(e => e.season === 2), [mark]);
+    await clear(current);
+    assert.ok(ctx.tables.watchedEpisodes.every(e => e.season !== 2), "a fresh confirmation can remove it");
+  });
+}
+
+test("a range confirmation held across airtime removes E8 and E9 only, preserving early E10", async t => {
+  const { watchExclusions } = await import("../lib/tracking/detail-release.ts");
+  const { ctx } = fixture(t, { initial: 20 });
+  const at = Date.parse("2027-01-01T08:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: at - 1 });
+  const show = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892",
+    title: "Dexter: Resurrection", mediaType: "tv", lastUpdated: 1 };
+  Object.assign(ctx.tables.shows[0], show, { totalSeasons: 2 });
+  Object.assign(ctx.tables.userShows[0], { watchedEpisodesCount: 20, watchedEpisodeRanges: "[[1,1,10],[2,1,10]]",
+    earlyWatches: [{ season: 2, episode: 10, at }] });
+  ctx.tables.watchedEpisodes.splice(20);
+  ctx.tables.watchedEpisodes.slice(10).forEach((w, i) => Object.assign(w, { season: 2, episode: i + 1 }));
+  ctx.tables.watchedEpisodes.at(-1).confirmedEarlyAt = at;
+  const original = structuredClone(ctx.tables.watchedEpisodes.at(-1));
+  const heldAtOpen = ["2:10"];
+  t.mock.timers.setTime(at);
+  const keepEpisodeKeys = Array.from(watchExclusions(heldAtOpen, new Set()));
+  const result = await shows.unmarkEpisodesWatchedFrom._handler(ctx, { show, season: 2, episode: 8, keepEpisodeKeys });
+  assert.equal(result.removedCount, 2);
+  assert.deepEqual(ctx.tables.watchedEpisodes.at(-1), original);
+  assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2).map(w => w.episode), [1, 2, 3, 4, 5, 6, 7, 10]);
+});
+
+for (const [name, input] of [
+  ["unmarkSeasonWatched", { season: 2 }],
+  ["unmarkEpisodesWatchedFrom", { season: 2, episode: 1 }],
+  ["clearShowWatched", {}],
+]) {
+  test("a changed listing omitted from the confirmation survives " + name, async t => {
+    const { applySeasonAirtimes, canIncludeInBulk, omittedTimedWatches, watchExclusions } =
+      await import("../lib/tracking/detail-release.ts");
+    const { ctx } = fixture(t, { initial: 20 });
+    const now = Date.parse("2027-01-02T14:00Z");
+    t.mock.timers.enable({ apis: ["Date"], now });
+    const ids = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892", title: "Dexter: Resurrection" };
+    Object.assign(ctx.tables.shows[0], ids, { totalSeasons: 2 });
+    Object.assign(ctx.tables.userShows[0], { watchedEpisodesCount: 20, watchedEpisodeRanges: "[[1,1,10],[2,1,10]]" });
+    ctx.tables.watchedEpisodes.splice(20);
+    ctx.tables.watchedEpisodes.slice(10).forEach((w, i) => Object.assign(w, { season: 2, episode: i + 1 }));
+    const original = structuredClone(ctx.tables.watchedEpisodes.at(-1));
+    const timing = { tmdbId: ids.tmdbId, released: 20, afterAirtime: true, slots: [
+      { season: 2, episode: 10, at: Date.parse("2027-01-01T08:00Z") },
+    ] };
+    const episodes = applySeasonAirtimes(Array.from({ length: 10 }, (_, i) => ({
+      seasonNumber: 2, episodeNumber: i + 1, name: "Renamed episode " + (i + 1),
+      id: i === 9 ? "tmdb-episode:7784673" : "other", airDate: i === 9 ? "2027-01-03" : "2026-12-25",
+    })), timing, now);
+    const offered = episodes.filter(e => canIncludeInBulk(e, new Date(now)));
+    assert.equal(offered.length, 9);
+    const heldAtOpen = omittedTimedWatches(timing, offered, input.season);
+    const keepEpisodeKeys = Array.from(watchExclusions(heldAtOpen,
+      omittedTimedWatches(null, offered, input.season)));
+    assert.deepEqual(keepEpisodeKeys, ["2:10"]);
+    await shows[name]._handler(ctx, {
+      show: { ...ids, mediaType: "tv", lastUpdated: 1 }, ...input, keepEpisodeKeys,
+    });
+    assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [original]);
+    assert.equal(ctx.tables.watchedEpisodes.length, name === "clearShowWatched" ? 1 : 11);
+    assert.deepEqual(omittedTimedWatches(timing, episodes, 2), []);
+    assert.deepEqual(omittedTimedWatches(timing, [], 1), []);
+  });
+
+  for (const [zone, hours] of [["America/New_York", 5], ["Pacific/Honolulu", 10], [undefined, 12]]) {
+    test("withdrawn finale survives " + name + " across UTC midnight in " + (zone ?? "an older client"), async t => {
+      const { ctx } = fixture(t, { initial: 20 });
+      const sunday = Date.parse("2027-01-03");
+      t.mock.timers.enable({ apis: ["Date"], now: sunday + 60000 });
+      const ids = { tmdbId: 259909, tvmazeId: 78665, imdbId: "tt33043892", title: "Dexter: Resurrection" };
+      const viewer = ctx.tables.userShows[0];
+      Object.assign(ctx.tables.shows[0], ids, { totalSeasons: 2 });
+      Object.assign(viewer, { watchedEpisodesCount: 20, watchedEpisodeRanges: "[[1,1,10],[2,1,10]]",
+        earlyWatches: [{ season: 2, episode: 10, at: sunday, position: 20, dateOnly: true }] });
+      ctx.tables.watchedEpisodes.splice(20);
+      ctx.tables.watchedEpisodes.slice(10).forEach((w, i) => Object.assign(w, { season: 2, episode: i + 1 }));
+      const entry = ctx.tables.watchedEpisodes[19];
+      entry.confirmedEarlyAt = Date.parse("2027-01-01T08:00Z");
+      const snapshot = structuredClone(entry);
+      const remove = () => shows[name]._handler(ctx, {
+        show: { ...ids, mediaType: "tv", lastUpdated: 1 }, ...input, ...(zone && { timeZone: zone }),
+      });
+      await remove();
+      assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [snapshot]);
+      assert.equal(viewer.earlyWatches[0].dateOnly, true);
+      t.mock.timers.setTime(sunday + hours * 3600000 - 1);
+      await remove();
+      assert.deepEqual(ctx.tables.watchedEpisodes.filter(w => w.season === 2), [snapshot]);
+      t.mock.timers.setTime(sunday + hours * 3600000);
+      await remove();
+      assert.equal(ctx.tables.watchedEpisodes.filter(w => w.season === 2).length, 0);
+    });
+  }
+}
 
 for (const order of ["detail first", "nightly first", "nightly first with same timestamp"]) {
   test(`Home retains both new episodes when refreshes overlap: ${order}`, async t => {

@@ -11,6 +11,7 @@ import type {
   TmdbShowDetails,
 } from "./tmdb";
 import type { AniListAiringSchedule, AniListMedia } from "./anilist";
+import { reviewedUndatedEpisodes } from "./reviewed-tv";
 import type {
   TvMazeEpisode,
   TvMazeScheduleEntry,
@@ -283,7 +284,8 @@ export function normalizeTmdbShowDetails(
   };
 }
 
-export function normalizeTmdbSeason(season: TmdbSeasonDetails): NormalizedSeason {
+export function normalizeTmdbSeason(season: TmdbSeasonDetails, tmdbId?: number): NormalizedSeason {
+  const historical = tmdbId ? reviewedUndatedEpisodes(tmdbId, season) : undefined;
   const episodeCount = season.episodes?.length && season.episodes.length > 0
     ? season.episodes.length
     : undefined;
@@ -296,7 +298,10 @@ export function normalizeTmdbSeason(season: TmdbSeasonDetails): NormalizedSeason
       ? `${tmdbPosterBase}${season.poster_path}`
       : undefined,
     episodeCount,
-    episodes: season.episodes?.map(normalizeTmdbEpisode),
+    episodes: season.episodes?.map(row => {
+      const episode = normalizeTmdbEpisode(row);
+      return historical?.has(row.episode_number) ? { ...episode, releasedWithoutDate: true } : episode;
+    }),
   };
 }
 

@@ -1,4 +1,5 @@
 import { action, query } from "./lib/approvedFunctions";
+import { isListingCalendarRow, withListedEpisodes } from "../lib/tracking/release-matching";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -1042,8 +1043,10 @@ function getWatchableProjectionTotalEpisodes(args: {
 }
 
 function serializeScheduledWatchlistItem(
-  projection: Doc<"feedProjections">
+  stored: Doc<"feedProjections">
 ): ScheduledWatchlistItem | null {
+  // Use the same progress as the Home card for this title.
+  const projection = withListedEpisodes(stored, false);
   if (projection.mediaType !== "tv" && projection.mediaType !== "anime") {
     return null;
   }
@@ -1977,7 +1980,9 @@ async function getProjectedWatchlistEpisodeCandidates(
       : [];
   });
   const countCandidates = duplicateCandidates.filter((candidate) =>
-    currentRowIds.has(candidate.row._id)
+    currentRowIds.has(candidate.row._id) &&
+    !isListingCalendarRow(candidate.projection.listingProgress, candidate.row.seasonNumber,
+      candidate.row.episodeNumber, candidate.row.date)
   );
   const suppressedDuplicateGroups = getWatchedSameDayDuplicateGroupKeys(
     duplicateCandidates,
@@ -2275,6 +2280,8 @@ async function getProjectedTodayScheduledWatchlistFeed(
       continue;
     }
 
+    if (isListingCalendarRow(candidate.tracked.projection.listingProgress, candidate.row.seasonNumber,
+        candidate.row.episodeNumber, candidate.row.date)) continue;
     if (
       isWatchedScheduleEpisode(
         watchedEpisodes,
@@ -2708,6 +2715,7 @@ export const getHomeScheduleSignalMatches = internalQuery({
       )
       .map((projection) => ({
         projectionId: projection._id,
+        listingProgress: projection.listingProgress,
         userShowId: projection.userShowId,
         showId: projection.showId,
         remainingEpisodes: projection.remainingEpisodes,
@@ -2918,6 +2926,8 @@ export const getHomeScheduleSignalMatches = internalQuery({
         continue;
       }
 
+      if (isListingCalendarRow(candidate.tracked.listingProgress, candidate.entry.episode.seasonNumber,
+          candidate.entry.episode.episodeNumber, candidate.dayKey)) continue;
       if (
         isWatchedScheduleEpisode(
           watchedEpisodes,
@@ -3828,6 +3838,8 @@ export const getTodayScheduledWatchlistFeed = query({
       }
 
       if (
+        isListingCalendarRow(candidate.tracked.projection.listingProgress, candidate.entry.episode.seasonNumber,
+          candidate.entry.episode.episodeNumber, candidate.dayKey) ||
         isWatchedScheduleEpisode(
           watchedEpisodes,
           candidate.tracked.showId,
@@ -4318,6 +4330,8 @@ export async function getWatchlistEpisodeCandidates(
       }
     );
     const eligibleCountCandidates = countCandidates.filter((candidate) => {
+      if (isListingCalendarRow(candidate.tracked.projection.listingProgress, candidate.entry.episode.seasonNumber,
+          candidate.entry.episode.episodeNumber, candidate.dayKey)) return false;
       const sameTrackedShowDayKey = `${candidate.tracked.watchlistId}:${candidate.dayKey}`;
       if (suppressedDuplicateGroups.has(sameTrackedShowDayKey)) {
         return false;

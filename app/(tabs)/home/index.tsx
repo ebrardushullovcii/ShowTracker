@@ -1196,6 +1196,7 @@ export function HomeScreen() {
     api.shows.getHomeActiveFeed,
     activeTab === "watchlist"
       ? {
+          includeListings: true,
           limit: watchlistQueryLimit,
           mediaFilter: homeFeedMediaFilter,
         }
@@ -1225,6 +1226,7 @@ export function HomeScreen() {
     api.shows.getHomeWatchingWithOthersFeed,
     activeTab === "watchlist"
       ? {
+          includeListings: true,
           limit: watchingWithOthersQueryLimit,
           mediaFilter: homeFeedMediaFilter,
         }

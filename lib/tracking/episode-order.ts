@@ -21,3 +21,13 @@ export function parseEpisodeKey(key: string): EpisodePosition | null {
   }
   return { season, episode };
 }
+
+// The episodes an "and everything after it" dialog is about to change. Take
+// this when it opens. Marks from another device can arrive before the confirmation.
+export function confirmedRange(watched: Iterable<string>, held: Iterable<string>, anchor: EpisodePosition) {
+  const keep = new Set(held);
+  return Array.from(watched).filter(key => {
+    const position = parseEpisodeKey(key);
+    return !keep.has(key) && position !== null && isEpisodeAtOrAfter(position, anchor);
+  });
+}

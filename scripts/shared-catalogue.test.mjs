@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { initDb, upsertLibraryItem, reconcile, recordAppliedBatch, buildFreshCatalogueCachePrunes } from "./schedule-confidence.mjs";
 import * as shared from "./shared-catalogue.mjs";
 import { captureRun } from "./catalogue-capture.mjs";
+import { historicalCases, historicalSeries } from "./historical-catalogue-fixture.mjs";
 
 process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
 const now = Date.parse("2026-10-01T00:15:00Z");
@@ -63,6 +64,73 @@ for (const order of [[2,5,1], [1,5,2]]) {
     assert.equal(deltas[0].releaseState, "available_now");
   });
 }
+
+for (const sample of historicalCases) {
+  test("missing dates from the archive never create calendar events for " + sample.title, async t => {
+    const { tmdbId, imdbId, title, sizes } = sample;
+    const { episodes, fetch } = historicalSeries(sample);
+    t.mock.method(globalThis, "fetch", fetch);
+    const when = Date.parse("2026-12-26T12:00Z");
+    const lifecycle = sample.ended ? "ended" : "returning";
+    const size = episodes.length;
+    for (const order of [[size, size - 1], [size - 1, size]]) {
+      const db = new DatabaseSync(":memory:");
+      t.after(() => db.close());
+      initDb(db);
+      for (const n of order) upsertLibraryItem(db, {
+        userId: "viewer-" + n, showId: "archived", title, status: "watching", mediaType: "tv",
+        showVersion: JSON.stringify([1,size,size,sizes.length,lifecycle,null,"tv",tmdbId,null,null,null,null,imdbId]),
+        showStatus: lifecycle, tmdbId, imdbId, watchedEpisodesCount: n,
+        totalEpisodes: size, remainingEpisodes: size - n,
+      });
+      const result = await reconcile(db, { nowMs: when, fetchProviders: true, capture: captureRun(), shared });
+      assert.equal(result.realProviderErrors, 0);
+      const deltas = db.prepare("SELECT payload_json FROM convex_deltas WHERE applied_at IS NULL")
+        .all().map(r => JSON.parse(r.payload_json));
+      assert.ok(deltas.length <= 1);
+      for (const delta of deltas) {
+        assert.equal(delta.releasedEpisodes, size);
+        assert.equal(delta.nextScheduled, undefined);
+        assert.equal(delta.timedReleaseAt, undefined);
+        assert.ok(!delta.latestReleased || delta.latestReleased.airTimestamp < Date.parse("2012-01-01"));
+      }
+      const events = db.prepare("SELECT season_number,episode_number FROM provider_events").all();
+      assert.ok(events.length);
+      for (const e of episodes.filter(row => row.air_date === null)) {
+        assert.equal(events.some(row => row.season_number === e.season_number &&
+          row.episode_number === e.episode_number), false);
+      }
+    }
+  });
+}
+
+test("a changed historical season cannot unlock undated placeholders or future episodes", async () => {
+  const { reviewedUndatedEpisodes } = await import("../lib/api/reviewed-tv.ts");
+  const now = Date.parse("2026-12-26T17:00Z");
+  for (const sample of historicalCases) {
+    const { tmdbId } = sample;
+    const { seasons } = historicalSeries(sample);
+    for (const [sn, , first] of sample.missing) {
+      const season = seasons[sn - 1];
+      const reviewed = (s, id = tmdbId) => reviewedUndatedEpisodes(id, s, now)?.has(first) ?? false;
+      assert.equal(reviewed(season), true);
+      const bundled = structuredClone(season);
+      delete bundled.id;
+      assert.equal(reviewed(bundled), true);
+      bundled.episodes[first - 1].id++;
+      assert.equal(reviewed(bundled), false);
+      assert.equal(reviewed(season, 999999), false);
+      assert.equal(reviewed({ ...season, id: 999999 }), false);
+      assert.equal(reviewed({ ...season, episodes: season.episodes.slice(0, -1) }), false);
+      for (const patch of [{ id: 12345678 }, { show_id: 9 }, { season_number: 0 }, { episode_number: 0 },
+        { air_date: "2027-01-01" }, { air_date: "2005-02-02" }, { air_date: undefined }]) {
+        const changed = structuredClone(season);
+        Object.assign(changed.episodes[first - 1], patch);
+        assert.equal(reviewed(changed), false);
+      }
+    }
+  }
+});
 
 test("the flag alone cannot re-signal or reorder an unchanged planned show", async t => {
   const { db, run } = fixture(t, { status: "plan_to_watch", previous: 12, order: [0] });
