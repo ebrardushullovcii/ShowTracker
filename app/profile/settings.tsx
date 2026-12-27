@@ -465,22 +465,22 @@ export default function ProfileSettingsScreen() {
   return (
     <SheetRouteFrame onClose={close} label="Settings" maxWidth={512}>
       <View className="min-h-0 flex-1">
-        <SheetHeader title="Settings" onClose={close} closeLabel="Close settings" />
-
-        {notice || error ? (
-          <View className="gap-1 border-b border-border-default px-page-gutter py-2">
-            {notice ? (
-              <Text accessibilityRole="alert" className="text-xs text-success">
-                {notice}
-              </Text>
-            ) : null}
-            {error ? (
-              <Text accessibilityRole="alert" className="text-xs text-primary">
-                {error}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
+        <SheetHeader title="Settings" onClose={close} closeLabel="Close settings">
+          {notice || error ? (
+            <View className="gap-1 pb-2">
+              {notice ? (
+                <Text accessibilityRole="alert" className="text-xs text-success">
+                  {notice}
+                </Text>
+              ) : null}
+              {error ? (
+                <Text accessibilityRole="alert" className="text-xs text-primary">
+                  {error}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </SheetHeader>
 
         <SheetScrollView
           className="flex-1"

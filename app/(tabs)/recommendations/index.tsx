@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Link } from "expo-router";
-import { useDelayedLoading } from "@/hooks/use-delayed-loading";
+import { HeroDetailsButton, HeroSection } from "@/components/HeroSection";
+import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
+import { spotlight } from "@/lib/recommendations/spotlight";
 import { trackedKey, useForYou } from "@/hooks/use-for-you";
 import { LOOKED_AT } from "@/hooks/use-passed-titles";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -81,6 +83,7 @@ export function RecommendationsScreen() {
   const [activeTab, setActiveTab] = useState<ForYouTab>("all");
   const { width } = useWindowDimensions();
   const isWeb = Platform.OS === "web";
+  const isDesktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const [gridWidth, setGridWidth] = useState(0);
   const effectiveWidth = gridWidth || Math.max(width - 32, 0);
   const isCompactLayout = effectiveWidth < 640;
@@ -95,6 +98,8 @@ export function RecommendationsScreen() {
   const atTop = useCallback(() => (list.current?.getFirstVisibleIndex() ?? 0) < columns * 2, [columns]);
   const {
     items: recommendations,
+    rotation,
+    inFront,
     trackedIds,
     hasTaste,
     isLoading,
@@ -111,7 +116,30 @@ export function RecommendationsScreen() {
     look,
     open,
   } = useForYou(activeTab, atTop);
-  const showRecommendationsLoading = useDelayedLoading(isLoading);
+  const { heroItem, gridItems } = useMemo(() => spotlight(recommendations), [recommendations]);
+  const heroKey = heroItem?.key;
+  const eyebrow = describeReason(heroItem?.reason ?? null)?.label ?? "Top pick for you";
+  // A FlashList header has no viewability token. Use the same dwell and visibility
+  // rules as the cards, including when returning to a partially scrolled page.
+  const looked = useRef(new WeakSet<object>());
+  const heroBounds = useRef({ y: 0, height: 0 });
+  const scrollTop = useRef(0);
+  const viewportHeight = useRef(0);
+  const [visible, setVisible] = useState(false);
+  const updateVisibility = useCallback(() => {
+    const { y, height } = heroBounds.current;
+    const top = scrollTop.current;
+    const pixels = Math.min(y + height, top + viewportHeight.current) - Math.max(y, top);
+    setVisible(height > 0 && pixels >= height * LOOKED_AT.itemVisiblePercentThreshold / 100);
+  }, []);
+  useEffect(() => {
+    if (!inFront || !visible || !rotation || !heroKey || looked.current.has(rotation)) return;
+    const timer = setTimeout(() => {
+      looked.current.add(rotation);
+      look([heroKey]);
+    }, LOOKED_AT.minimumViewTime);
+    return () => clearTimeout(timer);
+  }, [heroKey, inFront, look, rotation, visible]);
   const takeOffered = () => {
     showOffered();
     list.current?.scrollToOffset({ offset: topOffset, animated: false });
@@ -196,13 +224,22 @@ export function RecommendationsScreen() {
         className: "mb-4",
       }}
     >
-      <View className="flex-1" onLayout={onGridLayout}>
+      <View className="flex-1" onLayout={(event) => {
+        onGridLayout(event);
+        viewportHeight.current = event.nativeEvent.layout.height + topOffset;
+        updateVisibility();
+      }}>
         <FlashList
           ref={list}
           {...pageListProps}
           onViewableItemsChanged={onViewable}
           viewabilityConfig={LOOKED_AT}
-          data={recommendations}
+          data={gridItems}
+          extraData={gridItems}
+          onScroll={(event) => {
+            scrollTop.current = event.nativeEvent.contentOffset.y - topOffset;
+            updateVisibility();
+          }}
           maintainVisibleContentPosition={{ disabled: true }}
           refreshing={refreshing}
           onRefresh={!isWeb && hasTaste ? refresh : undefined}
@@ -228,13 +265,6 @@ export function RecommendationsScreen() {
                   {note}
                 </Text>
               ) : null}
-              {showRecommendationsLoading && (
-                <View className="mb-4 items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
-                  <BrandLoader compact />
-                  <Text className="text-sm text-text-secondary">Finding shows you'll love...</Text>
-                </View>
-              )}
-
               {error && (
                 <View className="mb-4 rounded-xl border-2 border-warning/30 bg-warning/10 p-4">
                   <Text className="text-sm text-warning">{error}</Text>
@@ -249,6 +279,33 @@ export function RecommendationsScreen() {
                   </Text>
                 </View>
               )}
+
+              {heroItem && hasTaste !== false ? (
+                <Link href={{ pathname: "/show/[id]", params: { id: createShowRouteId(heroItem.show) } }} asChild>
+                  <Pressable
+                    accessibilityLabel={`${eyebrow}. View details for ${heroItem.show.title}`}
+                    onPress={() => open(heroItem.key)}
+                    onLayout={(event) => {
+                      heroBounds.current = event.nativeEvent.layout;
+                      updateVisibility();
+                    }}
+                    className="mb-2 rounded-[22px] active:opacity-90"
+                  >
+                    <HeroSection
+                      imageUrl={heroItem.show.backdropUrl}
+                      eyebrow={eyebrow}
+                      eyebrowHighlight={heroItem.reason?.kind === "seed" ? heroItem.reason.title : undefined}
+                      title={heroItem.show.title}
+                      subtitle={isDesktop ? heroItem.show.overview : undefined}
+                      mobileHeight={254}
+                    >
+                      <HeroDetailsButton />
+                    </HeroSection>
+                  </Pressable>
+                </Link>
+              ) : isLoading && !error && hasTaste !== false && !recommendations.length ? (
+                <HeroSection loading showEyebrowSkeleton showSubtitleSkeleton={isDesktop} mobileHeight={254} className="mb-2" />
+              ) : null}
 
               {!isLoading && hasTaste === false && (
                 <View className="mb-4 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-8">

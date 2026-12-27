@@ -15,6 +15,7 @@ import { SheetHeader } from "@/components/SheetHeader";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { selectionKeys } from "@/lib/selection-keys";
 import { getPosterGridCellStyle, getPosterGridColumnCount } from "@/constants/layout";
+import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { usePeoplePages } from "@/hooks/use-people-pages";
 import { getProfile } from "@/lib/api/people";
@@ -102,9 +103,11 @@ const mediaLabels = { movie: "Movies", tv: "TV", anime: "Anime" };
 function Profile({
   id,
   onName,
+  overlay,
   onScroll,
 }: {
   id: string;
+  overlay: boolean;
   onName: (name: string) => void;
   onScroll: ReturnType<typeof useDetailTitle>["onScroll"];
 }) {
@@ -186,12 +189,17 @@ function Profile({
   return (
     <FlashList
       data={results}
+      extraData={results}
+      renderScrollComponent={overlay ? SheetScrollView : undefined}
       onScroll={onScroll}
       scrollEventThrottle={16}
       showsVerticalScrollIndicator={false}
       numColumns={columns}
       keyExtractor={(work) => work.key}
-      contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 40 }}
+      contentContainerStyle={{
+        paddingHorizontal: 16, paddingBottom: 40,
+        paddingTop: !overlay ? 0 : Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT ? 12 : TITLE_BAR_HEIGHT,
+      }}
       ListHeaderComponent={
         <View>
           <Biography key={id} person={person} />
@@ -343,16 +351,13 @@ export default function PersonRoute() {
   const navigation = useNavigation();
   const [overlay] = useState(() => (navigation.getState()?.index ?? 0) > 0);
   const [name, setName] = useState("");
-  const { width } = useWindowDimensions();
-  const { compactTitle, onScroll } = useDetailTitle(name, 64, {
-    floating: Platform.OS === "web" && overlay && width >= DESKTOP_SIDEBAR_BREAKPOINT,
-  });
+  const { compactTitle, onScroll } = useDetailTitle(name, 64);
   const body = parsePersonId(id) ? (
-    <Profile key={id} id={id} onName={setName} onScroll={onScroll} />
+    <Profile key={id} id={id} overlay={overlay} onName={setName} onScroll={onScroll} />
   ) : (
     <Text className="p-6 text-text-primary">This profile link is invalid.</Text>
   );
-  if (Platform.OS === "web" && overlay) {
+  if (overlay) {
     return (
       <SheetRouteFrame
         label="Person profile"

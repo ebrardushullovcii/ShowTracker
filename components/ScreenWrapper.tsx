@@ -1,5 +1,4 @@
 import { Stack, useNavigation, useRouter, type Href } from "expo-router";
-import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { LinearGradient } from "expo-linear-gradient";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import type { NativeStackHeaderItemButton, NativeStackNavigationOptions } from "@react-navigation/native-stack";
@@ -23,7 +22,6 @@ import {
   View,
   useWindowDimensions,
   type ScrollViewProps,
-  type ViewProps,
 } from "react-native";
 import Animated, {
   measure,
@@ -40,7 +38,7 @@ import { AppBackButton } from "@/components/AppBackButton";
 import { CompactTitle } from "@/components/DetailTitle";
 import { PageIntro, type PageIntroProps } from "@/components/PageIntro";
 import { ProfileAvatarButton } from "@/components/ProfileAvatarButton";
-import { ScrollEdge, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
+import { ScrollEdge, TitleMaterial, TITLE_BAR_HEIGHT as BAR_HEIGHT } from "@/components/ScrollEdge";
 import { glass, nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { useOnTabReselect } from "@/hooks/use-tab-reselect";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
@@ -62,10 +60,6 @@ type PageContext = {
 const Page = createContext<PageContext | null>(null);
 const ios = Platform.OS === "ios";
 const gutter = 16;
-const TitleMaterial = ios && requireOptionalNativeModule("ShowTrackerTitleMaterial")
-  ? requireNativeView<ViewProps>("ShowTrackerTitleMaterial")
-  : null;
-
 // Full-width native scroll views let UIKit feather to the edges. The posters
 // still use the same inner width that the padded container measures elsewhere.
 export function pageGridWidth(width: number) {

@@ -73,6 +73,8 @@ type TrailerPagerProps = {
   actions: TrailerPageActions;
   /** What follows the last trailer. */
   tail: "loading" | "end" | "error" | "none";
+  filteredEnd?: React.ReactNode;
+  filterOpen?: boolean;
   /** Where to go on from the end. */
   onward?: { label: string; onPress: () => void };
   onRetry?: () => void;
@@ -257,6 +259,8 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     trackedStates,
     actions,
     tail,
+    filteredEnd,
+    filterOpen,
     onward,
     onRetry,
     onSwipeStart,
@@ -580,9 +584,10 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
   const [held, setHeld] = useState(false);
   const [pauseSignal, setPauseSignal] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== "web" || !playing) return;
+    if (Platform.OS !== "web" || !playing || filterOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return;
+      if (event.key === " " && (event.target as HTMLElement | null)?.closest("button, [role=button], [role=checkbox]")) return;
       if (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "j") step(1);
       else if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "k") step(-1);
       else if (event.key === " ") setPauseSignal((count) => count + 1);
@@ -591,7 +596,7 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [playing, step]);
+  }, [filterOpen, playing, step]);
 
   const renderItem = ({ item, index: page }: ListRenderItemInfo<TrailerFeedItem>) => (
     // Its place in the feed is right at once, whatever is drawn in it.
@@ -631,10 +636,10 @@ export const TrailerPager = forwardRef<TrailerPagerHandle, TrailerPagerProps>(fu
               {items.length ? "Finding more trailers" : "Finding trailers for you"}
             </Text>
           </>
-        ) : (
+        ) : tail === "end" && filteredEnd ? filteredEnd : (
           <>
             <Text className="text-center font-display text-[22px] text-white">
-              {tail === "end" ? "That's every trailer for now" : "Couldn't load more trailers"}
+              {tail === "end" ? "That's every trailer for now" : "Trailers couldn't load"}
             </Text>
             <Text className="mt-2 text-center text-[14px] leading-[20px] text-text-secondary">
               {tail === "end" ? "New ones arrive as titles are announced, and as your library grows." : "Check your connection and try again."}

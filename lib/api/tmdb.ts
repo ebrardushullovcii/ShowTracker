@@ -111,6 +111,8 @@ export type TmdbFilterParams = {
   first_air_date_year?: number;
   primary_release_year?: number;
   vote_average_gte?: number;
+  vote_average_lte?: number;
+  vote_count_gte?: number;
   with_status?: string;
 };
 
@@ -504,6 +506,12 @@ export async function discoverTmdb(
     }
     if (filters.vote_average_gte) {
       params["vote_average.gte"] = filters.vote_average_gte;
+    }
+    if (filters.vote_average_lte != null) {
+      params["vote_average.lte"] = filters.vote_average_lte;
+    }
+    if (filters.vote_count_gte != null) {
+      params["vote_count.gte"] = filters.vote_count_gte;
     }
     if (filters.with_status) {
       params.with_status = filters.with_status;

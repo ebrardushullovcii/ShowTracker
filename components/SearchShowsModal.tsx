@@ -250,7 +250,7 @@ export function SearchShowsModal({ visible, onClose, listId, existingShowIds }: 
         onClose={handleClose}
         closeLabel="Close show picker"
       >
-        <SearchInput value={query} onChangeText={setQuery} placeholder="Search your watchlist…" />
+        <SearchInput className="!bg-[rgba(39,39,42,0.88)]" value={query} onChangeText={setQuery} placeholder="Search your watchlist…" />
 
         {addError && (
           <View className="rounded-xl bg-primary/10 p-3">

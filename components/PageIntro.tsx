@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Ionicons } from "@expo/vector-icons";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 
 export interface PageIntroProps {
   title: string;
@@ -28,7 +28,8 @@ export function PageIntro({
       {leftSlot}
       <View className="min-w-0 flex-1">
         {eyebrow ? (
-          <View className="mb-1 flex-row items-center gap-2">
+          // Reserve the icon line while the web font loads so the hero stays put.
+          <View className="mb-1 flex-row items-center gap-2" style={icon && Platform.OS === "web" ? { minHeight: 18 } : undefined}>
             {icon ? <Ionicons name={icon} size={15} color="#f87171" /> : null}
             <Text className="font-mono text-xs font-semibold uppercase tracking-widest text-red-400">
               {eyebrow}

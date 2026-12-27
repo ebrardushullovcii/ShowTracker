@@ -196,7 +196,7 @@ export const TrailerPage = memo(function TrailerPage({
   const item = useMemo<TrailerFeedItem>(
     () =>
       details
-        ? { ...given, show: { ...details.show, ...definedOnly(given.show) }, art: details.art, foreign: details.foreign, tagline: details.tagline, runtimeMinutes: details.runtimeMinutes }
+        ? { ...given, mediaBucket: details.mediaBucket, show: { ...details.show, ...definedOnly(given.show) }, art: details.art, foreign: details.foreign, tagline: details.tagline, runtimeMinutes: details.runtimeMinutes }
         : given,
     [details, given]
   );

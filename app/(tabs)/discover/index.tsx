@@ -1,5 +1,6 @@
+import type { RatingFilter } from "@/lib/filters/rating";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Feather } from "@expo/vector-icons";
 import {
   Platform,
@@ -15,7 +16,7 @@ import { Link, router } from "expo-router";
 import { api } from "@/convex/_generated/api";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { FilterControls } from "@/components/FilterControls";
-import { HeroSection } from "@/components/HeroSection";
+import { HeroDetailsButton, HeroSection } from "@/components/HeroSection";
 import { MediaPosterCard } from "@/components/MediaPosterCard";
 import {
   getPosterGridCellStyle,
@@ -27,27 +28,53 @@ import { FadeUnderTitle, ScreenWrapper, PageHeading, pageGridWidth, pageListProp
 import { BrandLoader } from "@/components/BrandLoader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useStableCount } from "@/hooks/use-stable-display-value";
-import { getTrendingAniList, searchAniList } from "@/lib/api/anilist";
-import { INITIAL_ITEMS_PER_PAGE, loadDiscoverPages } from "@/lib/api/discover";
-import { discoverTmdb, getTrendingTmdb } from "@/lib/api/tmdb";
+import { getCached, setCached } from "@/lib/api/cache";
+import { loadDiscoverPages } from "@/lib/api/discover";
+import {
+  appendUnique, CATEGORIES_GRACE_MS, interleave, mediaKey, selectDiscover, trackedKey, type DiscoverTab,
+} from "@/lib/api/discover-feed";
 import { collectAnswers } from "@/lib/search/collect";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
 import { getFiltersForMediaType } from "@/lib/filters";
 
-type DiscoverTab = "all" | "tv" | "anime" | "movie";
+type Category = Exclude<DiscoverTab, "all">;
+const categories: Category[] = ["tv", "anime", "movie"];
+const firstPages = { tv: 1, anime: 1, movie: 1 };
+const FEED_CACHE_MS = 30 * 60_000;
 
-/** In All, how long the first category waits for the others before it is shown without them. */
-const CATEGORIES_GRACE_MS = 1200;
-
-type TabState = {
+type CategoryState = {
   items: NormalizedShow[];
-  isLoading: boolean;
-  isLoadingMore: boolean;
+  pending: boolean;
   error: string | null;
-  currentPage: number;
-  hasMore: boolean;
+  next: number | null;
 };
+
+type Feed = Record<Category, CategoryState> & {
+  key: string;
+  all: NormalizedShow[];
+  arrivals: NormalizedShow[];
+  heroes: Partial<Record<DiscoverTab, NormalizedShow>>;
+};
+
+function initialFeed(key: string): Feed {
+  const cached = getCached<Feed>(key);
+  if (cached) {
+    // A navigation during the short grace window can cache a hero before
+    // the ranking callback runs. Keep that title in the restored grid.
+    return { ...cached, all: appendUnique(cached.all, cached.arrivals) };
+  }
+  const empty = { items: [], pending: true, error: null, next: null };
+  return { key, tv: empty, movie: empty, anime: empty, all: [], arrivals: [], heroes: {} };
+}
+
+function pagesByCategory([tv, anime, movie]: Awaited<ReturnType<typeof loadDiscoverPages>>) {
+  return {
+    tv,
+    movie,
+    anime: anime && { items: anime.items, page: anime.pageInfo.currentPage, totalPages: anime.pageInfo.lastPage },
+  };
+}
 
 type TrackedDisplayState = {
   status: string;
@@ -72,44 +99,6 @@ function getSectionError(reason: unknown, fallback: string) {
   return fallback;
 }
 
-function toTrackedTmdbKey(mediaType: "tv" | "movie", tmdbId: number) {
-  return `${mediaType}:${tmdbId}`;
-}
-
-function getTrackedItemKey(item: {
-  mediaType: "tv" | "anime" | "movie";
-  tmdbId: number | null;
-  anilistId: number | null;
-}) {
-  if ((item.mediaType === "tv" || item.mediaType === "movie") && item.tmdbId !== null) {
-    return toTrackedTmdbKey(item.mediaType, item.tmdbId);
-  }
-  if (item.mediaType === "anime" && item.anilistId !== null) {
-    return `anime:${item.anilistId}`;
-  }
-  return null;
-}
-
-function getTrackedShowKey(item: NormalizedShow) {
-  if ((item.mediaType === "tv" || item.mediaType === "movie") && typeof item.tmdbId === "number") {
-    return toTrackedTmdbKey(item.mediaType, item.tmdbId);
-  }
-  if (item.mediaType === "anime" && typeof item.anilistId === "number") {
-    return `anime:${item.anilistId}`;
-  }
-  return null;
-}
-
-function filterTrackedItems(
-  items: NormalizedShow[],
-  trackedStateByKey: Map<string, TrackedDisplayState>
-) {
-  return items.filter((item) => {
-    const key = getTrackedShowKey(item);
-    return !key || !trackedStateByKey.has(key);
-  });
-}
-
 function getTrackedLabel(state: TrackedDisplayState) {
   if (state.status === "completed") {
     return "Watched";
@@ -122,50 +111,6 @@ function getTrackedLabel(state: TrackedDisplayState) {
   }
 
   return "Added";
-}
-
-function getMediaItemKey(item: NormalizedShow) {
-  if ((item.mediaType === "tv" || item.mediaType === "movie") && item.tmdbId) {
-    return `tmdb:${item.mediaType}:${item.tmdbId}`;
-  }
-  if (item.mediaType === "anime" && item.anilistId) {
-    return `anilist:anime:${item.anilistId}`;
-  }
-  if (item.mediaType === "anime" && item.malId) {
-    return `jikan:anime:${item.malId}`;
-  }
-  return `${item.mediaType}:${item.id}`;
-}
-
-function appendUniqueItems(existingItems: NormalizedShow[], newItems: NormalizedShow[]) {
-  const seenKeys = new Set(existingItems.map(getMediaItemKey));
-  const uniqueNewItems = newItems.filter((item) => {
-    const key = getMediaItemKey(item);
-    if (seenKeys.has(key)) {
-      return false;
-    }
-    seenKeys.add(key);
-    return true;
-  });
-
-  return [...existingItems, ...uniqueNewItems];
-}
-
-function interleaveDiscoverItems(
-  tvItems: NormalizedShow[],
-  animeItems: NormalizedShow[],
-  movieItems: NormalizedShow[]
-): NormalizedShow[] {
-  const result: NormalizedShow[] = [];
-  const maxLen = Math.max(tvItems.length, animeItems.length, movieItems.length);
-
-  for (let i = 0; i < maxLen; i += 1) {
-    if (i < tvItems.length) result.push(tvItems[i]);
-    if (i < animeItems.length) result.push(animeItems[i]);
-    if (i < movieItems.length) result.push(movieItems[i]);
-  }
-
-  return result;
 }
 
 export function DiscoverScreen() {
@@ -186,40 +131,14 @@ export function DiscoverScreen() {
   // Filter states
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>("");
-  const [selectedRating, setSelectedRating] = useState<string>("");
-
-  const [tvState, setTvState] = useState<TabState>({
-    items: [],
-    isLoading: true,
-    isLoadingMore: false,
-    error: null,
-    currentPage: 0,
-    hasMore: true,
-  });
-  const [animeState, setAnimeState] = useState<TabState>({
-    items: [],
-    isLoading: true,
-    isLoadingMore: false,
-    error: null,
-    currentPage: 0,
-    hasMore: true,
-  });
-  const [movieState, setMovieState] = useState<TabState>({
-    items: [],
-    isLoading: true,
-    isLoadingMore: false,
-    error: null,
-    currentPage: 0,
-    hasMore: true,
-  });
-  const [allItems, setAllItems] = useState<NormalizedShow[]>([]);
+  const [selectedRating, setSelectedRating] = useState<RatingFilter>(null);
 
   const trackedIds = useQuery(api.shows.getTrackedIds, {});
   const isTrackedLibraryReady = trackedIds !== undefined;
   const trackedStateByKey = useMemo(() => {
     const entries = new Map<string, TrackedDisplayState>();
     for (const item of trackedIds ?? []) {
-      const key = getTrackedItemKey(item);
+      const key = trackedKey(item);
       if (key) {
         entries.set(key, {
           status: item.status,
@@ -230,51 +149,6 @@ export function DiscoverScreen() {
     }
     return entries;
   }, [trackedIds]);
-  const trackedStateByKeyRef = useRef(trackedStateByKey);
-
-  useEffect(() => {
-    if (isTrackedLibraryReady) {
-      trackedStateByKeyRef.current = trackedStateByKey;
-    }
-  }, [isTrackedLibraryReady, trackedStateByKey]);
-
-  const activeState = useMemo(() => {
-    if (activeTab === "all") {
-      // A category that is still on its way joins the others when it is there.
-      const isLoading = !allItems.length && (tvState.isLoading || animeState.isLoading || movieState.isLoading);
-      const isLoadingMore = tvState.isLoadingMore || animeState.isLoadingMore || movieState.isLoadingMore;
-      const error = tvState.error || animeState.error || movieState.error;
-      return {
-        items: allItems,
-        isLoading,
-        isLoadingMore,
-        error,
-        currentPage: Math.max(tvState.currentPage, animeState.currentPage, movieState.currentPage),
-        hasMore: tvState.hasMore || animeState.hasMore || movieState.hasMore,
-      };
-    }
-    if (activeTab === "anime") return animeState;
-    if (activeTab === "movie") return movieState;
-    return tvState;
-  }, [activeTab, allItems, animeState, movieState, tvState]);
-
-  const setActiveState = useCallback(
-    (updater: (prev: TabState) => TabState) => {
-      if (activeTab === "all") {
-        setTvState(updater);
-        setAnimeState(updater);
-        setMovieState(updater);
-      } else if (activeTab === "anime") {
-        setAnimeState(updater);
-      } else if (activeTab === "movie") {
-        setMovieState(updater);
-      } else {
-        setTvState(updater);
-      }
-    },
-    [activeTab]
-  );
-
   const onGridLayout = useCallback((e: LayoutChangeEvent) => {
     setGridWidth(pageGridWidth(e.nativeEvent.layout.width));
   }, []);
@@ -290,17 +164,8 @@ export function DiscoverScreen() {
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
     [availableFilters]
   );
-  const yearOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "year")?.options || [],
-    [availableFilters]
-  );
-  const ratingOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "minRating")?.options || [],
-    [availableFilters]
-  );
-
   const hasActiveFilters = useMemo(
-    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "",
+    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== null,
     [selectedGenres, selectedYear, selectedRating]
   );
 
@@ -309,183 +174,142 @@ export function DiscoverScreen() {
     // array cleared all three loaded feeds on every category tap.
     setSelectedGenres((genres) => genres.length ? [] : genres);
     setSelectedYear("");
-    setSelectedRating("");
+    setSelectedRating(null);
   }, []);
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres((prev) => (prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]));
   };
 
-  useEffect(() => {
-    if (!isTrackedLibraryReady) {
-      return;
-    }
+  const filters = useMemo(() => hasActiveFilters ? {
+    genres: selectedGenres,
+    year: selectedYear ? Number(selectedYear) : undefined,
+    rating: selectedRating,
+  } : undefined, [hasActiveFilters, selectedGenres, selectedYear, selectedRating]);
+  const filterKey = "discover:" + JSON.stringify(filters);
+  const discoverCountContextKey = filterKey + ":" + activeTab;
+  const [feed, setFeed] = useState(() => initialFeed(filterKey));
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Switch snapshots in the same render, before the previous filter can paint.
+  if (feed.key !== filterKey) setFeed(initialFeed(filterKey));
 
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const hiddenTrackedItems = trackedStateByKeyRef.current;
-    const genres = selectedGenres.join(",");
-    const year = selectedYear ? Number(selectedYear) : undefined;
-    const rating = selectedRating ? Number(selectedRating) : undefined;
-    setAllItems([]);
-
-    // Each category loads on its own. One that is slow, or whose provider is
-    // turning us away for a while, does not hold up the others.
-    const load = async (
-      setState: Dispatch<SetStateAction<TabState>>,
-      fallback: string,
-      firstPage: () => Promise<{ items: NormalizedShow[]; hasMore: boolean }>
-    ) => {
-      setState((prev) => ({ ...prev, items: [], isLoading: true, isLoadingMore: false, error: null }));
+    const load = async (category: Category) => {
       try {
-        const page = await firstPage();
-        const items = filterTrackedItems(page.items, hiddenTrackedItems);
-        if (!signal.aborted) {
-          setState({ items, isLoading: false, isLoadingMore: false, error: null, currentPage: 1, hasMore: page.hasMore });
-        }
-        return items;
-      } catch (error) {
-        if (!signal.aborted) {
-          setState({ items: [], isLoading: false, isLoadingMore: false, error: getSectionError(error, fallback), currentPage: 0, hasMore: true });
-        }
-        throw error;
+        const pages = pagesByCategory(await loadDiscoverPages(firstPages, filters, signal, category));
+        const page = pages[category];
+        if (signal.aborted || !page) return [];
+        setFeed((prev) => {
+          if (prev.key !== filterKey) return prev;
+          const current = prev[category];
+          const next = current.items.length ? current.next : page.page < page.totalPages ? 2 : null;
+          return {
+            ...prev,
+            arrivals: appendUnique(prev.arrivals, page.items),
+            [category]: { items: appendUnique(current.items, page.items), pending: false, error: null, next },
+          };
+        });
+        return page.items;
+      } catch (cause) {
+        const error = getSectionError(cause, "Could not load " + (category === "tv" ? "TV shows" : category === "movie" ? "movies" : "anime") + ".");
+        if (!signal.aborted) setFeed((prev) => ({
+          ...prev, [category]: { ...prev[category], error, pending: false, next: prev[category].next ?? 1 },
+        }));
+        throw cause;
       }
     };
-    const tv = load(setTvState, "Could not load TV shows.", async () => {
-      const result = hasActiveFilters
-        ? await discoverTmdb("tv", 1, { with_genres: genres, first_air_date_year: year, vote_average_gte: rating }, { signal })
-        : await getTrendingTmdb("tv", "week", 1, { signal });
-      return { items: result.items, hasMore: result.page < result.totalPages };
-    });
-    const anime = load(setAnimeState, "Could not load anime.", async () => {
-      const result = hasActiveFilters
-        ? await searchAniList("", 1, INITIAL_ITEMS_PER_PAGE, {
-            genres: selectedGenres.length > 0 ? selectedGenres : undefined,
-            seasonYear: year,
-            minScore: rating ? rating * 10 : undefined,
-          }, { signal })
-        : await getTrendingAniList(1, INITIAL_ITEMS_PER_PAGE, undefined, { signal });
-      return { items: result.items, hasMore: result.pageInfo.currentPage < result.pageInfo.lastPage };
-    });
-    const movies = load(setMovieState, "Could not load movies.", async () => {
-      const result = hasActiveFilters
-        ? await discoverTmdb("movie", 1, { with_genres: genres, primary_release_year: year, vote_average_gte: rating }, { signal })
-        : await getTrendingTmdb("movie", "week", 1, { signal });
-      return { items: result.items, hasMore: result.page < result.totalPages };
-    });
-    collectAnswers([tv, anime, movies], {
+    const start = () => collectAnswers(categories.map(load), {
       graceMs: CATEGORIES_GRACE_MS,
       signal,
-      onAnswers: ([tvItems, animeItems, movieItems]) =>
-        setAllItems((prev) => appendUniqueItems(prev, interleaveDiscoverItems(tvItems, animeItems, movieItems))),
+      onAnswers: (batch) => setFeed((prev) => ({ ...prev, all: appendUnique(prev.all, interleave(...batch)) })),
     });
-    return () => controller.abort();
-  }, [hasActiveFilters, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
+    // Coalesce rapid keyboard picks and mode changes without delaying trending.
+    const timer = filters?.rating || filters?.year ? setTimeout(start, 220) : undefined;
+    if (!timer) start();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [filterKey, filters]);
 
+  const ranked = activeTab === "all" ? feed.all : feed[activeTab].items;
+  const arrivals = activeTab === "all" ? feed.arrivals : ranked;
+  const locked = feed.heroes[activeTab];
+  const { items, hero: heroShow } = useMemo(() => selectDiscover(
+    ranked, arrivals, isTrackedLibraryReady ? trackedStateByKey : undefined, locked,
+  ), [arrivals, isTrackedLibraryReady, locked, ranked, trackedStateByKey]);
   useEffect(() => {
-    setTvState((prev) => ({ ...prev, isLoadingMore: false }));
-    setAnimeState((prev) => ({ ...prev, isLoadingMore: false }));
-    setMovieState((prev) => ({ ...prev, isLoadingMore: false }));
+    if (feed.key !== filterKey || !feed.arrivals.length) return;
+    if (heroShow && heroShow !== locked) {
+      setFeed((prev) => ({ ...prev, heroes: { ...prev.heroes, [activeTab]: heroShow } }));
+    } else setCached(filterKey, feed, FEED_CACHE_MS);
+  }, [activeTab, feed, filterKey, heroShow, locked]);
+
+  const sources = activeTab === "all" ? categories.map((key) => feed[key]) : [feed[activeTab]];
+  const isLoading = !isTrackedLibraryReady ||
+    (!items.length && (sources.some((s) => s.pending) || (!!heroShow && !ranked.length)));
+  const error = sources.find((s) => s.error)?.error;
+  const hasMore = sources.some((s) => s.next !== null);
+  useEffect(() => {
+    setLoadingMore(false);
     return () => {
       loadMoreRef.current?.abort();
       loadMoreRef.current = null;
     };
-  }, [activeTab, isTrackedLibraryReady, selectedGenres, selectedRating, selectedYear]);
+  }, [activeTab, filterKey]);
 
   const loadMoreItems = useCallback(async () => {
-    if (activeState.isLoading || activeState.isLoadingMore || !activeState.hasMore) {
-      return;
-    }
-
-    if (loadMoreRef.current || !isTrackedLibraryReady) return;
+    if (isLoading || !hasMore || loadMoreRef.current) return;
     const controller = new AbortController();
     loadMoreRef.current = controller;
     const { signal } = controller;
-    setActiveState((prev) => ({ ...prev, isLoadingMore: true }));
-
+    setLoadingMore(true);
     try {
-      const next = (state: TabState) => state.hasMore && !state.isLoading ? state.currentPage + 1 : null;
-      const [tv, anime, movie] = await loadDiscoverPages(
-        { tv: next(tvState), anime: next(animeState), movie: next(movieState) },
-        hasActiveFilters ? {
-          genres: selectedGenres,
-          year: selectedYear ? Number(selectedYear) : undefined,
-          rating: selectedRating ? Number(selectedRating) : undefined,
-        } : undefined,
-        signal,
-        activeTab
-      );
+      const pages = pagesByCategory(await loadDiscoverPages(
+        { tv: feed.tv.next, movie: feed.movie.next, anime: feed.anime.next }, filters, signal, activeTab
+      ));
       if (signal.aborted) return;
-
-      const append = (
-        setState: Dispatch<SetStateAction<TabState>>,
-        page: { items: NormalizedShow[]; page: number; totalPages: number } | null
-      ) => {
-        if (!page) return [];
-        const items = filterTrackedItems(page.items, trackedStateByKeyRef.current);
-        setState((prev) => ({
-          ...prev,
-          items: appendUniqueItems(prev.items, items),
-          currentPage: page.page,
-          hasMore: page.page < page.totalPages,
-        }));
-        return items;
-      };
-      const tvItems = append(setTvState, tv);
-      const animeItems = append(setAnimeState, anime && {
-        items: anime.items, page: anime.pageInfo.currentPage, totalPages: anime.pageInfo.lastPage,
+      setFeed((prev) => {
+        const next = { ...prev };
+        for (const key of categories) {
+          const page = pages[key];
+          if (!page) continue;
+          next[key] = {
+            items: appendUnique(prev[key].items, page.items), error: null, pending: false,
+            next: page.page < page.totalPages ? page.page + 1 : null,
+          };
+        }
+        next.all = appendUnique(prev.all, interleave(...categories.map((key) => pages[key]?.items ?? [])));
+        return next;
       });
-      const movies = append(setMovieState, movie);
-      setAllItems((prev) => appendUniqueItems(prev, interleaveDiscoverItems(tvItems, animeItems, movies)));
-      setActiveState((prev) => ({ ...prev, isLoadingMore: false }));
-    } catch (error) {
-      if (signal.aborted) return;
-      setActiveState((prev) => ({
-        ...prev,
-        isLoadingMore: false,
-        error: getSectionError(
-          error,
-          `Could not load more ${
-            activeTab === "anime"
-              ? "anime"
-              : activeTab === "movie"
-                ? "movies"
-                : activeTab === "all"
-                  ? "content"
-                  : "TV shows"
-          }.`
-        ),
-      }));
+    } catch (cause) {
+      if (signal.aborted || activeTab === "all") return;
+      const error = getSectionError(cause, "Could not load more titles.");
+      setFeed((prev) => ({ ...prev, [activeTab]: { ...prev[activeTab], error } }));
     } finally {
-      if (loadMoreRef.current === controller) loadMoreRef.current = null;
+      if (loadMoreRef.current === controller) {
+        loadMoreRef.current = null;
+        setLoadingMore(false);
+      }
     }
-  }, [
-    activeState, activeTab, animeState, hasActiveFilters, isTrackedLibraryReady, movieState,
-    selectedGenres, selectedRating, selectedYear, setActiveState, tvState,
-  ]);
+  }, [activeTab, feed, filters, hasMore, isLoading]);
 
-  const heroShow = activeState.items[0] ?? null;
-  const discoverCountContextKey = [
-    "discover",
-    activeTab,
-    selectedGenres.join(","),
-    selectedYear,
-    selectedRating,
-  ].join(":");
   const stableDiscoverCount = useStableCount(
-    activeState.items.length,
+    items.length,
     discoverCountContextKey,
-    activeState.isLoading
+    isLoading
   );
 
   const getTrackedStateLabel = useCallback(
     (item: NormalizedShow) => {
-      const trackedKey = getTrackedShowKey(item);
-      if (!trackedKey) {
+      const key = trackedKey(item);
+      if (!key) {
         return null;
       }
 
-      const trackedState = trackedStateByKey.get(trackedKey);
+      const trackedState = trackedStateByKey.get(key);
       if (!trackedState) {
         return null;
       }
@@ -512,18 +336,18 @@ export function DiscoverScreen() {
   );
 
   const renderFooter = useCallback(() => {
-    if (!activeState.isLoadingMore) return null;
+    if (!loadingMore) return null;
     return (
       <View className="items-center py-4">
         <BrandLoader compact />
       </View>
     );
-  }, [activeState.isLoadingMore]);
+  }, [loadingMore]);
 
-  const showDiscoverLoading = useDelayedLoading(activeState.isLoading);
+  const showDiscoverLoading = useDelayedLoading(isLoading);
   const renderEmpty = useCallback(() => {
-    if (activeState.isLoading) {
-      if (!showDiscoverLoading) return null;
+    if (isLoading) {
+      if (!hasActiveFilters || !showDiscoverLoading) return null;
       return (
         <View className="items-center gap-2 rounded-xl border-2 border-border-default bg-bg-surface py-8">
           <BrandLoader compact />
@@ -532,20 +356,28 @@ export function DiscoverScreen() {
       );
     }
 
-    if (activeState.error) {
+    if (error) {
       return (
         <View className="mb-4 rounded-xl border-2 border-primary/30 bg-primary/10 p-4">
-          <Text className="text-sm text-primary">{activeState.error}</Text>
+          <Text className="text-sm text-primary">{error}</Text>
         </View>
       );
     }
 
     return (
       <View className="mt-5 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
-        <Text className="text-sm text-text-secondary">No discovery data available right now.</Text>
+        <Text className="text-sm text-text-secondary">
+          {selectedRating ? "No titles match this rating and your other filters." : "No discovery data available right now."}
+        </Text>
+        {selectedRating ? (
+          <Pressable accessibilityRole="button" onPress={() => setSelectedRating(null)}
+            className="min-h-11 self-start justify-center active:opacity-60">
+            <Text className="text-base font-semibold text-red-400">Clear rating</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
-  }, [activeState.isLoading, activeState.error, showDiscoverLoading]);
+  }, [isLoading, error, showDiscoverLoading, hasActiveFilters, selectedRating]);
 
   const ListHeader = useCallback(
     () => (
@@ -570,9 +402,9 @@ export function DiscoverScreen() {
           </Pressable>
         ) : null}
 
-        {!hasActiveFilters && !heroShow && activeState.isLoading ? (
+        {!hasActiveFilters && !heroShow && isLoading ? (
           <View className="mb-4 overflow-hidden rounded-[22px]" aria-hidden>
-            <HeroSection mobileHeight={254} />
+            <HeroSection loading showSubtitleSkeleton mobileHeight={254} />
           </View>
         ) : heroShow && !hasActiveFilters ? (
           <Link href={{ pathname: "/show/[id]", params: { id: createShowRouteId(heroShow) } }} asChild>
@@ -586,9 +418,7 @@ export function DiscoverScreen() {
                 subtitle={heroShow.overview ?? undefined}
                 mobileHeight={254}
               >
-                <View className="min-h-12 self-start justify-center rounded-full bg-primary px-5 py-3">
-                  <Text className="text-[15px] font-title text-white">View details</Text>
-                </View>
+                <HeroDetailsButton />
               </HeroSection>
             </Pressable>
           </Link>
@@ -609,10 +439,11 @@ export function DiscoverScreen() {
           {isDesktop ? (
             <Text accessibilityRole="header" className="text-xl font-display tracking-tight text-white">
               {hasActiveFilters ? "Filtered results" : "Trending"}
-              <Text className="text-sm font-normal text-text-secondary">
-                {"\u2002"}
-                {stableDiscoverCount ?? activeState.items.length} titles
-              </Text>
+              {stableDiscoverCount != null && (
+                <Text className="text-sm font-normal text-text-secondary">
+                  {"\u2002"}{stableDiscoverCount} titles
+                </Text>
+              )}
             </Text>
           ) : null}
           <FilterControls
@@ -627,10 +458,8 @@ export function DiscoverScreen() {
             selectedGenres={selectedGenres}
             onToggleGenre={toggleGenre}
             onClearGenres={() => setSelectedGenres([])}
-            years={yearOptions}
             selectedYear={selectedYear}
             onSelectYear={setSelectedYear}
-            ratings={ratingOptions}
             selectedRating={selectedRating}
             onSelectRating={setSelectedRating}
             hasActiveFilters={hasActiveFilters}
@@ -642,18 +471,15 @@ export function DiscoverScreen() {
     [
       heroShow,
       openSearch,
-      activeState.isLoading,
+      isLoading,
       clearFilters,
       activeTab,
-      activeState.items.length,
       hasActiveFilters,
       isDesktop,
       selectedGenres,
       selectedYear,
       selectedRating,
       genreOptions,
-      yearOptions,
-      ratingOptions,
       stableDiscoverCount,
       isCompactLayout,
     ]
@@ -673,10 +499,10 @@ export function DiscoverScreen() {
       <View className="flex-1" onLayout={onGridLayout}>
         <FlashList
           {...pageListProps}
-          data={activeState.items}
-          extraData={activeState.items}
+          data={items}
+          extraData={items}
           renderItem={renderItem}
-          keyExtractor={getMediaItemKey}
+          keyExtractor={mediaKey}
           key={`discover-grid-${columns}`}
           maintainVisibleContentPosition={{ disabled: true }}
           numColumns={columns}

@@ -1,3 +1,4 @@
+import { aniListRatingParams, matchesRatingFilter, tmdbRatingParams, type RatingFilter } from "@/lib/filters/rating";
 import { SearchShortcuts } from "@/components/SearchShortcuts";
 import { ExpandingSearch } from "@/components/ExpandingSearch";
 import { FilterControls } from "@/components/FilterControls";
@@ -147,13 +148,6 @@ function matchesAnimeFilterSet(show: NormalizedShow, filters: AniListFilterParam
     }
   }
 
-  if (typeof filters.minScore === "number") {
-    const minimumRating = filters.minScore / 10;
-    if ((show.rating ?? 0) < minimumRating) {
-      return false;
-    }
-  }
-
   if (typeof filters.status === "string" && filters.status.trim()) {
     const expectedStatus = normalizeStatus(filters.status);
     if (!expectedStatus) {
@@ -179,7 +173,7 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
   // Individual filter states
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>("");
-  const [selectedRating, setSelectedRating] = useState<string>("");
+  const [selectedRating, setSelectedRating] = useState<RatingFilter>(null);
   const [selectedStatus, setSelectedStatus] = useState<string>("");
 
   const input = useRef<TextInput>(null);
@@ -232,28 +226,20 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
     [availableFilters]
   );
-  const yearOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "year")?.options || [],
-    [availableFilters]
-  );
-  const ratingOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "minRating")?.options || [],
-    [availableFilters]
-  );
   const statusOptions = useMemo(
     () => availableFilters.find((f) => f.id === "status")?.options || [],
     [availableFilters]
   );
 
   const hasActiveFilters = useMemo(
-    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "" || selectedStatus !== "",
+    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== null || selectedStatus !== "",
     [selectedGenres, selectedYear, selectedRating, selectedStatus]
   );
 
   const clearFilters = () => {
     setSelectedGenres([]);
     setSelectedYear("");
-    setSelectedRating("");
+    setSelectedRating(null);
     setSelectedStatus("");
   };
 
@@ -283,14 +269,14 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
         selectedYear && (filter === "tv" || filter === "all") ? Number(selectedYear) : undefined,
       primary_release_year:
         selectedYear && (filter === "movie" || filter === "all") ? Number(selectedYear) : undefined,
-      vote_average_gte: selectedRating ? Number(selectedRating) : undefined,
+      ...tmdbRatingParams(selectedRating),
       with_status: filter === "tv" ? selectedStatus : undefined,
     };
 
     const anilistFilters: AniListFilterParams = {
       genres: selectedGenres.length > 0 ? selectedGenres : undefined,
       seasonYear: selectedYear ? Number(selectedYear) : undefined,
-      minScore: selectedRating ? Number(selectedRating) * 10 : undefined,
+      ...aniListRatingParams(selectedRating),
       status: selectedStatus || undefined,
     };
 
@@ -336,7 +322,8 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
       graceMs: ANSWERS_GRACE_MS,
       signal,
       onAnswers: (found, { first, left, failed }) => {
-        const ranked = rankSearchResults(mergeUniqueShows(found.flat()), normalizedQuery);
+        const matches = found.flat().filter((item) => matchesRatingFilter(item.rating, selectedRating));
+        const ranked = rankSearchResults(mergeUniqueShows(matches), normalizedQuery);
         any ||= ranked.length > 0;
         // What comes later goes to the end, so nothing moves under a finger.
         setResults((current) => (first ? ranked : mergeUniqueShows([...current, ...ranked])));
@@ -389,15 +376,15 @@ export function SearchScreen({ fromY }: { fromY?: number }) {
       selectedGenres={selectedGenres}
       onToggleGenre={toggleGenre}
       onClearGenres={() => setSelectedGenres([])}
-      years={yearOptions}
       selectedYear={selectedYear}
       onSelectYear={setSelectedYear}
-      ratings={ratingOptions}
       selectedRating={selectedRating}
       onSelectRating={setSelectedRating}
       statuses={statusOptions}
-      selectedStatus={selectedStatus}
-      onSelectStatus={setSelectedStatus}
+      selectedStatuses={selectedStatus ? [selectedStatus] : []}
+      onToggleStatus={(value) => setSelectedStatus(value === selectedStatus ? "" : value)}
+      onClearStatuses={() => setSelectedStatus("")}
+      singleStatus
       hasActiveFilters={hasActiveFilters}
       onClearAll={clearFilters}
     />

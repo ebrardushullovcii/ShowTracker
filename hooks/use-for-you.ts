@@ -2,6 +2,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { usePathname } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
+import { showNotice } from "@/components/Notice";
 import { usePassedTitles } from "@/hooks/use-passed-titles";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
 import type { NormalizedShow } from "@/lib/api/types";
@@ -125,7 +126,6 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
       const forNews = why !== "refresh" && !!before && hasNews(before, profile);
       if (why === "refresh") {
         setRefreshing(true);
-        setNote("Refreshing recommendations…");
       } else if (why !== "ahead") {
         setIsLoading(true);
         setPage(null);
@@ -172,7 +172,10 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
         pages.current.set(tab, next);
         show(next);
         if (why === "refresh") {
-          setNote(round.failedSources ? "Some sources were unavailable. Showing the picks we found." : "Refreshed from your watch history.");
+          // Keep the spotlight and grid in place when the new picks arrive.
+          showNotice({
+            message: round.failedSources ? "Some sources were unavailable. Showing the picks we found." : "Refreshed from your watch history.",
+          });
         }
       } catch (cause) {
         if (signal.aborted) return;
@@ -302,6 +305,8 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
 
   return {
     items: page?.items ?? EMPTY,
+    rotation: page?.session,
+    inFront,
     trackedIds,
     hasTaste,
     isLoading,

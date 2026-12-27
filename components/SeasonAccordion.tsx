@@ -1,10 +1,9 @@
 import { DisclosureChevron } from "@/components/DisclosureChevron";
-import { switchColors } from "@/constants/selection";
-import { selectionKeys } from "@/lib/selection-keys";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, View, Text, ScrollView, Switch, Platform } from "react-native";
+import { Pressable, View, Text, ScrollView } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { NormalizedEpisode } from "@/lib/api/types";
+import { WatchCheck } from "@/components/WatchCheck";
 import { BrandLoader } from "@/components/BrandLoader";
 import { SwipeableEpisodeCard } from "@/components/SwipeableEpisodeCard";
 
@@ -20,7 +19,6 @@ interface SeasonAccordionProps {
   seasonNumber: number;
   name: string;
   showSummaries: boolean;
-  onToggleSummaries: () => void;
   episodeCount?: number;
   episodes?: NormalizedEpisode[];
   isExpanded: boolean;
@@ -117,7 +115,6 @@ export function SeasonAccordion({
   seasonNumber,
   name,
   showSummaries,
-  onToggleSummaries,
   episodeCount,
   episodes = [],
   isExpanded,
@@ -230,15 +227,7 @@ export function SeasonAccordion({
           accessibilityState={{ disabled: markDisabled, busy: isMarking }}
           className="w-[56px] items-center justify-center active:bg-bg-elevated disabled:opacity-60"
         >
-          {isMarking ? (
-            <BrandLoader micro />
-          ) : (
-            <Ionicons
-              name={isFullyWatched ? "checkmark-circle" : "ellipse-outline"}
-              color={isFullyWatched ? "#34d399" : "#a1a1aa"}
-              size={28}
-            />
-          )}
+          <WatchCheck checked={isFullyWatched} loading={isMarking} size={24} />
         </Pressable>
       </View>
       {isExpanded && (
@@ -375,32 +364,6 @@ export function SeasonAccordion({
                 </View>
               ) : null}
 
-              {visibleEpisodes.some((episode) => episode.overview) ? (
-                <Pressable
-                  className="min-h-[52px] flex-row items-center justify-between gap-3 px-4 py-2 active:bg-bg-elevated"
-                  accessibilityRole="switch"
-                  {...selectionKeys}
-                  aria-checked={showSummaries}
-                  accessibilityState={{ checked: showSummaries }}
-                  accessibilityLabel="Episode summaries"
-                  onPress={onToggleSummaries}
-                >
-                  <Text className="flex-1 text-[15px] font-medium text-zinc-200">Episode summaries</Text>
-                  <View
-                    pointerEvents="none"
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    aria-hidden
-                  >
-                    <Switch
-                      value={showSummaries}
-                      {...(Platform.OS === "web" ? { disabled: true, activeThumbColor: "#fff" } : {})}
-                      focusable={false}
-                      {...switchColors}
-                    />
-                  </View>
-                </Pressable>
-              ) : null}
               {visibleEpisodes.map((episode) => {
                 const key = `${episode.seasonNumber}:${episode.episodeNumber}`;
                 const watched = watchedEpisodeKeys.has(key);

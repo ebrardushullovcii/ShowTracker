@@ -9,6 +9,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Ionicons } from "@expo/vector-icons";
+import { WatchCheck } from "@/components/WatchCheck";
 import { BrandLoader } from "@/components/BrandLoader";
 import { showNotice } from "@/components/Notice";
 import type { NormalizedShow } from "@/lib/api/types";
@@ -228,11 +229,7 @@ export function AddToListModal({ visible, onClose, onDismiss, show }: AddToListM
                     >
                       <Text className="flex-1 text-base font-semibold text-text-primary">{list.name}</Text>
                       <Text className="text-sm text-text-secondary">{count}</Text>
-                      <Ionicons
-                        name={checked ? "checkmark-circle" : "ellipse-outline"}
-                        size={25}
-                        color={checked ? "#34d399" : "#a1a1aa"}
-                      />
+                      <WatchCheck checked={checked} size={24} />
                     </Pressable>
                   );
                 })}

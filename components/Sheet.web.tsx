@@ -1,10 +1,10 @@
-import { createContext, forwardRef, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Modal, Pressable, ScrollView, View, type ScrollViewProps } from "react-native";
 import { Drawer } from "vaul";
 import { useFocusEffect } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import { SheetCloseButton } from "./SheetCloseButton";
 import { DialogBackdrop, TallDialog } from "@/components/DialogBackdrop";
-import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
+import { SheetChrome, useSheetScroll } from "./SheetChrome";
 import {
   SHEET_CORNER_RADIUS,
   SheetDepthContext,
@@ -20,7 +20,39 @@ export type { SheetProps, SheetRouteFrameProps, SheetSize } from "@/components/s
 // vaul already lets a scrolled element keep the drag until it reaches its top edge, and content in an
 // iframe (the share composer) never reaches vaul, so `contentDraggable` needs no web handling.
 export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function SheetScrollView(props, ref) {
-  return <ScrollView ref={ref} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" {...props} />;
+  const { height, scrollY, content } = useSheetScroll(props);
+  const scrollRef = useRef<ScrollView>(null);
+  useImperativeHandle(ref, () => scrollRef.current as ScrollView);
+  useEffect(() => {
+    const node = scrollRef.current?.getScrollableNode() as HTMLElement | undefined;
+    if (!node || !height) return;
+    node.style.scrollPaddingTop = height + "px";
+    // Wheel input over an interactive control doesn't reach its sibling scroller.
+    const sheet = node.closest<HTMLElement>('[data-vaul-drawer], [aria-modal="true"]');
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || node.contains(event.target as Node) || event.defaultPrevented) return;
+      const y = event.clientY - node.getBoundingClientRect().top;
+      if (y < 0 || y >= height) return;
+      event.preventDefault();
+      node.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? node.clientHeight : 1);
+    };
+    sheet?.addEventListener("wheel", wheel, { passive: false });
+    return () => sheet?.removeEventListener("wheel", wheel);
+  }, [height]);
+  return (
+    <ScrollView
+      ref={scrollRef}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      scrollEventThrottle={16}
+      {...props}
+      {...content}
+      onScroll={(event) => {
+        if (scrollY) scrollY.value = event.nativeEvent.contentOffset.y;
+        props.onScroll?.(event);
+      }}
+    />
+  );
 });
 
 const SheetDismissContext = createContext<(() => void) | null>(null);
@@ -60,32 +92,11 @@ function Grabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; c
   if (!closeLabel) {
     return <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 4px", flexShrink: 0 }}>{bar}</div>;
   }
-  // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <div style={{ position: "relative", zIndex: 1, height: 56, paddingTop: 10, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
-      {compactTitle}
+    <div style={{ position: "relative", zIndex: 1, height: 56, paddingTop: 6, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
+      <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
       {bar}
-      <button
-        type="button"
-        aria-label={closeLabel}
-        onClick={onClose}
-        style={{
-          position: "absolute",
-          right: 12, top: 8,
-          width: 44,
-          height: 44,
-          borderRadius: 999,
-          border: "none",
-          background: "rgba(255,255,255,0.1)",
-          cursor: "pointer",
-          padding: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Ionicons name="close" size={22} color="#e4e4e7" />
-      </button>
+      <SheetCloseButton label={closeLabel} onPress={onClose} placement="right" />
     </div>
   );
 }
@@ -206,34 +217,26 @@ function MobileDrawer({
             borderTopLeftRadius: SHEET_CORNER_RADIUS,
             borderTopRightRadius: SHEET_CORNER_RADIUS,
             borderTop: "1px solid rgba(255,255,255,0.12)",
-            overflow: "hidden",
+            // A rounded overflow clip makes Chromium ignore the backdrop masks.
+            clipPath: `inset(0 round ${SHEET_CORNER_RADIUS}px ${SHEET_CORNER_RADIUS}px 0 0)`,
             outline: "none",
           }}
         >
           <Drawer.Title style={srOnly}>{label}</Drawer.Title>
-          <Grabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
-          <div style={{ display: "flex", flexDirection: "column", flexGrow: size === "tall" ? 1 : 0, flexShrink: 1, minHeight: 0 }}>
-            <SheetDepthContext.Provider value={depth + 1}>
-              <SheetDismissContext.Provider value={requestClose}>{children}</SheetDismissContext.Provider>
-            </SheetDepthContext.Provider>
-          </div>
+          <SheetChrome
+            surface={background}
+            route={!!closeLabel}
+            grabber={<Grabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />}
+          >
+            <div style={{ position: "relative", display: "flex", flexDirection: "column", flexGrow: size === "tall" ? 1 : 0, flexShrink: 1, minHeight: 0 }}>
+              <SheetDepthContext.Provider value={depth + 1}>
+                <SheetDismissContext.Provider value={requestClose}>{children}</SheetDismissContext.Provider>
+              </SheetDepthContext.Provider>
+            </div>
+          </SheetChrome>
         </Drawer.Content>
       </Drawer.Portal>
     </Drawer.Root>
-  );
-}
-
-/** Corner close button for the centered desktop dialog, which has no grabber row. */
-function DesktopCloseButton({ label, onPress, side = "right" }: { label: string; onPress: () => void; side?: "left" | "right" }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      className={`absolute ${side === "left" ? "left-4" : "right-3"} top-3 z-10 h-11 w-11 items-center justify-center rounded-full bg-zinc-800/90 hover:bg-zinc-700 active:opacity-80`}
-    >
-      <Ionicons name="close" size={21} color="#fafafa" />
-    </Pressable>
   );
 }
 
@@ -278,14 +281,19 @@ export function Sheet({
           />
           <View
             accessibilityViewIsModal
+            aria-modal
             accessibilityLabel={label}
             className="dialog-panel"
             style={{ maxWidth, height: size === "tall" ? "85%" : undefined, ...(surface === "base" ? { backgroundColor: "#09090b" } : {}) }}
           >
-            {/* Stands in for the phone grabber row above the drawer header. */}
-            <View className="h-3" />
-            <SheetDismissContext.Provider value={closeIfDismissible}>{children}</SheetDismissContext.Provider>
-            {closeLabel ? <DesktopCloseButton label={closeLabel} onPress={closeIfDismissible} /> : null}
+            <SheetChrome
+              desktop
+              route={!!closeLabel}
+              surface={surface === "base" ? "#09090b" : "#18181b"}
+              grabber={closeLabel ? <SheetCloseButton label={closeLabel} placement="right" onPress={closeIfDismissible} /> : <View className="h-3" />}
+            >
+              <SheetDismissContext.Provider value={closeIfDismissible}>{children}</SheetDismissContext.Provider>
+            </SheetChrome>
           </View>
         </DialogBackdrop>
       </Modal>
@@ -329,14 +337,19 @@ export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWid
   if (isDesktop) {
     return (
       <TallDialog onClose={onClose} alignEnd={alignEnd} maxWidth={maxWidth}>
-        {closeLabel && desktopCloseSide !== "left" ? <View className="h-3" /> : null}
-        {children}
-        {compactTitle ? (
-          <View pointerEvents="none" className="absolute inset-x-0 top-0" style={{ height: TITLE_BAR_HEIGHT }}>
-            {compactTitle}
-          </View>
-        ) : null}
-        {closeLabel ? <DesktopCloseButton label={closeLabel} side={desktopCloseSide} onPress={onClose} /> : null}
+        <SheetChrome
+          desktop
+          route={!!closeLabel}
+          surface="#09090b"
+          grabber={closeLabel ? (
+            <>
+              <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
+              <SheetCloseButton label={closeLabel} placement={desktopCloseSide ?? "right"} onPress={onClose} />
+            </>
+          ) : null}
+        >
+          {children}
+        </SheetChrome>
       </TallDialog>
     );
   }

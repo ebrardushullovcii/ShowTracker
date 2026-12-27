@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSeenTrailers } from "@/hooks/use-seen-trailers";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
 import { loadFreshTitles, loadReturningSoon, loadReturningTrailer, resolveTrailer } from "@/lib/api/trailers";
@@ -18,7 +18,7 @@ import {
   type ReturningMemo,
 } from "@/lib/trailers/returning";
 import { dayNumber } from "@/lib/trailers/seen";
-import { trailerTitleKey, type TrailerScope } from "@/lib/trailers/types";
+import { trailerTitleKey, type TrailerFeedItem, type TrailerScope, type TrailerType } from "@/lib/trailers/types";
 import { WEAK_FITS_STORAGE_KEY, decodeWeakFits, encodeWeakFits } from "@/lib/trailers/weak-fits";
 
 type FeedView = TrailerFeedSnapshot & { index: number; revision: number };
@@ -35,7 +35,7 @@ export type TrailerFeedStatus = "loading" | "ready" | "empty" | "error";
  * the next swipes on. `scope` is the feed on screen, `inFront` whether it is
  * being looked at.
  */
-export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
+export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean, types: readonly TrailerType[] | null) {
   const taste = useTasteProfile();
   const { lists: seen, elsewhere, markSeen, markRefused } = useSeenTrailers(inFront);
   const [notesRead, setNotesRead] = useState(false);
@@ -64,9 +64,14 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
   latest.current = taste;
   const ready = !taste.isLoading && seen !== null && notesRead;
 
-  useEffect(() => {
+  // A new selection replaces both queues, carrying over only the page in front.
+  // Scope switches alone reuse their existing lanes and positions.
+  const active = useRef<TrailerFeedItem | undefined>(undefined);
+  active.current = scope ? snapshots[scope].items[snapshots[scope].index] : undefined;
+  useLayoutEffect(() => {
     const { profile, trackedIds } = latest.current;
-    if (!ready || !seen || !profile) return;
+    if (!ready || !seen || !profile || !types) return;
+    const lifetime = new AbortController();
     const library = trackedIds ?? [];
     const tracked = trackedTitleStates(library);
     const now = Date.now();
@@ -74,7 +79,7 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
     const ranker = profile.seeds.length
       ? createForYouSession({
           profile,
-          tab: "all",
+          tab: types.length === 1 ? types[0] : "all",
           turn: 0,
           now,
           fetchers: { ...forYouFetchers, seedRecommendations: pace(forYouFetchers.seedRecommendations, { burst: 44, lanes: 8 }) },
@@ -87,16 +92,17 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
       : undefined;
     const made = createTrailerFeeds({
       ranker,
+      types,
       fresh: loadFreshTitles,
-      resolve: resolveTrailer,
+      resolve: (show, signal, bucket) => resolveTrailer(show, signal ?? lifetime.signal, bucket, types),
       tracked,
-      returning: createReturningShows({
-        rows: library,
+      returning: types.length === 1 && types[0] === "movie" ? undefined : createReturningShows({
+        rows: types.length && !types.includes("anime") ? library.filter((row) => row.mediaType !== "anime") : library,
         memo: returningMemo.current,
         seen: recentlySeen,
         today: dayNumber(now),
         loadAhead: loadReturningSoon,
-        load: (row) => loadReturningTrailer(row, { cache: true }),
+        load: (row) => loadReturningTrailer(row, { cache: true, signal: lifetime.signal }, types),
         remember: (memo) => void deviceStorage.setItem(RETURNING_STORAGE_KEY, encodeReturning(memo)),
       }),
       exclude: watchedTitleKeys(library),
@@ -117,15 +123,21 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean) {
         },
       })),
     });
-    setSnapshots(NOTHING);
+    const item = active.current;
+    const resumed = scope && item ? made.resume(scope, item) : null;
+    setSnapshots((current) => ({
+      upcoming: { ...EMPTY, ...(scope === "upcoming" && resumed), revision: current.upcoming.revision + 1 },
+      out: { ...EMPTY, ...(scope === "out" && resumed), revision: current.out.revision + 1 },
+    }));
     setFeeds(made);
     return () => {
+      lifetime.abort();
       made.dispose();
       setFeeds((current) => (current === made ? null : current));
     };
     // `seen` is only the starting list: it grows as trailers are watched.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
+  }, [ready, types]);
 
   useEffect(() => {
     if (feeds && scope) void feeds.open(scope);

@@ -83,11 +83,14 @@ export function ShowActionBar({
   onShare,
 }: ShowActionBarProps) {
   const [isMoreVisible, setIsMoreVisible] = useState(false);
-  const [moreButtonFrame, setMoreButtonFrame] = useState({ x: 0, y: 0, width: 42, height: 42 });
+  const [moreButtonFrame, setMoreButtonFrame] = useState({ x: 0, y: 0, width: 44, height: 44 });
   const moreButtonRef = useRef<View>(null);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const menuWidth = Math.min(208, width - insets.left - insets.right - 32);
+  const anchorLeft = moreButtonFrame.x + moreButtonFrame.width / 2 < width / 2
+    ? moreButtonFrame.x
+    : moreButtonFrame.x + moreButtonFrame.width - menuWidth;
   const below = moreButtonFrame.y + moreButtonFrame.height + 4;
   const above = moreButtonFrame.y - 4;
   const availableBelow = height - insets.bottom - 16 - below;
@@ -110,15 +113,18 @@ export function ShowActionBar({
           disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : addLabel}
-          className="min-h-11 flex-row items-center gap-2 rounded-full border border-white/10 bg-bg-base/80 px-4 py-2"
+          className={`min-h-11 min-w-0 shrink flex-row items-center gap-2 rounded-full px-4 py-2 ${
+            isTracked ? "border border-white/[0.12] bg-bg-elevated" : "bg-primary active:bg-red-600"
+          }`}
           style={({ pressed }) => ({
-            opacity: isBusy ? 0.45 : pressed ? 0.86 : 1,
+            opacity: isBusy ? 0.45 : pressed && isTracked ? 0.86 : 1,
           })}
         >
-          <Text numberOfLines={1} className="text-sm font-semibold text-text-primary" style={{ maxWidth: Math.min(width - 210, 200) }}>
+          {!isTracked && <Ionicons name="add" size={18} color="#fff" />}
+          <Text numberOfLines={1} className={`min-w-0 shrink text-[15px] font-semibold ${isTracked ? "text-zinc-50" : "text-white"}`}>
             {isTracked ? statusLabel : addLabel}
           </Text>
-          <Ionicons name={isTracked ? "chevron-down" : "add"} size={14} color="#a1a1aa" />
+          {isTracked && <Ionicons name="chevron-down" size={16} color="#a1a1aa" />}
         </Pressable>
 
         <Pressable
@@ -134,17 +140,14 @@ export function ShowActionBar({
           disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel="More show actions"
-          className={`h-11 w-11 items-center justify-center rounded-full border ${
-            isMoreVisible
-              ? "border-primary/55 bg-bg-base"
-              : "border-white/10 bg-bg-base/80"
-          }`}
+          accessibilityState={{ expanded: isMoreVisible }}
+          className="h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-bg-elevated"
           style={({ pressed }) => ({
             opacity: isBusy ? 0.45 : pressed ? 0.84 : 1,
             transform: [{ scale: pressed && !isBusy ? 0.97 : 1 }],
           })}
         >
-          <Ionicons name="ellipsis-horizontal" size={18} color="#f4f4f5" />
+          <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
         </Pressable>
       </View>
 
@@ -160,7 +163,7 @@ export function ShowActionBar({
             className="overlay-outline absolute bg-bg-base shadow-2xl"
             style={{
               left: Math.max(insets.left + 16, Math.min(
-                moreButtonFrame.x + moreButtonFrame.width - menuWidth,
+                anchorLeft,
                 width - insets.right - 16 - menuWidth,
               )),
               width: menuWidth,

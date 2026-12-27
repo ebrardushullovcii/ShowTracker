@@ -11,6 +11,7 @@ import { BrandLoader } from "@/components/BrandLoader";
 import { LikedTrailers } from "@/components/trailers/LikedTrailers";
 import type { TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { TrailerPager, type TrailerPagerHandle } from "@/components/trailers/TrailerPager";
+import { FilteredEnd, TrailerFilterTrigger, TrailerTypeFilter } from "@/components/trailers/TrailerTypeFilter";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useFillsScreen } from "@/hooks/use-fills-screen";
 import { useTrailerReselect } from "@/hooks/use-trailer-reselect";
@@ -24,8 +25,9 @@ import { useTrailerFeeds } from "@/hooks/use-trailer-feeds";
 import { checkYoutubeEmbed, resolveTrailer } from "@/lib/api/trailers";
 import { deviceStorage } from "@/lib/auth/token-storage";
 import { selectionFeedback } from "@/lib/feedback";
+import { TYPES_STORAGE_KEY, decodeTypes, encodeTypes, normalizeTypes } from "@/lib/trailers/filter";
 import { youtubeSearchUrl, youtubeWatchUrl } from "@/lib/trailers/pick";
-import type { TrailerFeedItem, TrailerScope } from "@/lib/trailers/types";
+import type { TrailerFeedItem, TrailerScope, TrailerType } from "@/lib/trailers/types";
 
 type Section = "feed" | "liked";
 
@@ -37,6 +39,7 @@ const SCOPE_STORAGE_KEY = "showtracker.trailers.tab.v1";
 
 /** Height of the title row, below the status bar. */
 const BAR = 52;
+const BAR_RIGHT = 8;
 
 /** Lower than this and wider than tall is a phone held sideways. */
 const SIDEWAYS_UNDER = 500;
@@ -92,22 +95,27 @@ export function TrailersScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [full, setFull] = useState(false);
 
-  // The tab they used last opens first.
+  const [types, setTypes] = useState<TrailerType[] | null>(null);
+  const [draft, setDraft] = useState<TrailerType[] | null>(null);
+  const [trailingWidth, setTrailingWidth] = useState(88);
+  const trigger = useRef<View>(null);
+  // Load both preferences before either feed can open.
   const [scope, setScope] = useState<TrailerScope | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void Promise.resolve(deviceStorage.getItem(SCOPE_STORAGE_KEY))
-      .catch(() => null)
-      .then((stored) => {
-        if (!cancelled) setScope((current) => current ?? (stored === "out" ? "out" : "upcoming"));
-      });
+    const read = (key: string) => Promise.resolve(deviceStorage.getItem(key)).catch(() => null);
+    void Promise.all([read(SCOPE_STORAGE_KEY), read(TYPES_STORAGE_KEY)]).then(([stored, selection]) => {
+      if (cancelled) return;
+      setTypes(decodeTypes(selection));
+      setScope((current) => current ?? (stored === "out" ? "out" : "upcoming"));
+    });
     return () => {
       cancelled = true;
     };
   }, []);
   // A title page opened over the feed changes the path without unmounting the tab.
   const inFront = focused && appActive && pathname === "/trailers";
-  const feed = useTrailerFeeds(scope, inFront);
+  const feed = useTrailerFeeds(scope, inFront, types);
   const { likes, likedKeys, like, unavailable: likesUnavailable } = useTrailerLikes();
   const sound = useTrailerSound();
   const library = useTrailerLibrary();
@@ -247,7 +255,32 @@ export function TrailersScreen() {
     }, [feed.status, inFront, refresh, showLiked, view])
   );
 
-  const compact = (size?.width ?? windowWidth) < 480;
+  const compact = (size?.width ?? windowWidth) < 640;
+  const narrow = (size?.width ?? windowWidth) < 360;
+  const canFilter = view === "feed" && !full && !sideways;
+  const filterOpen = canFilter && draft !== null;
+  useEffect(() => {
+    if (!canFilter || !inFront) setDraft(null);
+  }, [canFilter, inFront]);
+  const closeFilter = useCallback(() => {
+    setDraft(null);
+    if (Platform.OS === "web") trigger.current?.focus();
+  }, []);
+  const applyTypes = (selection: TrailerType[]) => {
+    const next = normalizeTypes(selection);
+    if (!types || next.join() === types.join()) return;
+    stopRefresh();
+    setTypes(next);
+    void deviceStorage.setItem(TYPES_STORAGE_KEY, encodeTypes(next));
+  };
+  const applyDraft = () => {
+    if (!draft) return;
+    closeFilter();
+    applyTypes(draft);
+  };
+  const filteredEnd = types?.length && scope ? (
+    <FilteredEnd types={types} scope={scope} empty={!feedItems.length} seeOut={() => chooseScope("out")} clear={() => applyTypes([])} />
+  ) : null;
 
   return (
     <View
@@ -285,6 +318,8 @@ export function TrailersScreen() {
                 actions={actions}
                 tail={feed.exhausted ? "end" : feed.loadFailed ? "error" : "loading"}
                 onward={scope === "upcoming" ? { label: "See what's already out", onPress: () => chooseScope("out") } : undefined}
+                filterOpen={filterOpen}
+                filteredEnd={filteredEnd}
                 onRetry={feed.retry}
                 onSwipeStart={stopRefresh}
                 onIndexChange={handleFeedIndex}
@@ -300,7 +335,7 @@ export function TrailersScreen() {
                     <BrandLoader />
                     <Text className="mt-4 text-[14px] font-label text-text-secondary">Finding trailers for you</Text>
                   </>
-                ) : (
+                ) : feed.status === "empty" && filteredEnd ? filteredEnd : (
                   <>
                     <Text className="text-center font-display text-[22px] text-white">
                       {feed.status === "error" ? "Trailers couldn't load" : "No trailers right now"}
@@ -368,9 +403,21 @@ export function TrailersScreen() {
                   style={{ position: "absolute", top: 0, left: 0, right: 0, height: chrome.top }}
                 />
               ) : null}
+              {canFilter ? (
+                <TrailerTypeFilter
+                  draft={draft}
+                  onChange={setDraft}
+                  onApply={applyDraft}
+                  onCancel={closeFilter}
+                  anchor={size.width - BAR_RIGHT - trailingWidth}
+                  width={size.width}
+                  top={chrome.top + 4}
+                  touch={IN_HAND}
+                />
+              ) : null}
               <View
                 pointerEvents="box-none"
-                style={{ position: "absolute", top: insets.top, left: 0, right: 0, height: BAR, paddingLeft: view === "liked" ? 4 : 16, paddingRight: 8 }}
+                style={{ position: "absolute", top: insets.top, left: 0, right: 0, height: BAR, paddingLeft: view === "liked" ? 4 : narrow ? 8 : 16, paddingRight: BAR_RIGHT }}
                 className="flex-row items-center"
               >
                 {view === "liked" ? (
@@ -386,7 +433,7 @@ export function TrailersScreen() {
                     Liked
                   </Text>
                 ) : (
-                  <View accessibilityRole="tablist" accessibilityLabel="Trailers" className="flex-1 flex-row items-center gap-5">
+                  <View accessibilityRole="tablist" accessibilityLabel="Trailers" pointerEvents={filterOpen ? "none" : "box-none"} className="flex-1 flex-row items-center" style={{ gap: narrow ? 14 : 20 }}>
                     {SCOPES.map(({ value, label }) => {
                       const selected = value === scope;
                       return (
@@ -397,9 +444,15 @@ export function TrailersScreen() {
                           aria-selected={selected}
                           hitSlop={8}
                           onPress={() => chooseScope(value)}
-                          className="h-11 justify-center active:opacity-60"
+                          className="h-11 shrink justify-center active:opacity-60"
                         >
-                          <Text numberOfLines={1} className={`font-display text-[20px] ${selected ? "text-white" : "text-white/50"}`}>
+                          <Text
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            maxFontSizeMultiplier={1.15}
+                            style={{ fontSize: narrow ? 18 : 20 }}
+                            className={`font-display ${selected ? "text-white" : "text-white/50"}`}
+                          >
                             {label}
                           </Text>
                         </Pressable>
@@ -407,19 +460,37 @@ export function TrailersScreen() {
                     })}
                   </View>
                 )}
-                {picture ? (
-                  <ChromeButton
-                    icon={sound.muted ? "volume-mute" : "volume-high"}
-                    text={sound.muted ? "Sound off" : undefined}
-                    label={sound.muted ? "Turn trailer sound on" : "Turn trailer sound off"}
-                    role="switch"
-                    checked={!sound.muted}
-                    onPress={sound.toggle}
+                {view === "feed" && types ? (
+                  <TrailerFilterTrigger
+                    ref={trigger}
+                    types={types}
+                    compact={compact}
+                    expanded={filterOpen}
+                    onPress={() => {
+                      if (filterOpen) return applyDraft();
+                      stopRefresh();
+                      setDraft(types);
+                    }}
                   />
                 ) : null}
-                {view === "feed" ? (
-                  <ChromeButton icon="heart" text={compact ? undefined : "Liked"} label="Liked trailers" onPress={showLiked} />
-                ) : null}
+                <View
+                  className="flex-row items-center"
+                  onLayout={({ nativeEvent: { layout } }) => setTrailingWidth(layout.width)}
+                >
+                  {picture ? (
+                    <ChromeButton
+                      icon={sound.muted ? "volume-mute" : "volume-high"}
+                      text={!compact && sound.muted ? "Sound off" : undefined}
+                      label={sound.muted ? "Turn trailer sound on" : "Turn trailer sound off"}
+                      role="switch"
+                      checked={!sound.muted}
+                      onPress={filterOpen ? applyDraft : sound.toggle}
+                    />
+                  ) : null}
+                  {view === "feed" ? (
+                    <ChromeButton icon="heart" text={compact ? undefined : "Liked"} label="Liked trailers" onPress={showLiked} />
+                  ) : null}
+                </View>
               </View>
             </>
           )}
@@ -470,7 +541,7 @@ function ChromeButton({
       className="h-11 min-w-[44px] flex-row items-center justify-center gap-1.5 px-2.5 active:opacity-60"
     >
       <Ionicons name={icon} size={size} color="#fafafa" />
-      {text ? <Text className="text-[14px] font-label text-white">{text}</Text> : null}
+      {text ? <Text maxFontSizeMultiplier={1.15} className="text-[14px] font-label text-white">{text}</Text> : null}
     </Pressable>
   );
 }

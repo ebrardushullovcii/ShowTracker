@@ -33,7 +33,8 @@ import {
   type NativeGesture,
   type PanGesture,
 } from "react-native-gesture-handler";
-import { Ionicons } from "@expo/vector-icons";
+import { SheetChrome, useSheetScroll } from "./SheetChrome";
+import { SheetCloseButton } from "./SheetCloseButton";
 import { useFocusEffect } from "expo-router";
 import Animated, {
   Easing,
@@ -64,6 +65,7 @@ const CLOSE_TIMING = { duration: 220, easing: Easing.in(Easing.quad) };
 const SETTLE_SPRING = { damping: 30, stiffness: 320, overshootClamping: true };
 
 type SheetGestureState = {
+  pan: PanGesture;
   scrollGesture: NativeGesture;
   scrollY: SharedValue<number>;
   touchingScroll: SharedValue<boolean>;
@@ -78,6 +80,16 @@ type SheetGestureState = {
 
 const SheetGestureContext = createContext<SheetGestureState | null>(null);
 const SheetDismissContext = createContext<(() => void) | null>(null);
+
+/** A nested drum keeps the whole drag, including outward pulls at its ends.
+ * Resolve priority in the native recognizers before the sheet can translate. */
+export function useSheetWheelGesture() {
+  const sheet = useContext(SheetGestureContext);
+  return useMemo(() => {
+    const wheel = Gesture.Native().disallowInterruption(true);
+    return sheet ? wheel.blocksExternalGesture(sheet.pan, sheet.scrollGesture) : wheel;
+  }, [sheet]);
+}
 
 /** Close action for buttons inside a sheet: animates the sheet out before `fallback` runs. */
 export function useSheetDismiss(fallback: () => void) {
@@ -96,14 +108,7 @@ export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
   const scrollRef = useRef<ScrollView>(null);
   useImperativeHandle(forwardedRef, () => scrollRef.current as ScrollView);
 
-  // A remounted list starts at the top, so the sheet must not keep the old offset.
-  const sheetScrollY = sheet?.scrollY;
-  useEffect(() => {
-    if (!sheetScrollY) return;
-    return () => {
-      sheetScrollY.value = 0;
-    };
-  }, [sheetScrollY]);
+  const { height, content } = useSheetScroll(props);
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -111,7 +116,7 @@ export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
         const y = event.nativeEvent.contentOffset.y;
         sheet.scrollY.value = y;
         // While the sheet is being dragged down, keep the content pinned to the top.
-        if (sheet.translateY.value > 0 && y > 0) {
+        if (sheet.touchingScroll.value && sheet.translateY.value > 0 && y > 0) {
           scrollRef.current?.scrollTo({ y: 0, animated: false });
         }
       }
@@ -141,6 +146,8 @@ export const SheetScrollView = forwardRef<ScrollView, ScrollViewProps>(function 
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
       {...props}
+      {...content}
+      scrollIndicatorInsets={height ? { ...props.scrollIndicatorInsets, top: height } : props.scrollIndicatorInsets}
       onLayout={handleLayout}
       bounces={sheet ? false : props.bounces}
       overScrollMode={sheet ? "never" : props.overScrollMode}
@@ -187,20 +194,12 @@ function SheetGrabber({ closeLabel, compactTitle, onClose }: { closeLabel?: stri
       </View>
     );
   }
-  // The close button shares the grabber row so the sheet spends no extra height on a header.
   return (
-    <View className="z-10 h-14 flex-row items-start justify-center pt-2.5">
-      {compactTitle}
+    <View className="h-14 items-center pt-1.5" pointerEvents="box-none">
+      <View pointerEvents="auto" style={StyleSheet.absoluteFill} />
+      <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
       <View className="h-[5px] w-10 rounded-full bg-white/25" accessible={false} />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={closeLabel}
-        onPress={onClose}
-        hitSlop={8}
-        className="absolute right-3 top-2 h-11 w-11 items-center justify-center rounded-full bg-white/10 active:bg-white/20"
-      >
-        <Ionicons name="close" size={22} color="#e4e4e7" />
-      </Pressable>
+      <SheetCloseButton label={closeLabel} onPress={onClose} placement="right" />
     </View>
   );
 }
@@ -247,6 +246,8 @@ function SheetBody({
   const translateY = useSharedValue(offscreen);
   const scrollY = useSharedValue(0);
   const touchingScroll = useSharedValue(false);
+  const chromeHeight = useSharedValue(0);
+  const setChromeHeight = useCallback((value: number) => { chromeHeight.value = value; }, [chromeHeight]);
   const scrollTop = useSharedValue(0);
   const scrollBottom = useSharedValue(0);
   const frameRef = useRef<View>(null);
@@ -350,7 +351,7 @@ function SheetBody({
         .failOffsetX([-16, 16])
         .simultaneousWithExternalGesture(scrollGesture)
         .onBegin((event) => {
-          touchingScroll.value = event.y >= scrollTop.value && event.y <= scrollBottom.value;
+          touchingScroll.value = event.y >= chromeHeight.value && event.y >= scrollTop.value && event.y <= scrollBottom.value;
         })
         .onStart(() => {
           dragAnchor.value = 0;
@@ -383,7 +384,7 @@ function SheetBody({
             translateY.value = withSpring(0, SETTLE_SPRING);
           }
         }),
-    [closing, dismissible, dragAnchor, interactive, scrollBottom, scrollTop, startedAtTop, isPresented, requestClose, scrollGesture, scrollY, touchingScroll, translateY],
+    [chromeHeight, closing, dismissible, dragAnchor, interactive, scrollBottom, scrollTop, startedAtTop, isPresented, requestClose, scrollGesture, scrollY, touchingScroll, translateY],
   );
   // A gesture object attaches to one detector, so the optional drag handle gets its own.
   const pan = useMemo(() => makePan(), [makePan]);
@@ -398,6 +399,7 @@ function SheetBody({
 
   const gestureState = useMemo(
     () => ({
+      pan,
       scrollGesture,
       scrollY,
       touchingScroll,
@@ -407,9 +409,10 @@ function SheetBody({
       translateY,
       handlePan: contentDraggable ? null : handlePan,
     }),
-    [contentDraggable, handlePan, scrollBottom, scrollGesture, scrollTop, scrollY, touchingScroll, translateY],
+    [contentDraggable, handlePan, pan, scrollBottom, scrollGesture, scrollTop, scrollY, touchingScroll, translateY],
   );
 
+  const grabber = <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />;
   const surface = (
     <Animated.View
       pointerEvents={interactive ? "auto" : "none"}
@@ -431,22 +434,23 @@ function SheetBody({
     >
       {/* Starts at the surface's top edge, so pan coordinates and measured scroll frames agree. */}
       <View ref={frameRef} collapsable={false} style={[styles.content, { flexGrow: size === "tall" ? 1 : 0 }]}>
-        {contentDraggable ? (
-          <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
-        ) : (
-          <GestureDetector gesture={pan}>
-            <View className="z-10">
-              <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />
-            </View>
-          </GestureDetector>
-        )}
-        <SheetDepthContext.Provider value={depth + 1}>
-          <SheetDismissContext.Provider value={requestClose}>
-            <SheetGestureContext.Provider value={gestureState}>
-              <View style={[styles.content, { flexGrow: size === "tall" ? 1 : 0 }]}>{children}</View>
-            </SheetGestureContext.Provider>
-          </SheetDismissContext.Provider>
-        </SheetDepthContext.Provider>
+        <SheetChrome
+          surface={surfaceColor}
+          offset={scrollY}
+          onHeight={setChromeHeight}
+          route={!!closeLabel}
+          grabber={contentDraggable ? grabber : (
+            <GestureDetector gesture={pan}><View>{grabber}</View></GestureDetector>
+          )}
+        >
+          <SheetDepthContext.Provider value={depth + 1}>
+            <SheetDismissContext.Provider value={requestClose}>
+              <SheetGestureContext.Provider value={gestureState}>
+                <View style={[styles.content, { flexGrow: size === "tall" ? 1 : 0 }]}>{children}</View>
+              </SheetGestureContext.Provider>
+            </SheetDismissContext.Provider>
+          </SheetDepthContext.Provider>
+        </SheetChrome>
       </View>
     </Animated.View>
   );
@@ -590,7 +594,7 @@ const styles = StyleSheet.create({
     minHeight: 0,
     borderTopLeftRadius: SHEET_CORNER_RADIUS,
     borderTopRightRadius: SHEET_CORNER_RADIUS,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 1,
     borderCurve: "continuous",
     borderColor: "rgba(255,255,255,0.12)",
   },

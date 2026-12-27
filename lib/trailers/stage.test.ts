@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTrailerStage, fewerSeats, firstPlayerPage, playerPages, standIn, type PlayerRequest } from "@/lib/trailers/stage";
+import { createTrailerStage, fewerSeats, firstPlayerPage, movePlayer, playerPages, standIn, type PlayerRequest } from "@/lib/trailers/stage";
 
 const request = (videoKey: string): PlayerRequest => ({
   videoKey,
@@ -79,4 +79,16 @@ test("players hear about a page's request once, and about its end", () => {
   stop();
   stage.set("movie:2", wanted);
   assert.equal(calls, 2);
+});
+
+test("a matching page moved to the front keeps its player even after a swap or memory warning", () => {
+  for (const seats of [[1, 0, 2], [1, null, 0]]) {
+    const count = seats.filter((seat) => seat !== null).length;
+    for (let from = 1; from <= 12; from++) {
+      const active = seats.indexOf(from % count);
+      const next = movePlayer(seats, from, 0, count);
+      assert.equal(next[active], 0);
+      assert.deepEqual(new Set(next), new Set(seats));
+    }
+  }
 });

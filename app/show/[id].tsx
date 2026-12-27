@@ -48,6 +48,8 @@ import { TrackingOptions } from "@/components/TrackingOptions";
 import { SheetHeader } from "@/components/SheetHeader";
 import { selectionFeedback } from "@/lib/feedback";
 import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
+import { WatchCheck } from "@/components/WatchCheck";
+import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
 import { ShowHeader } from "@/components/ShowHeader";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
@@ -4086,6 +4088,7 @@ export function ShowDetailScreen() {
     trackingStatusOptions.find((option) => option.value === activeTrackingStatusForMenu) ??
     trackingStatusOptions.find((option) => option.value === "plan_to_watch") ??
     trackingStatusOptions[0];
+  const hasSummaries = seasons.some((season) => season.episodes?.some((episode) => episode.overview?.trim()));
   const canMarkShowWatchedFromActionBar =
     show?.mediaType !== "movie" && seasons.length > 0 && !isShowFullyWatched;
   const globalFranchiseModeLabel =
@@ -4372,8 +4375,10 @@ export function ShowDetailScreen() {
   }, [isInWatchlist, loadWatchedKeysForSeason, seasons, show, watchedKeysLoad]);
 
   const cleanedShowTitle = cleanRichText(show?.title) || show?.title || "";
-  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, isDesktop ? 330 : 196, {
-    floating: isDesktop || !isOverlayDetailRoute,
+  const mobileOverlay = isOverlayDetailRoute && !isDesktop;
+  const titleThreshold = isDesktop ? 260 : 140 + (mobileOverlay ? TITLE_BAR_HEIGHT : 0);
+  const { compactTitle, onScroll: onDetailScroll } = useDetailTitle(cleanedShowTitle, titleThreshold, {
+    floating: !isOverlayDetailRoute,
   });
   const cleanedShowOverview =
     cleanRichText(show?.overview) || "No overview available yet.";
@@ -4410,10 +4415,11 @@ export function ShowDetailScreen() {
         detailPlacement="stacked"
         onClose={closeStatusEditor}
         closeLabel="Close tracking editor"
-      />
-      {trackingError ? (
-        <Text accessibilityRole="alert" className="mx-dialog-gutter mb-3 text-sm text-red-400">{trackingError}</Text>
-      ) : null}
+      >
+        {trackingError ? (
+          <Text accessibilityRole="alert" className="text-sm text-red-400">{trackingError}</Text>
+        ) : null}
+      </SheetHeader>
       {editorLoading ? (
         <View className="min-h-40 items-center justify-center"><BrandLoader /></View>
       ) : !canTrackShow ? (
@@ -4514,6 +4520,7 @@ export function ShowDetailScreen() {
           firstAired={show.firstAired}
           rating={show.rating}
           isDesktop={isDesktop}
+          mobileOverlay={mobileOverlay}
           actionSlot={
             canTrackShow ? (
               <ShowActionBar
@@ -4551,7 +4558,7 @@ export function ShowDetailScreen() {
 
         {/* Main Content */}
         <View
-          className={`${isDesktop ? "px-8 pt-6" : "-mt-6 rounded-t-[26px] bg-bg-base px-page-gutter pt-3"} pb-8`}
+          className={`${isDesktop ? "px-8 pt-6" : "bg-bg-base px-page-gutter pt-3"} pb-8`}
         >
           <View className={`mx-auto w-full ${isDesktop ? "max-w-4xl" : ""}`}>
           {/* Movie Watch & Library Actions - Above the fold, directly below hero */}
@@ -4590,16 +4597,12 @@ export function ShowDetailScreen() {
                     opacity: isMovieActionDisabled ? 0.5 : pressed ? 0.85 : 1,
                   })}
                 >
-                  <Ionicons
-                    name={isMovieWatched ? "checkmark-circle" : "checkmark-circle-outline"}
-                    size={18}
-                    color={isMovieWatched ? "#34d399" : "#d4d4d8"}
-                  />
+                  <WatchCheck checked={isMovieWatched} size={24} />
                   <Text
-                    className={`text-sm font-semibold ${
+                    className={`min-w-0 shrink text-center text-sm font-semibold ${
                       isMovieWatched ? "text-success" : "text-text-primary"
                     }`}
-                    numberOfLines={1}
+                    numberOfLines={2}
                   >
                     {isMovieWatched
                       ? `Watched${movieWatchCount && movieWatchCount > 1 ? ` (${movieWatchCount}x)` : ""}`
@@ -4638,10 +4641,10 @@ export function ShowDetailScreen() {
                       color={displayIsInWatchlist ? "#f4f4f5" : "#ef4444"}
                     />
                     <Text
-                      className={`text-sm font-semibold ${
+                      className={`min-w-0 shrink text-center text-sm font-semibold ${
                         displayIsInWatchlist ? "text-text-primary" : "text-primary"
                       }`}
-                      numberOfLines={1}
+                      numberOfLines={2}
                     >
                       {movieLibraryLabel}
                     </Text>
@@ -4977,34 +4980,53 @@ export function ShowDetailScreen() {
           {/* Seasons Section */}
           {seasons.length > 0 && (
             <View>
-              <View className="mb-4 flex-row flex-wrap items-center justify-between gap-3">
+              <View className="mb-4 flex-row flex-wrap items-center justify-between gap-2">
                 <Text
                   className="text-xl text-text-primary"
                   style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
                 >
                   Seasons
                 </Text>
-                {canMarkShowWatchedFromActionBar ? (
-                  <Pressable
-                    onPress={handleMarkShowWatched}
-                    disabled={!canTrackShow || isMarkingShow}
-                    accessibilityRole="button"
-                    accessibilityLabel="Mark all episodes watched"
-                    className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-bg-surface px-3 py-2"
-                    style={({ pressed }) => ({
-                      opacity: !canTrackShow || isMarkingShow ? 0.45 : pressed ? 0.84 : 1,
-                    })}
-                  >
-                    {isMarkingShow ? (
-                      <BrandLoader micro />
-                    ) : (
-                      <Ionicons name="checkmark-done-outline" size={15} color="#a1a1aa" />
-                    )}
-                    <Text className="text-[13px] font-semibold text-text-secondary">
-                      {isMarkingShow ? "Saving" : "Mark all watched"}
-                    </Text>
-                  </Pressable>
-                ) : null}
+                <View className="max-w-full flex-row flex-wrap items-center gap-2">
+                  {hasSummaries ? (
+                    <Pressable
+                      onPress={() => setShowSummaries((value) => !value)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Episode summaries"
+                      accessibilityState={{ selected: showSummaries }}
+                      {...(Platform.OS === "web" ? { "aria-pressed": showSummaries } : {})}
+                      className={`min-h-11 flex-row items-center gap-1.5 rounded-full border px-3 py-2 active:opacity-80 ${
+                        showSummaries ? "border-primary/45 bg-primary/[0.16]" : "border-white/[0.06] bg-bg-surface"
+                      }`}
+                    >
+                      <Ionicons name="reorder-three-outline" size={18} color={showSummaries ? "#f87171" : "#a1a1aa"} />
+                      <Text className={`text-[13px] font-semibold ${showSummaries ? "text-zinc-50" : "text-text-secondary"}`}>
+                        Summaries
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {canMarkShowWatchedFromActionBar ? (
+                    <Pressable
+                      onPress={handleMarkShowWatched}
+                      disabled={!canTrackShow || isMarkingShow}
+                      accessibilityRole="button"
+                      accessibilityLabel="Mark all episodes watched"
+                      className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-bg-surface px-3 py-2"
+                      style={({ pressed }) => ({
+                        opacity: !canTrackShow || isMarkingShow ? 0.45 : pressed ? 0.84 : 1,
+                      })}
+                    >
+                      {isMarkingShow ? (
+                        <BrandLoader micro />
+                      ) : (
+                        <Ionicons name="checkmark-done-outline" size={15} color="#a1a1aa" />
+                      )}
+                      <Text className="text-[13px] font-semibold text-text-secondary">
+                        {isMarkingShow ? "Saving" : width < 410 && hasSummaries ? "Mark all" : "Mark all watched"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
               <View className="gap-3">
                 {seasons.map((season) => {
@@ -5025,7 +5047,6 @@ export function ShowDetailScreen() {
                   return (
                     <SeasonAccordion
                       showSummaries={showSummaries}
-                      onToggleSummaries={() => setShowSummaries(value => !value)}
                       key={season.seasonNumber}
                       seasonNumber={season.seasonNumber}
                       name={season.name || ""}
@@ -5228,85 +5249,87 @@ export function ShowDetailScreen() {
           closeLabel="Close watch options"
         />
 
-        <View className="mx-dialog-gutter mb-4 mt-2 overflow-hidden rounded-[20px] bg-bg-elevated">
-          {watchActionTarget?.kind === "episode" && watchActionTarget.unwatchOnly ? (
-            isWatchActionRunning ? (
-              <View className="flex-row items-center justify-center gap-2 py-3.5">
-                <BrandLoader compact />
-                <Text className="font-semibold text-text-secondary">Processing...</Text>
-              </View>
-            ) : null
-          ) : (
-            <Pressable
-              disabled={isWatchActionRunning}
-              onPress={() => void handleWatchActionChoice("rewatch")}
-              className="min-h-14 justify-center px-4 py-3.5 active:bg-white/10"
-            >
-              {isWatchActionRunning ? (
-                <View className="flex-row items-center gap-2">
+        <SheetScrollView className="shrink">
+          <View className="mx-dialog-gutter mb-4 mt-2 overflow-hidden rounded-[20px] bg-bg-elevated">
+            {watchActionTarget?.kind === "episode" && watchActionTarget.unwatchOnly ? (
+              isWatchActionRunning ? (
+                <View className="flex-row items-center justify-center gap-2 py-3.5">
                   <BrandLoader compact />
                   <Text className="font-semibold text-text-secondary">Processing...</Text>
                 </View>
-              ) : (
-                <Text className="text-base font-medium text-text-primary">Rewatch</Text>
+              ) : null
+            ) : (
+              <Pressable
+                disabled={isWatchActionRunning}
+                onPress={() => void handleWatchActionChoice("rewatch")}
+                className="min-h-14 justify-center px-4 py-3.5 active:bg-white/10"
+              >
+                {isWatchActionRunning ? (
+                  <View className="flex-row items-center gap-2">
+                    <BrandLoader compact />
+                    <Text className="font-semibold text-text-secondary">Processing...</Text>
+                  </View>
+                ) : (
+                  <Text className="text-base font-medium text-text-primary">Rewatch</Text>
+                )}
+              </Pressable>
+            )}
+
+            <Pressable
+              disabled={isWatchActionRunning}
+              onPress={() => void handleWatchActionChoice("not_watched")}
+              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-white/10"
+            >
+              <Text className="text-base font-medium text-text-primary">
+                {watchActionTarget?.kind === "show" && show?.mediaType === "anime"
+                  ? "Mark title unwatched"
+                  : "Mark unwatched"}
+              </Text>
+              {(watchActionTarget?.kind === "show" || watchActionTarget?.kind === "season") && (
+                <>
+                  {watchActionTarget.kind === "show" && !!watchActionTarget.listingWatches?.length && (
+                    <Text className="mt-0.5 text-sm text-text-secondary">
+                      Also clears {watchActionTarget.listingWatches.length} watched from early listings.
+                    </Text>
+                  )}
+                  {protectedWatches.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
+                    <Text className="mt-0.5 text-sm text-text-secondary">Keeps protected early watches. You can undo them individually.</Text>
+                  )}
+                  {tracking?.progressAliases?.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
+                    <Text className="mt-0.5 text-sm text-text-secondary">Also removes saved marks for split episodes.</Text>
+                  )}
+                </>
               )}
             </Pressable>
-          )}
 
-          <Pressable
-            disabled={isWatchActionRunning}
-            onPress={() => void handleWatchActionChoice("not_watched")}
-            className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-white/10"
-          >
-            <Text className="text-base font-medium text-text-primary">
-              {watchActionTarget?.kind === "show" && show?.mediaType === "anime"
-                ? "Mark title unwatched"
-                : "Mark unwatched"}
-            </Text>
-            {(watchActionTarget?.kind === "show" || watchActionTarget?.kind === "season") && (
-              <>
-                {watchActionTarget.kind === "show" && !!watchActionTarget.listingWatches?.length && (
-                  <Text className="mt-0.5 text-sm text-text-secondary">
-                    Also clears {watchActionTarget.listingWatches.length} watched from early listings.
-                  </Text>
-                )}
-                {protectedWatches.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
-                  <Text className="mt-0.5 text-sm text-text-secondary">Keeps protected early watches. You can undo them individually.</Text>
-                )}
-                {tracking?.progressAliases?.some(s => watchActionTarget.kind === "show" || s.season === watchActionTarget.season.seasonNumber) && (
-                  <Text className="mt-0.5 text-sm text-text-secondary">Also removes saved marks for split episodes.</Text>
-                )}
-              </>
-            )}
-          </Pressable>
+            {watchActionTarget?.kind === "episode" && watchActionTarget.laterWatchedCount > 0 ? (
+              <Pressable
+                disabled={isWatchActionRunning}
+                onPress={() => void handleWatchActionChoice("not_watched_from")}
+                className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
+              >
+                <Text className="text-base font-medium text-red-400">
+                  Unwatch from here
+                </Text>
+                <Text className="mt-0.5 text-sm text-text-secondary">
+                  {`Also unwatches ${watchActionTarget.laterWatchedCount} later episode${watchActionTarget.laterWatchedCount === 1 ? "" : "s"}`}
+                </Text>
+              </Pressable>
+            ) : null}
 
-          {watchActionTarget?.kind === "episode" && watchActionTarget.laterWatchedCount > 0 ? (
-            <Pressable
-              disabled={isWatchActionRunning}
-              onPress={() => void handleWatchActionChoice("not_watched_from")}
-              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
-            >
-              <Text className="text-base font-medium text-red-400">
-                Unwatch from here
-              </Text>
-              <Text className="mt-0.5 text-sm text-text-secondary">
-                {`Also unwatches ${watchActionTarget.laterWatchedCount} later episode${watchActionTarget.laterWatchedCount === 1 ? "" : "s"}`}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {watchActionTarget?.kind === "show" && canClearRelatedAnimeWatched ? (
-            <Pressable
-              disabled={isWatchActionRunning}
-              onPress={() => void handleWatchActionChoice("not_watched_related")}
-              className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
-            >
-              <Text className="text-base font-medium text-red-400">
-                Mark franchise unwatched
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
+            {watchActionTarget?.kind === "show" && canClearRelatedAnimeWatched ? (
+              <Pressable
+                disabled={isWatchActionRunning}
+                onPress={() => void handleWatchActionChoice("not_watched_related")}
+                className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-primary/15"
+              >
+                <Text className="text-base font-medium text-red-400">
+                  Mark franchise unwatched
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </SheetScrollView>
       </Sheet>
 
       <Sheet visible={isFranchiseSettingsModalVisible} onClose={() => setIsFranchiseSettingsModalVisible(false)} label="Franchise settings" dismissible={!isUpdatingAnimeSettings}>
@@ -5318,7 +5341,7 @@ export function ShowDetailScreen() {
           closeLabel="Close franchise settings"
         />
 
-        <View className="gap-2 p-dialog-gutter">
+        <SheetScrollView className="shrink" contentContainerClassName="gap-2 p-dialog-gutter">
           <Pressable
             disabled={isUpdatingAnimeSettings}
             onPress={() => {
@@ -5453,7 +5476,7 @@ export function ShowDetailScreen() {
           >
             <Text className="text-sm font-semibold text-text-primary">Done</Text>
           </Pressable>
-        </View>
+        </SheetScrollView>
       </Sheet>
 
       {trackingSheet}

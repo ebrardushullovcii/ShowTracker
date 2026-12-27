@@ -1,7 +1,14 @@
+import { CheckGlyph } from "./CheckGlyph";
+import { FilterCheckbox } from "./FilterCheckbox";
+import { RatingFilterPicker } from "./RatingFilterPicker";
+import { YearWheelPicker } from "./YearWheelPicker";
+import type { YearWheelHandle } from "./YearWheel";
+import { ratingLabel, spokenRating, type RatingFilter, type RatingMode } from "@/lib/filters/rating";
+import { selectionFeedback } from "@/lib/feedback";
 import { DisclosureChevron } from "@/components/DisclosureChevron";
 import { selectionKeys } from "@/lib/selection-keys";
 import { SelectionFill } from "@/components/SelectionFill";
-import { Children, useEffect, useState, type ReactNode } from "react";
+import { Children, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ClearFilterChip, DropdownFilterChip } from "@/components/FilterBar";
@@ -12,23 +19,23 @@ import { SheetHeader } from "@/components/SheetHeader";
 export type FilterOption = { value: string; label: string; count?: number };
 
 type FilterControlsProps = {
-  onSheetVisibilityChange?: (visible: boolean) => void;
   statuses?: FilterOption[];
-  selectedStatus?: string;
-  onSelectStatus?: (value: string) => void;
+  selectedStatuses?: string[];
+  onToggleStatus?: (value: string) => void;
+  onClearStatuses?: () => void;
+  /** Search has one provider release status. Library has multiple tracking statuses. */
+  singleStatus?: boolean;
   genres: FilterOption[];
   selectedGenres: string[];
   onToggleGenre: (value: string) => void;
   onClearGenres: () => void;
-  years: FilterOption[];
   selectedYear: string;
   onSelectYear: (value: string) => void;
-  ratings: FilterOption[];
-  selectedRating: string;
-  onSelectRating: (value: string) => void;
+  selectedRating: RatingFilter;
+  onSelectRating: (value: RatingFilter) => void;
   hasActiveFilters: boolean;
   onClearAll: () => void;
-  /** Shown on the genre sheet's done button, for example "24 titles". */
+  /** Shown on the sheet's done button, for example "24 titles". */
   resultLabel?: string;
   heading?: string;
   search?: SearchInputProps;
@@ -45,18 +52,17 @@ function genreChipLabel(genres: FilterOption[], selected: string[]) {
 
 /** One filter sheet for compact layouts, with an optional trailing search action. */
 export function FilterControls({
-  onSheetVisibilityChange,
-  statuses,
-  selectedStatus,
-  onSelectStatus,
+  statuses = [],
+  selectedStatuses = [],
+  onToggleStatus,
+  onClearStatuses,
+  singleStatus,
   genres,
   selectedGenres,
   onToggleGenre,
   onClearGenres,
-  years,
   selectedYear,
   onSelectYear,
-  ratings,
   selectedRating,
   onSelectRating,
   hasActiveFilters,
@@ -70,63 +76,77 @@ export function FilterControls({
   const [openSheet, setOpenSheet] = useState<OpenSheet>(null);
   const { width, fontScale } = useWindowDimensions();
   const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (!visible || !onSheetVisibilityChange) return;
-    onSheetVisibilityChange(true);
-    return () => onSheetVisibilityChange(false);
-  }, [visible, onSheetVisibilityChange]);
-
+  const wheel = useRef<YearWheelHandle>(null);
+  const [wheelKey, setWheelKey] = useState(0);
+  const [yearPreview, setYearPreview] = useState<string | null>(null);
+  const [nextMode, setNextMode] = useState<RatingMode>("above");
   const close = () => {
+    wheel.current?.finish();
     setVisible(false);
     setOpenSheet(null);
+    setYearPreview(null);
+    setWheelKey((key) => key + 1);
   };
-  const yearLabel = years.find((option) => option.value === selectedYear)?.label ?? selectedYear;
-
-  const statusLabel = selectedStatus ? statuses?.find((o) => o.value === selectedStatus)?.label : undefined;
+  const reset = () => {
+    wheel.current?.finish();
+    setWheelKey((key) => key + 1);
+    setYearPreview(null);
+    setNextMode("above");
+    onClearAll();
+  };
+  const statusLabel = selectedStatuses.length > 2
+    ? selectedStatuses.length + " selected"
+    : selectedStatuses.map((value) => statuses.find((option) => option.value === value)?.label).join(", ");
   const sections = [
+    { key: "status", title: "Status", label: statusLabel, hidden: !statuses.length },
     {
-      key: "status",
-      title: "Status",
-      options: statuses ?? [],
-      value: selectedStatus ?? "",
-      label: statusLabel,
-      select: onSelectStatus,
-    },
-    {
-      key: "genres",
-      title: "Genre",
-      options: genres,
-      value: "",
+      key: "genres", title: "Genre", hidden: !genres.length,
       label: selectedGenres.map((value) => genres.find((g) => g.value === value)?.label ?? value).join(", "),
-      select: onToggleGenre,
     },
-    { key: "year", title: "Year", options: years, value: selectedYear, label: yearLabel, select: onSelectYear },
-    {
-      key: "rating",
-      title: "Rating",
-      options: ratings,
-      value: selectedRating,
-      label: selectedRating && selectedRating + "+",
-      select: onSelectRating,
-    },
+    { key: "year", title: "Year", label: selectedYear },
+    { key: "rating", title: "Rating", label: selectedRating ? ratingLabel(selectedRating) : "" },
   ] as const;
-  const activeLabels = sections.filter((section) => section.label).map((section) => section.label);
-  const activeCount =
-    selectedGenres.length + Number(!!selectedStatus) + Number(!!selectedYear) + Number(!!selectedRating);
-  if (search || width < 720 || statuses?.length || heading) {
-    const defaultSection =
-      sections.find((section) => section.label) ?? sections.find((section) => section.options.length);
+  const available = sections.filter((section) => !("hidden" in section && section.hidden));
+  const active = sections.filter((section) => section.label);
+  const activeLabels = active.map((section) => section.label);
+  const spoken = active.map((section) => section.key === "rating" ? spokenRating(selectedRating) : section.label).join(", ");
+  const activeCount = selectedGenres.length + Number(!!statusLabel) + Number(!!selectedYear) + Number(!!selectedRating);
+  const selectRating = (filter: RatingFilter) => {
+    setNextMode("above");
+    onSelectRating(filter);
+  };
+  const ratingPicker = (
+    <RatingFilterPicker
+      value={selectedRating}
+      mode={selectedRating?.mode ?? nextMode}
+      onModeChange={(mode) => {
+        if (selectedRating) onSelectRating({ ...selectedRating, mode });
+        else setNextMode(mode);
+      }}
+      onChange={selectRating}
+    />
+  );
+  const yearPicker = (desktop: boolean) => (
+    <YearWheelPicker
+      key={wheelKey}
+      ref={wheel}
+      desktop={desktop}
+      value={selectedYear}
+      onPreview={setYearPreview}
+      onChange={onSelectYear}
+      onDone={close}
+    />
+  );
+  if (search || width < 720 || statuses.length || heading) {
     const open = () => {
       Keyboard.dismiss();
-      setOpenSheet(
-        defaultSection?.key === "genres" && !selectedGenres.length ? null : (defaultSection?.key ?? null)
-      );
+      setOpenSheet(active[0]?.key ?? (statuses.length ? "status" : null));
       setVisible(true);
     };
     const filterButton = (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={hasActiveFilters ? "Filters, " + activeLabels.join(", ") : "Filters"}
+        accessibilityLabel={hasActiveFilters ? "Filters, " + spoken : "Filters"}
         aria-expanded={visible}
         accessibilityState={{ expanded: visible }}
         onPress={open}
@@ -168,6 +188,7 @@ export function FilterControls({
             <Pressable
               onPress={open}
               accessibilityRole="button"
+              accessibilityLabel={spoken}
               className="min-h-11 min-w-0 flex-1 justify-center active:opacity-70"
             >
               <Text className="text-sm font-semibold text-red-300" numberOfLines={2}>
@@ -177,7 +198,7 @@ export function FilterControls({
                 ) : null}
               </Text>
             </Pressable>
-            <ClearFilterChip label="Clear" onPress={onClearAll} />
+            <ClearFilterChip label="Clear" onPress={reset} />
           </View>
         ) : null}
         <Sheet visible={visible} onClose={close} size="tall" label="Filters">
@@ -186,90 +207,92 @@ export function FilterControls({
             onClose={close}
             closeLabel="Close filters"
             actionLabel={hasActiveFilters ? "Reset" : undefined}
-            onAction={onClearAll}
+            onAction={reset}
           />
           <SheetScrollView className="flex-1" contentContainerClassName="p-dialog-gutter">
             <View className="overflow-hidden rounded-[20px] bg-bg-base">
-              {sections
-                .filter((section) => section.options.length > 0)
-                .map((section, index) => {
-                  const expanded = openSheet === section.key;
-                  const multi = section.key === "genres";
-                  const columns =
-                    section.key === "year"
-                      ? width < 360 || fontScale > 1.2
-                        ? 3
-                        : 4
-                      : width < 360 || fontScale > 1.25
-                        ? 1
-                        : 2;
-                  return (
-                    <View key={section.key} className={index ? "border-t border-white/10" : ""}>
+              {available.map((section, index) => {
+                const expanded = openSheet === section.key;
+                const status = section.key === "status";
+                const canClearStatus = status && !!statusLabel && !!onClearStatuses;
+                const summary = expanded && section.key === "year" ? yearPreview ?? selectedYear : section.label;
+                return (
+                  <View key={section.key} className={index ? "border-t border-white/10" : ""}>
+                    <View className="relative">
                       <Pressable
                         accessibilityRole="button"
                         aria-expanded={expanded}
                         accessibilityState={{ expanded }}
-                        onPress={() => setOpenSheet(expanded ? null : section.key)}
+                        onPress={() => {
+                          if (openSheet === "year") {
+                            wheel.current?.finish();
+                            setYearPreview(null);
+                          }
+                          setOpenSheet(expanded ? null : section.key);
+                        }}
                         className="min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-white/5"
                       >
                         <Text className="text-base font-semibold text-white">{section.title}</Text>
                         <Text numberOfLines={1} className="flex-1 text-right text-sm text-text-secondary">
-                          {expanded ? "" : section.label || "Any"}
+                          {expanded && section.key === "genres" && summary ? "" : summary || "Any"}
                         </Text>
+                        {canClearStatus ? <View className="w-11" /> : null}
                         <DisclosureChevron expanded={expanded} />
                       </Pressable>
-                      {expanded && section.key === "status" ? (
-                        <View className="pb-2">
-                          {section.options.map((option) => {
-                            const selected = section.value === option.value;
-                            return (
-                              <Pressable
-                                key={option.value}
-                                accessibilityRole="radio"
-                                {...selectionKeys}
-                                accessibilityLabel={option.label}
-                                aria-checked={selected}
-                                accessibilityState={{ checked: selected }}
-                                onPress={() => section.select?.(selected ? "" : option.value)}
-                                className={`min-h-12 flex-row items-center gap-3 px-4 active:bg-white/10 ${selected ? "bg-primary/15" : "border-t border-white/5"}`}
-                              >
-                                <Text className="flex-1 text-[15px] font-medium text-zinc-100">
-                                  {option.label}
-                                </Text>
-                                {option.count != null ? (
-                                  <Text className="text-sm text-text-secondary">{option.count}</Text>
-                                ) : null}
-                                <View className="w-5">
-                                  {selected ? <Ionicons name="checkmark" size={20} color="#f87171" /> : null}
-                                </View>
-                              </Pressable>
-                            );
-                          })}
-                        </View>
-                      ) : expanded ? (
-                        <View className="px-3 pb-3">
-                          <TileGrid columns={columns}>
-                            {section.options.map((option) => {
-                              const selected = multi
-                                ? selectedGenres.includes(option.value)
-                                : section.value === option.value;
-                              return (
-                                <OptionTile
-                                  key={option.value}
-                                  label={option.label}
-                                  selected={selected}
-                                  multi={multi}
-                                  centered={section.key === "year"}
-                                  onPress={() => section.select?.(!multi && selected ? "" : option.value)}
-                                />
-                              );
-                            })}
-                          </TileGrid>
-                        </View>
+                      {canClearStatus ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear status"
+                          onPress={onClearStatuses}
+                          className="absolute inset-y-0 right-12 min-h-11 w-11 items-center justify-center"
+                        >
+                          <Text className="text-sm font-semibold text-red-400">Clear</Text>
+                        </Pressable>
                       ) : null}
                     </View>
-                  );
-                })}
+                    {expanded && status ? (
+                      <View className="pb-2">
+                        {statuses.map(({ value, label, count }) => {
+                          const checked = selectedStatuses.includes(value);
+                          return (
+                            <Pressable
+                              key={value}
+                              accessibilityRole={singleStatus ? "radio" : "checkbox"}
+                              {...selectionKeys}
+                              accessibilityLabel={count == null ? label : label + ", " + count + (count === 1 ? " title" : " titles")}
+                              aria-checked={checked}
+                              accessibilityState={{ checked }}
+                              onPress={() => {
+                                selectionFeedback();
+                                onToggleStatus?.(value);
+                              }}
+                              className={`min-h-12 flex-row items-center gap-2.5 border-t border-white/[0.06] px-4 active:bg-white/10 ${checked ? "bg-primary/[0.12]" : ""}`}
+                              style={{ opacity: count === 0 && !checked ? 0.65 : 1 }}
+                            >
+                              <FilterCheckbox checked={checked} single={singleStatus} />
+                              <Text className={`flex-1 text-[15px] font-medium ${checked ? "text-zinc-50" : "text-zinc-300"}`}>{label}</Text>
+                              {count != null ? <Text className="text-right text-[13px] tabular-nums text-zinc-400">{count}</Text> : null}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : expanded && section.key === "genres" ? (
+                      <View className="px-3 pb-3">
+                        <TileGrid columns={width < 360 || fontScale > 1.25 ? 1 : 2}>
+                          {genres.map((option) => (
+                            <OptionTile key={option.value} label={option.label}
+                              selected={selectedGenres.includes(option.value)} onPress={() => onToggleGenre(option.value)} />
+                          ))}
+                        </TileGrid>
+                      </View>
+                    ) : expanded && section.key === "year" ? (
+                      <View className="pb-3">{yearPicker(false)}</View>
+                    ) : expanded && section.key === "rating" ? (
+                      <View className="px-4 pb-3">{ratingPicker}</View>
+                    ) : null}
+                  </View>
+                );
+              })}
             </View>
           </SheetScrollView>
           <View className="p-dialog-gutter">
@@ -303,27 +326,24 @@ export function FilterControls({
             clearAccessibilityLabel="Clear genre filter"
           />
         ) : null}
-        {years.length > 0 ? (
-          <DropdownFilterChip
-            label={selectedYear ? yearLabel : "Year"}
-            active={Boolean(selectedYear)}
-            open={openSheet === "year"}
-            onPress={() => setOpenSheet("year")}
-            onClear={() => onSelectYear("")}
-            clearAccessibilityLabel="Clear year filter"
-          />
-        ) : null}
-        {ratings.length > 0 ? (
-          <DropdownFilterChip
-            label={selectedRating ? `★ ${selectedRating}+` : "Rating"}
-            active={Boolean(selectedRating)}
-            open={openSheet === "rating"}
-            onPress={() => setOpenSheet("rating")}
-            onClear={() => onSelectRating("")}
-            clearAccessibilityLabel="Clear rating filter"
-          />
-        ) : null}
-        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={onClearAll} /> : null}
+        <DropdownFilterChip
+          label={selectedYear || "Year"}
+          active={Boolean(selectedYear)}
+          open={openSheet === "year"}
+          onPress={() => setOpenSheet("year")}
+          onClear={() => onSelectYear("")}
+          clearAccessibilityLabel="Clear year filter"
+        />
+        <DropdownFilterChip
+          label={selectedRating ? ratingLabel(selectedRating) : "Rating"}
+          accessibilityLabel={selectedRating ? spokenRating(selectedRating) : "Rating"}
+          active={Boolean(selectedRating)}
+          open={openSheet === "rating"}
+          onPress={() => setOpenSheet("rating")}
+          onClear={() => selectRating(null)}
+          clearAccessibilityLabel="Clear rating filter"
+        />
+        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={reset} /> : null}
       </View>
 
       <Sheet visible={openSheet === "genres"} onClose={close} label="Genres">
@@ -340,7 +360,6 @@ export function FilterControls({
                 key={option.value}
                 label={option.label}
                 selected={selectedGenres.includes(option.value)}
-                multi
                 onPress={() => onToggleGenre(option.value)}
               />
             ))}
@@ -368,58 +387,14 @@ export function FilterControls({
         </View>
       </Sheet>
 
-      <Sheet visible={openSheet === "year"} onClose={close} label="Release year">
-        <SheetHeader title="Release year" actionLabel="Done" onAction={close} />
-        <SheetScrollView className="shrink" contentContainerClassName="gap-2 p-dialog-gutter">
-          <OptionTile
-            label="Any year"
-            selected={!selectedYear}
-            onPress={() => {
-              onSelectYear("");
-              close();
-            }}
-          />
-          <TileGrid columns={4}>
-            {years.map((option) => (
-              <OptionTile
-                key={option.value}
-                label={option.label}
-                selected={selectedYear === option.value}
-                onPress={() => {
-                  onSelectYear(option.value);
-                  close();
-                }}
-                centered
-              />
-            ))}
-          </TileGrid>
-        </SheetScrollView>
+      <Sheet visible={openSheet === "year"} onClose={close} label="Release year" maxWidth={360}>
+        <SheetHeader title="Release year" detail={(yearPreview ?? selectedYear) || "Any"} actionLabel="Done" onAction={close} />
+        <View className="pb-dialog-gutter">{yearPicker(true)}</View>
       </Sheet>
 
-      <Sheet visible={openSheet === "rating"} onClose={close} label="Minimum rating">
-        <SheetHeader title="Minimum rating" actionLabel="Done" onAction={close} />
-        <SheetScrollView className="shrink" contentContainerClassName="gap-2 p-dialog-gutter">
-          <OptionTile
-            label="Any rating"
-            selected={!selectedRating}
-            onPress={() => {
-              onSelectRating("");
-              close();
-            }}
-          />
-          {ratings.map((option) => (
-            <OptionTile
-              key={option.value}
-              label={`${option.value}+`}
-              icon="star"
-              selected={selectedRating === option.value}
-              onPress={() => {
-                onSelectRating(option.value);
-                close();
-              }}
-            />
-          ))}
-        </SheetScrollView>
+      <Sheet visible={openSheet === "rating"} onClose={close} label="Rating" maxWidth={420}>
+        <SheetHeader title="Rating" actionLabel="Done" onAction={close} />
+        <View className="px-dialog-gutter pb-dialog-gutter">{ratingPicker}</View>
       </Sheet>
     </View>
   );
@@ -429,32 +404,23 @@ function OptionTile({
   label,
   selected,
   onPress,
-  multi = false,
-  centered = false,
-  icon,
 }: {
   label: string;
   selected: boolean;
   onPress: () => void;
-  multi?: boolean;
-  centered?: boolean;
-  icon?: keyof typeof Ionicons.glyphMap;
 }) {
   return (
     <Pressable
-      accessibilityRole={multi ? "checkbox" : "radio"}
+      accessibilityRole="checkbox"
       {...selectionKeys}
       aria-checked={selected}
       accessibilityState={{ checked: selected }}
       accessibilityLabel={label}
       onPress={onPress}
-      className={`min-h-12 flex-row items-center gap-1 rounded-[14px] px-2.5 py-2 active:opacity-70 ${
-        centered ? "justify-center" : "justify-between"
-      } ${selected ? "" : "bg-white/[0.07]"}`}
+      className={`min-h-12 flex-row items-center justify-between gap-1 rounded-[14px] px-2.5 py-2 active:opacity-70 ${selected ? "" : "bg-white/[0.07]"}`}
     >
       {selected ? <SelectionFill radius={14} /> : null}
       <View className="min-w-0 shrink flex-row items-center gap-1.5">
-        {icon ? <Ionicons name={icon} size={15} color="#fbbf24" /> : null}
         <Text
           numberOfLines={2}
           className={`shrink text-[14px] ${selected ? "font-semibold text-white" : "font-medium text-zinc-200"}`}
@@ -462,7 +428,7 @@ function OptionTile({
           {label}
         </Text>
       </View>
-      {selected && !centered ? <Ionicons name="checkmark-circle" size={19} color="#fff" /> : null}
+      {selected ? <CheckGlyph color="#fff" /> : null}
     </Pressable>
   );
 }

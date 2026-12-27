@@ -29,8 +29,11 @@ export type TrailerReturn = {
   airs?: string;
 };
 
+export type TrailerType = "movie" | "tv" | "anime";
+
 /** A title on its way into the feed. `ready` is set when its trailer is already known. */
 export type TrailerCandidate = {
+  mediaBucket?: TrailerType;
   show: NormalizedShow;
   reason?: TrailerReason;
   ready?: TrailerFeedItem;
@@ -40,6 +43,7 @@ export type TrailerCandidate = {
 
 /** One page of the feed: a title and its playable videos, best first. */
 export type TrailerFeedItem = {
+  mediaBucket?: TrailerType;
   /** `movie:123` or `tv:456`, the same key the tracked-library maps use. */
   key: string;
   routeId: string;

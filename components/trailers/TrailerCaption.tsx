@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
+import { trailerBucket } from "@/lib/trailers/filter";
 import { releaseLabel } from "@/lib/trailers/layout";
 import type { TrailerFeedItem, TrailerReason, TrailerReturn } from "@/lib/trailers/types";
 
@@ -47,8 +48,9 @@ export function TrailerCaption({
   const maxHeight = wide ? 92 : 84;
   const logoWidth = logo ? Math.min(maxWidth, maxHeight * logo.aspect) : 0;
 
+  const kind = { movie: "Movie", tv: "Series", anime: "Anime" }[trailerBucket(item)];
   const meta = [
-    returning ? (returning.season ? `Season ${returning.season}` : null) : show.mediaType === "movie" ? "Movie" : "Series",
+    returning ? (returning.season ? `Season ${returning.season}` : null) : kind,
     returning
       ? releaseLabel(returning.airs, Date.now(), "returning")
       : releaseLabel(show.firstAired, Date.now(), show.mediaType === "movie" ? "movie" : "tv"),
