@@ -1,6 +1,7 @@
 import { fromTmdb } from "../recommendations/fetchers";
 import type { SourceCandidate } from "../recommendations/session";
 import { pickTrailerArt, type TrailerImageSource } from "../trailers/art";
+import { detailsBucket, matchesType, showBucket, trailerBucket } from "../trailers/filter";
 import { rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
 import { freshVideos, returningSeason, whatReturns, type ReturningRow, type SeasonFacts } from "../trailers/returning";
 import {
@@ -9,6 +10,7 @@ import {
   type TrailerFeedItem,
   type TrailerMediaType,
   type TrailerScope,
+  type TrailerType,
   type TrailerVideo,
 } from "../trailers/types";
 import { getCached, setCached } from "./cache";
@@ -34,6 +36,7 @@ const NEVER_A_TRAILER_GENRES = [10763, 10764, 10766, 10767];
 
 type FreshList = {
   mediaType: TrailerMediaType;
+  anime?: boolean;
   path: string;
   params?: () => Record<string, string | number>;
   /** Released no longer ago than this. Trending lists carry decades-old series. */
@@ -70,13 +73,17 @@ const FRESH_LISTS: Record<TrailerScope, FreshList[]> = {
     },
     { mediaType: "tv", path: "/discover/tv", params: series(1, 300) },
     ...TRENDING,
-    { mediaType: "tv", path: "/discover/tv", params: series(1, 300, ANIME) },
+    { mediaType: "tv", path: "/discover/tv", anime: true, params: series(1, 300, ANIME) },
   ],
   out: [
     ...TRENDING,
     { mediaType: "movie", path: "/movie/now_playing", maxAgeDays: 200 },
     { mediaType: "tv", path: "/discover/tv", params: series(-180, 0), maxAgeDays: 180 },
-    { mediaType: "tv", path: "/discover/tv", params: series(-120, 0, ANIME), maxAgeDays: 120 },
+    { mediaType: "tv", path: "/discover/tv", anime: true, params: series(-120, 0, ANIME), maxAgeDays: 120 },
+    {
+      mediaType: "tv", path: "/discover/tv", anime: true,
+      params: () => ({ ...ANIME, "first_air_date.lte": isoDay(0), sort_by: "popularity.desc" }),
+    },
   ],
 };
 
@@ -87,10 +94,12 @@ const FRESH_LISTS: Record<TrailerScope, FreshList[]> = {
 export async function loadFreshTitles(
   scope: TrailerScope,
   page: number,
-  refresh?: AbortSignal
+  refresh?: AbortSignal,
+  types: readonly TrailerType[] = []
 ): Promise<{ lists: SourceCandidate[][]; hasMore: boolean }> {
+  const lists = FRESH_LISTS[scope].filter((list) => matchesType(types, list.anime ? "anime" : list.mediaType));
   const settled = await Promise.allSettled(
-    FRESH_LISTS[scope].map(async ({ mediaType, path, params, maxAgeDays }) => {
+    lists.map(async ({ mediaType, path, params, maxAgeDays }) => {
       const { candidates, hasMore } = await getTmdbCandidateList(mediaType, path, {
         ...params?.(),
         page,
@@ -106,7 +115,10 @@ export async function loadFreshTitles(
           trailerScope(show.firstAired, Date.now()) === scope &&
           !signals.genreIds.some((genre) => NEVER_A_TRAILER_GENRES.includes(genre))
       );
-      return { fresh: fresh.map(fromTmdb), hasMore };
+      return {
+        fresh: fresh.map(fromTmdb).filter(({ show, signals }) => matchesType(types, showBucket(show, signals.japaneseAnimation))),
+        hasMore,
+      };
     })
   );
   const loaded = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
@@ -203,16 +215,23 @@ async function embeddableVideos(videos: TrailerVideo[], signal?: AbortSignal): P
 }
 
 /** Looks up a title's trailers. Resolves to null when there is nothing to play. */
-export async function resolveTrailer(show: NormalizedShow, signal?: AbortSignal): Promise<TrailerFeedItem | null> {
+export async function resolveTrailer(
+  show: NormalizedShow,
+  signal?: AbortSignal,
+  bucket?: TrailerType,
+  types: readonly TrailerType[] = []
+): Promise<TrailerFeedItem | null> {
   const key = trailerTitleKey(show);
   if (!key || typeof show.tmdbId !== "number") return null;
   const mediaType = show.mediaType as TrailerMediaType;
 
   const cacheKey = `tmdb-trailer:${key}`;
   const cached = getCached<TrailerFeedItem | "none">(cacheKey);
-  if (cached) return cached === "none" ? null : cached;
+  if (cached) return cached === "none" || !matchesType(types, trailerBucket(cached)) ? null : cached;
 
   const { details, videos: ranked } = await loadTrailerVideos(mediaType, show.tmdbId, signal);
+  const mediaBucket = detailsBucket(show, details, bucket);
+  if (!matchesType(types, mediaBucket) || signal?.aborted) return null;
   const videos = await embeddableVideos(ranked, signal);
   if (signal?.aborted) return null;
   if (!videos.length) {
@@ -223,6 +242,7 @@ export async function resolveTrailer(show: NormalizedShow, signal?: AbortSignal)
   const runtime = mediaType === "movie" ? details.runtime : details.episode_run_time?.[0];
   const item: TrailerFeedItem = {
     key,
+    mediaBucket,
     routeId: `tmdb:${mediaType}:${show.tmdbId}`,
     show: {
       ...show,
@@ -296,8 +316,9 @@ export async function loadReturningSoon(): Promise<ReadonlySet<number>> {
  */
 export async function loadReturningTrailer(
   row: ReturningRow,
-  options?: { cache?: boolean }
-): Promise<TrailerFeedItem | null> {
+  options?: { cache?: boolean; signal?: AbortSignal },
+  types: readonly TrailerType[] = []
+): Promise<TrailerFeedItem | null | undefined> {
   const id = row.tmdbId;
   if (id === null) return null;
   const now = Date.now();
@@ -306,6 +327,8 @@ export async function loadReturningTrailer(
     include_image_language: "en,null",
     language: "en-US",
   }, options);
+  const mediaBucket = detailsBucket(row, details);
+  if (!matchesType(types, mediaBucket) || options?.signal?.aborted) return undefined;
   const returns = whatReturns(details, row.watchedEpisodesCount, now);
   if (!returns) return null;
 
@@ -315,10 +338,12 @@ export async function loadReturningTrailer(
     const listed = await requestTmdb<TmdbVideosPayload>(`/tv/${id}/season/${season.number}/videos`, {
       include_video_language: [...languages, "null"].join(","),
     }, options);
-    const videos = await embeddableVideos(rankTrailerVideos(freshVideos(listed.results, now), languages, { strict: true }));
+    const videos = await embeddableVideos(rankTrailerVideos(freshVideos(listed.results, now), languages, { strict: true }), options?.signal);
+    if (options?.signal?.aborted) return undefined;
     if (!videos.length) continue;
     return {
       key: `tv:${id}`,
+      mediaBucket,
       routeId: `tmdb:tv:${id}`,
       show: normalizeTmdbShowDetails("tv", details),
       videos,

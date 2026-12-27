@@ -1,5 +1,5 @@
 import type { NormalizedShow } from "../api/types";
-import { trailerTitleKey, type TrailerCandidate, type TrailerFeedItem } from "./types";
+import { trailerTitleKey, type TrailerCandidate, type TrailerFeedItem, type TrailerType } from "./types";
 
 /**
  * Where the feed's candidate titles come from.
@@ -15,7 +15,11 @@ export type TrailerCandidateSource = {
 };
 
 /** Finds a title's trailers. Resolves to null when it has no usable video. */
-export type TrailerResolver = (show: NormalizedShow, signal?: AbortSignal) => Promise<TrailerFeedItem | null>;
+export type TrailerResolver = (
+  show: NormalizedShow,
+  signal?: AbortSignal,
+  bucket?: TrailerType
+) => Promise<TrailerFeedItem | null>;
 
 export type TrailerFeedOptions = {
   source: TrailerCandidateSource;
@@ -284,9 +288,9 @@ export class TrailerFeed {
     this.emit();
   }
 
-  private async lookUp({ show, reason, ready }: TrailerCandidate) {
+  private async lookUp({ show, reason, ready, mediaBucket }: TrailerCandidate) {
     if (ready) return ready;
-    const item = await this.resolve(show).catch(() => null);
+    const item = await this.resolve(show, undefined, mediaBucket).catch(() => null);
     return item && reason ? { ...item, reason } : item;
   }
 

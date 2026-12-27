@@ -143,7 +143,8 @@ export function createReturningShows(options: {
   seen: ReadonlySet<string>;
   today: number;
   loadAhead: () => Promise<ReadonlySet<number>>;
-  load: (row: ReturningRow) => Promise<TrailerFeedItem | null>;
+  /** Undefined means filtered out, so a later visit can still check for a trailer. */
+  load: (row: ReturningRow) => Promise<TrailerFeedItem | null | undefined>;
   remember: (memo: ReturningMemo) => void;
 }): ReturningShows {
   const { memo, seen, today, load, remember } = options;
@@ -156,6 +157,7 @@ export function createReturningShows(options: {
     looked.add(row.tmdbId!);
     try {
       const item = await load(row);
+      if (item === undefined) return;
       if (item) ready.push(item);
       memo.set(row.tmdbId!, { day: today, hit: !!item });
     } catch {

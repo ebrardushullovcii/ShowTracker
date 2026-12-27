@@ -234,7 +234,7 @@ export function FilterControls({
                       >
                         <Text className="text-base font-semibold text-white">{section.title}</Text>
                         <Text numberOfLines={1} className="flex-1 text-right text-sm text-text-secondary">
-                          {expanded && section.key === "genres" ? "" : summary || "Any"}
+                          {expanded && section.key === "genres" && summary ? "" : summary || "Any"}
                         </Text>
                         {canClearStatus ? <View className="w-11" /> : null}
                         <DisclosureChevron expanded={expanded} />

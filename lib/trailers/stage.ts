@@ -35,6 +35,12 @@ export function fewerSeats(seats: Seats, first: number, players: number): Seats 
   });
 }
 
+/** When filtering moves the same page to the front, keep its original WebView. */
+export function movePlayer(seats: Seats, from: number, to: number, players: number): Seats {
+  const shift = (to - from) % players;
+  return seats.map((seat) => seat === null ? null : (seat + shift + players) % players);
+}
+
 /** "proven" has played a video. "ready" has come up and may still turn out broken. */
 export type PlayerHealth = "coming up" | "ready" | "proven" | "broken";
 

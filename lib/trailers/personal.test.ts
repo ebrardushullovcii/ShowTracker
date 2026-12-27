@@ -5,6 +5,7 @@ import type { Bucket, ForYouItem, SourceCandidate, Told } from "@/lib/recommenda
 import type { TasteProfile } from "@/lib/recommendations/taste-profile";
 import { pickTrailerArt } from "@/lib/trailers/art";
 import type { TrackedTitleState } from "@/lib/trailers/candidates";
+import { decodeTypes, detailsBucket, encodeTypes, normalizeTypes, showBucket, toggleType, trailerBucket } from "@/lib/trailers/filter";
 import { pace } from "@/lib/trailers/pace";
 import { createTrailerFeeds, type LearningRanker } from "@/lib/trailers/feeds";
 import { createPersonalTrailerSource, type FreshTitles, type TasteRanker } from "@/lib/trailers/personal";
@@ -641,4 +642,126 @@ test("a feed that is opened later knows it too", async () => {
   feeds.hold(new Set(["movie:1", "movie:2"]));
   await feeds.open("out");
   assert.equal(ids().slice(0, 6).some((id) => id <= 2), false);
+});
+
+test("type edits keep the third tick until close, and storage only keeps canonical selections", () => {
+  const anime = toggleType([], "anime");
+  const pair = toggleType(anime, "movie");
+  const all = toggleType(pair, "tv");
+  assert.deepEqual(anime, ["anime"]);
+  assert.deepEqual(toggleType(anime, "anime"), []);
+  assert.deepEqual(toggleType(pair, "all"), []);
+  assert.deepEqual(toggleType(all, "anime"), ["movie", "tv"]);
+  assert.deepEqual(normalizeTypes(all), []);
+  assert.deepEqual(decodeTypes(encodeTypes(anime)), anime);
+  assert.deepEqual(decodeTypes(encodeTypes(pair)), ["movie", "anime"]);
+  assert.deepEqual(decodeTypes(encodeTypes(all)), []);
+  assert.deepEqual(normalizeTypes(["tv", "tv"]), ["tv"]);
+  for (const invalid of [null, undefined, "", "[]", "{}", "null", "tv", '["movie","unknown"]']) {
+    assert.deepEqual(decodeTypes(invalid), []);
+  }
+});
+
+test("Japanese animated series are anime, including when TMDB only has the genre name", () => {
+  const details = { original_language: "ja", genres: [{ id: 16, name: "アニメーション" }] };
+  assert.equal(detailsBucket({ mediaType: "movie" }, details), "movie");
+  assert.equal(detailsBucket({ mediaType: "tv" }, details), "anime");
+  assert.equal(detailsBucket({ mediaType: "tv" }, { ...details, genres: [{ id: 0, name: "Animation" }] }), "anime");
+  assert.equal(detailsBucket({ mediaType: "tv" }, { ...details, original_language: "en" }), "tv");
+  assert.equal(detailsBucket({ mediaType: "tv" }, { ...details, genres: [{ id: 18, name: "Drama" }] }), "tv");
+  assert.equal(showBucket({ mediaType: "anime" }), "anime");
+  assert.equal(trailerBucket({ show: fresh(1, "tv").show, mediaBucket: "anime" }), "anime");
+});
+
+function animeTitle(id: number) {
+  const entry = fresh(id, "tv");
+  entry.signals.japaneseAnimation = true;
+  return entry;
+}
+
+function playable(show: NormalizedShow): TrailerFeedItem {
+  return {
+    key: `${show.mediaType}:${show.tmdbId}`, routeId: `tmdb:${show.mediaType}:${show.tmdbId}`, show,
+    videos: [{ key: "aaaaaaaaaaa", name: "Trailer", kind: "trailer", official: true }],
+  };
+}
+
+test("a replacement queue keeps the exact matching page, skips excluded lookups and filters refresh and both scopes", async () => {
+  const active = { ...playable(animeTitle(1).show), mediaBucket: "anime" as const };
+  const lookups: number[] = [];
+  let items: TrailerFeedItem[] = [];
+  const feeds = createTrailerFeeds({
+    tracked: none, types: ["anime"],
+    fresh: async (scope, _, signal, types) => {
+      assert.deepEqual(types, ["anime"]);
+      const candidates = [fresh(2), fresh(3, "tv"), animeTitle(1), animeTitle(signal ? 5 : scope === "out" ? 6 : 4)];
+      if (scope === "out") for (const entry of candidates) entry.show.firstAired = "2020-01-01";
+      return { lists: [candidates], hasMore: false };
+    },
+    resolve: async (show) => { lookups.push(show.tmdbId!); return playable(show); },
+    onChange: (_, state) => { items = state.items; },
+  });
+  assert.equal(feeds.resume("upcoming", active).items[0], active);
+  assert.deepEqual(feeds.resume("out", playable(out(7).show)).items, []);
+  await feeds.open("upcoming");
+  assert.equal(items[0], active);
+  assert.deepEqual(lookups, [4]);
+  assert.equal(trailerBucket(items[1]), "anime");
+  assert.equal(await feeds.refresh("upcoming"), "updated");
+  assert.equal(items[0].key, "tv:5");
+  feeds.reach("out", 2);
+  await feeds.open("out");
+  assert.deepEqual(lookups, [4, 5, 1, 6]);
+  assert.ok(items.every((item) => trailerBucket(item) === "anime"));
+});
+
+test("Movies + TV Shows excludes anime from fresh ranking, picks, follow-ups and returning seasons", async () => {
+  const regular = fresh(2, "tv", [], "2019-05-01");
+  const anime = animeTitle(3);
+  anime.show.firstAired = regular.show.firstAired;
+  const excluded = scored(animeTitle(4), 1, "anime");
+  const asked: number[] = [];
+  const ranker = rankerOf({ 1: 1, 2: 1 }, [[excluded, scored(out(5), 1)]], asked);
+  ranker.take = () => [excluded];
+  const season = (id: number, mediaBucket: Bucket) => ({
+    ...playable(fresh(id, "tv").show), mediaBucket, returning: { airs: regular.show.firstAired },
+  });
+  const source = createPersonalTrailerSource({
+    scope: "out", types: ["movie", "tv"], tracked: none, ranker,
+    fresh: onePage([out(1), regular, anime]),
+    returning: { ready: [season(6, "anime"), season(7, "tv")], recall: async () => {}, search: async () => {} },
+  });
+  assert.deepEqual((await drain(source)).flat().sort(), [1, 2, 5, 7]);
+  assert.deepEqual(asked, [2]);
+});
+
+test("anime discovery only calls dedicated lists and checks details before contacting YouTube", async (t) => {
+  process.env.EXPO_PUBLIC_TMDB_API_KEY = "fixture";
+  const { loadFreshTitles, resolveTrailer, loadReturningTrailer } = await import("../api/trailers");
+  const urls: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input);
+    urls.push(url);
+    if (url.pathname.endsWith("/tv/100")) return Response.json({
+      original_language: "ja", genres: [{ id: 16, name: "Animation" }],
+      videos: { results: [{ site: "YouTube", type: "Trailer", key: "aaaaaaaaaaa", name: "Official Trailer", iso_639_1: "en" }] },
+    });
+    const common = { name: "Show", poster_path: "/p", backdrop_path: "/b", genre_ids: [16], first_air_date: "2010-01-01" };
+    return Response.json({ page: 1, total_pages: 1, results: [
+      { ...common, id: 100, original_language: "ja" }, { ...common, id: 101, original_language: "en" },
+    ] });
+  });
+  const page = await loadFreshTitles("out", 1, undefined, ["anime"]);
+  assert.deepEqual(page.lists.flat().map(({ show }) => show.tmdbId), [100]);
+  assert.equal(urls.length, 2);
+  assert.ok(urls.every((url) => url.pathname.endsWith("/discover/tv") && url.searchParams.get("with_original_language") === "ja"));
+  urls.length = 0;
+  await loadFreshTitles("upcoming", 1, undefined, ["movie"]);
+  assert.ok(urls.length && urls.every((url) => url.pathname.includes("/movie")));
+  urls.length = 0;
+  assert.equal(await resolveTrailer(fresh(100, "tv").show, undefined, "tv", ["tv"]), null);
+  assert.equal(await loadReturningTrailer({
+    tmdbId: 100, mediaType: "tv", status: "watching", totalEpisodes: 20, watchedEpisodesCount: 10,
+  }, undefined, ["tv"]), undefined);
+  assert.deepEqual(urls.map((url) => url.pathname), ["/3/tv/100", "/3/tv/100"]);
 });

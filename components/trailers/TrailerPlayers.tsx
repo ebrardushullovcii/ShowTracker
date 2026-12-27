@@ -6,6 +6,7 @@ import type { TrailerPlayerMessage } from "@/lib/trailers/player-document";
 import {
   PLAYERS,
   fewerSeats,
+  movePlayer,
   playerPages,
   standIn,
   type PlayerHealth,
@@ -66,6 +67,14 @@ export function TrailerPlayers({
   if (players < seated) {
     setSeated(players);
     setSeats(fewerSeats(seats, first, players));
+  }
+  const activeKey = items[index]?.key;
+  const [last, setLast] = useState({ key: activeKey, index });
+  if (last.key !== activeKey || last.index !== index) {
+    setLast({ key: activeKey, index });
+    if (activeKey && last.key === activeKey) {
+      setSeats(movePlayer(seats, last.index, index, seated));
+    }
   }
   const health = useRef<PlayerHealth[]>([]);
   const report = useCallback((player: number, state: PlayerHealth) => {

@@ -11,8 +11,9 @@ import {
 } from "../recommendations/session";
 import type { TrackedTitleState } from "./candidates";
 import type { TrailerCandidateSource } from "./feed";
+import { matchesType, showBucket, trailerBucket } from "./filter";
 import type { ReturningShows } from "./returning";
-import { trailerScope, trailerTitleKey, type TrailerCandidate, type TrailerFeedItem, type TrailerScope } from "./types";
+import { trailerScope, trailerTitleKey, type TrailerCandidate, type TrailerFeedItem, type TrailerScope, type TrailerType } from "./types";
 
 /** New or upcoming titles: one list per kind, most talked about first. */
 export type FreshTitles = (page: number) => Promise<{ lists: SourceCandidate[][]; hasMore: boolean }>;
@@ -28,6 +29,7 @@ export type TasteRanker = {
 
 export type PersonalSourceOptions = {
   scope: TrailerScope;
+  types?: readonly TrailerType[];
   fresh: FreshTitles;
   /** Leave out for someone with no library yet: they get the fresh titles as they come. */
   ranker?: TasteRanker;
@@ -93,22 +95,26 @@ const SAME_KIND_WINDOW = 4;
 /** What following from the same title as one of the last few takes off. */
 const SAME_LEAD = 0.5;
 
-type Judged = { show: NormalizedShow; reason: ForYouReason | null };
+type Judged = { show: NormalizedShow; reason: ForYouReason | null; bucket: Bucket };
 type Scored = Judged & {
   key: string;
   /** What the engine says. */
   fit: number;
   /** With how much it is talked about, and whether it is of a sort they just liked. */
   score: number;
-  bucket: Bucket;
   news: boolean;
   genres: readonly string[];
 };
 
-function withReason({ show, reason }: Judged, tracked: ReadonlyMap<string, TrackedTitleState>): TrailerCandidate {
+function freshCandidate({ show, signals }: SourceCandidate): TrailerCandidate {
+  return { show, mediaBucket: showBucket(show, signals.japaneseAnimation) };
+}
+
+function withReason({ show, reason, bucket }: Judged, tracked: ReadonlyMap<string, TrackedTitleState>): TrailerCandidate {
   // A title already on the watchlist needs no argument.
   const known = tracked.has(trailerTitleKey(show) ?? "");
-  return known || reason?.kind !== "seed" ? { show } : { show, reason: { title: reason.title, relation: reason.relation } };
+  const candidate = { show, mediaBucket: bucket };
+  return known || reason?.kind !== "seed" ? candidate : { ...candidate, reason: { title: reason.title, relation: reason.relation } };
 }
 
 export type PersonalTrailerSource = TrailerCandidateSource & {
@@ -141,6 +147,7 @@ function sameSort(a: readonly string[], b: readonly string[]) {
  */
 export function createPersonalTrailerSource({
   scope,
+  types = [],
   fresh,
   ranker,
   tracked,
@@ -181,7 +188,8 @@ export function createPersonalTrailerSource({
   const belongs = (released: string | undefined) => trailerScope(released, Date.now()) === scope;
   const inScope = (show: NormalizedShow) => belongs(show.firstAired);
 
-  const claim = (show: NormalizedShow) => {
+  const claim = (show: NormalizedShow, bucket: Bucket) => {
+    if (!matchesType(types, bucket)) return false;
     const key = trailerTitleKey(show);
     if (!key || known.has(key)) return false;
     known.add(key);
@@ -220,7 +228,7 @@ export function createPersonalTrailerSource({
         round = null;
         // The picks are an addition. Without them the feed is still a good one.
         if (!result || result.done) picksDone = true;
-        for (const item of result?.items ?? []) if (claim(item.show)) picks.push(scored(item));
+        for (const item of result?.items ?? []) if (claim(item.show, item.bucket)) picks.push(scored(item));
       });
   };
 
@@ -233,7 +241,7 @@ export function createPersonalTrailerSource({
     for (let row = 0; row < longest; row += 1) {
       for (const list of page.lists) {
         const candidate = list[row];
-        if (!candidate || !claim(candidate.show)) continue;
+        if (!candidate || !claim(candidate.show, showBucket(candidate.show, candidate.signals.japaneseAnimation))) continue;
         buzz.set(candidateKey(candidate.show), 1 - BUZZ * Math.min(1, listPage - 2 + row / Math.max(1, list.length)));
         const later = ranker && canWait?.has(trailerTitleKey(candidate.show) ?? "");
         (later ? waiting : queue).push(candidate);
@@ -248,13 +256,14 @@ export function createPersonalTrailerSource({
     const [{ items, failed }] = await Promise.all([taste.scoreTitles(batch), recalled]);
     const weak: string[] = [];
     for (const item of items) {
+      if (!matchesType(types, item.bucket)) continue;
       const entry = scored(item);
       if (entry.score < GOOD_FIT) weak.push(trailerTitleKey(item.show) ?? "");
       ranked.push(entry);
     }
     if (failed.length === batch.length) {
       // Nothing could be asked. The lists' own order is better than no feed.
-      leftovers = [...batch.map(({ show }) => ({ show })), ...leftovers];
+      leftovers = [...batch.map(freshCandidate), ...leftovers];
     }
     ranked.sort((a, b) => b.score - a.score);
     if (weak.length) onWeakFits?.(weak);
@@ -285,7 +294,7 @@ export function createPersonalTrailerSource({
   const recallNews = async (taste: TasteRanker) => {
     lately = await taste.askNews(NEWS_ON_ARRIVAL);
     for (const item of taste.take(PAGE, { wanted: inScope, newsOnly: true })) {
-      if (item.score >= GOOD_FIT && claim(item.show)) picks.push(scored(item));
+      if (item.score >= GOOD_FIT && claim(item.show, item.bucket)) picks.push(scored(item));
     }
   };
 
@@ -314,7 +323,7 @@ export function createPersonalTrailerSource({
   const takeReturning = (): TrailerCandidate | undefined => {
     // Both feeds draw from the same few. Each takes its own.
     for (;;) {
-      const at = returning?.ready.findIndex((item) => belongs(item.returning?.airs)) ?? -1;
+      const at = returning?.ready.findIndex((item) => belongs(item.returning?.airs) && matchesType(types, trailerBucket(item))) ?? -1;
       if (at < 0) return undefined;
       const [item] = returning!.ready.splice(at, 1);
       if (offered.has(item.key)) continue;
@@ -371,7 +380,7 @@ export function createPersonalTrailerSource({
             if (!queue.length) throw error;
           });
         }
-        const items = queue.splice(0, UNRANKED_PER_PAGE).map(({ show }) => ({ show }));
+        const items = queue.splice(0, UNRANKED_PER_PAGE).map(freshCandidate);
         return { items, hasMore: hasMore() };
       }
 
@@ -423,12 +432,12 @@ export function createPersonalTrailerSource({
       const leads = new Set(told.map((one) => one.title));
       const follows: { candidate: TrailerCandidate; value: number; from?: Scored[]; entry?: Scored }[] = [];
       /** Does this title follow from what they just told us, and how strongly? */
-      const judge = (show: NormalizedShow, genres: readonly string[], score: number, reason: ForYouReason | null) => {
+      const judge = (show: NormalizedShow, bucket: Bucket, genres: readonly string[], score: number, reason: ForYouReason | null) => {
         const like = resembled(told, show, genres);
         const led = reason?.kind === "seed" && leads.has(reason.title);
         if (!like && !led) return null;
         const because: ForYouReason = led ? reason : { kind: "seed", title: like!.told.title, relation: like!.told.relation };
-        return { candidate: withReason({ show, reason: because }, tracked), value: (like?.value ?? SAME_SORT) + score };
+        return { candidate: withReason({ show, bucket, reason: because }, tracked), value: (like?.value ?? SAME_SORT) + score };
       };
 
       // Titles of that sort nobody has asked about yet are asked about now.
@@ -441,11 +450,11 @@ export function createPersonalTrailerSource({
       if (wanted.length) {
         queue = queue.filter((candidate) => !wanted.includes(candidate));
         const { items } = await ranker.scoreTitles(wanted).catch(() => ({ items: [] }));
-        for (const item of items) ranked.push(scored(item));
+        for (const item of items) if (matchesType(types, item.bucket)) ranked.push(scored(item));
       }
       // And what the engine now knows that goes with it waits with the picks until its turn.
       for (const item of ranker.take(LIFTED, { wanted: inScope, newsOnly: true })) {
-        if (item.score >= GOOD_FIT && claim(item.show)) picks.push(scored(item));
+        if (item.score >= GOOD_FIT && claim(item.show, item.bucket)) picks.push(scored(item));
       }
 
       const rescored = (list: Scored[]) => {
@@ -459,7 +468,7 @@ export function createPersonalTrailerSource({
       picks = rescored(picks);
       for (const list of [ranked, picks]) {
         for (const entry of list) {
-          const follow = entry.fit > 0 && judge(entry.show, entry.genres, entry.score, entry.reason);
+          const follow = entry.fit > 0 && judge(entry.show, entry.bucket, entry.genres, entry.score, entry.reason);
           if (follow) follows.push({ ...follow, from: list, entry });
         }
       }
@@ -467,7 +476,7 @@ export function createPersonalTrailerSource({
       for (const item of ahead) {
         const key = `tmdb:${item.key}`;
         const now = lined.get(key);
-        const follow = !item.returning && judge(item.show, sorts.get(key) ?? [], now?.score ?? 0, now?.reason ?? null);
+        const follow = !item.returning && judge(item.show, trailerBucket(item), sorts.get(key) ?? [], now?.score ?? 0, now?.reason ?? null);
         if (follow) follows.push(follow);
       }
 

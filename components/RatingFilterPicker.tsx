@@ -173,7 +173,6 @@ export function RatingFilterPicker({ value, onChange, mode, onModeChange }: {
         role="radiogroup"
         accessibilityLabel="Rating mode"
         className="mt-3 w-full flex-row rounded-2xl border border-white/[0.08] bg-[#09090b] p-1"
-        style={{ opacity: locked ? 0.45 : 1 }}
       >
         {(["above", "exact"] as const).map((option) => {
           const selected = displayedMode === option;
@@ -190,6 +189,7 @@ export function RatingFilterPicker({ value, onChange, mode, onModeChange }: {
               accessibilityState={{ selected, disabled: locked }}
               aria-checked={selected}
               disabled={locked}
+              style={locked && !selected ? { opacity: 0.45 } : undefined}
               onPress={() => selectMode(option)}
               {...(Platform.OS === "web" ? {
                 tabIndex: selected && !locked ? 0 : -1,
