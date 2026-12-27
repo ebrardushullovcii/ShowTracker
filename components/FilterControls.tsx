@@ -1,3 +1,5 @@
+import { CheckGlyph } from "./CheckGlyph";
+import { FilterCheckbox } from "./FilterCheckbox";
 import { RatingFilterPicker } from "./RatingFilterPicker";
 import { YearWheelPicker } from "./YearWheelPicker";
 import type { YearWheelHandle } from "./YearWheel";
@@ -212,6 +214,7 @@ export function FilterControls({
               {available.map((section, index) => {
                 const expanded = openSheet === section.key;
                 const status = section.key === "status";
+                const canClearStatus = status && !!statusLabel && !!onClearStatuses;
                 const summary = expanded && section.key === "year" ? yearPreview ?? selectedYear : section.label;
                 return (
                   <View key={section.key} className={index ? "border-t border-white/10" : ""}>
@@ -233,18 +236,15 @@ export function FilterControls({
                         <Text numberOfLines={1} className="flex-1 text-right text-sm text-text-secondary">
                           {expanded && section.key === "genres" ? "" : summary || "Any"}
                         </Text>
-                        {status ? <View className="w-11" /> : null}
+                        {canClearStatus ? <View className="w-11" /> : null}
                         <DisclosureChevron expanded={expanded} />
                       </Pressable>
-                      {status ? (
+                      {canClearStatus ? (
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="Clear status"
-                          aria-hidden={!statusLabel}
-                          disabled={!statusLabel}
                           onPress={onClearStatuses}
                           className="absolute inset-y-0 right-12 min-h-11 w-11 items-center justify-center"
-                          style={{ opacity: statusLabel ? 1 : 0 }}
                         >
                           <Text className="text-sm font-semibold text-red-400">Clear</Text>
                         </Pressable>
@@ -266,12 +266,10 @@ export function FilterControls({
                                 selectionFeedback();
                                 onToggleStatus?.(value);
                               }}
-                              className={`min-h-12 flex-row items-center gap-3 border-t border-white/[0.06] px-4 active:bg-white/10 ${checked ? "bg-primary/[0.12]" : ""}`}
+                              className={`min-h-12 flex-row items-center gap-2.5 border-t border-white/[0.06] px-4 active:bg-white/10 ${checked ? "bg-primary/[0.12]" : ""}`}
                               style={{ opacity: count === 0 && !checked ? 0.65 : 1 }}
                             >
-                              <View className={`h-5 w-5 items-center justify-center ${singleStatus ? "rounded-full" : "rounded-[6px]"} ${checked ? "bg-primary" : "border-[1.5px] border-zinc-500"}`}>
-                                {checked ? <Ionicons name="checkmark" size={14} color="#fff" /> : null}
-                              </View>
+                              <FilterCheckbox checked={checked} single={singleStatus} />
                               <Text className={`flex-1 text-[15px] font-medium ${checked ? "text-zinc-50" : "text-zinc-300"}`}>{label}</Text>
                               {count != null ? <Text className="text-right text-[13px] tabular-nums text-zinc-400">{count}</Text> : null}
                             </Pressable>
@@ -430,7 +428,7 @@ function OptionTile({
           {label}
         </Text>
       </View>
-      {selected ? <Ionicons name="checkmark-circle" size={19} color="#fff" /> : null}
+      {selected ? <CheckGlyph color="#fff" /> : null}
     </Pressable>
   );
 }

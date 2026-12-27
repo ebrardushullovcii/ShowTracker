@@ -63,8 +63,8 @@ export function ShowHeader({
 
       {/* Global darkening for readability */}
       <LinearGradient
-        colors={["rgba(9,9,11,0.2)", "rgba(9,9,11,0.04)", "rgba(9,9,11,0.85)"]}
-        locations={[0, 0.32, 0.92]}
+        colors={["rgba(9,9,11,0)", "rgba(9,9,11,0.55)", "rgba(9,9,11,0.92)"]}
+        locations={[0.32, 0.65, 1]}
         start={{ x: 0.5, y: 0 }}
         end={{ x: 0.5, y: 1 }}
         style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
@@ -76,15 +76,9 @@ export function ShowHeader({
         style={{ position: "absolute", left: 0, right: 0, top: 0, height: 96 }}
       />
 
-      {actionSlot ? (
-        <View className={`absolute right-4 ${isDesktop ? "top-3" : mobileOverlay ? "top-16" : "top-1.5"} z-20`}>
-          {actionSlot}
-        </View>
-      ) : null}
-
       {/* Content */}
       <View
-        className={`mt-auto ${mobileOverlay ? "pt-36" : "pt-20"} ${isDesktop ? "px-8 pb-8" : "px-page-gutter pb-11"}`}
+        className={`mt-auto ${mobileOverlay ? "pt-36" : "pt-20"} ${isDesktop ? "px-8 pb-8" : "px-page-gutter pb-5"}`}
       >
         <View className={`${isDesktop ? "flex-row items-end gap-6" : ""}`}>
           {/* Poster - Only visible on desktop, floating over the hero */}
@@ -111,7 +105,7 @@ export function ShowHeader({
 
           {/* Title Section */}
           <View className="min-w-0 web:lg:flex-1">
-            <View className="mb-1 flex-row flex-wrap items-center gap-3">
+            <View className="mb-1.5 flex-row flex-wrap items-center gap-3">
               <Text className="text-sm font-semibold text-white">
                 {mediaTypeLabel(mediaType)}{firstAired ? `  ·  ${firstAired.slice(0, 4)}` : ""}
               </Text>
@@ -124,6 +118,10 @@ export function ShowHeader({
               accessibilityRole="header"
               className={`text-text-primary ${isDesktop ? "text-5xl" : "text-3xl"}`}
               style={{
+                // Manrope's ring above Å can extend beyond the line box on iOS.
+                paddingTop: 4,
+                marginTop: -4,
+                lineHeight: isDesktop ? 58 : 38,
                 letterSpacing: -0.8,
                 fontFamily: "Manrope_800ExtraBold",
                 textShadowColor: "rgba(0,0,0,0.5)",
@@ -133,6 +131,7 @@ export function ShowHeader({
             >
               {title}
             </Text>
+            {actionSlot ? <View className={isDesktop ? "mt-4" : "mt-3"}>{actionSlot}</View> : null}
           </View>
         </View>
       </View>

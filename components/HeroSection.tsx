@@ -66,9 +66,9 @@ function HeroSkeleton({ desktop, eyebrow, subtitle }: { desktop: boolean; eyebro
   return (
     <Animated.View style={{ opacity }} aria-hidden>
       {eyebrow && <View className="mb-2 h-[18px] justify-center"><View className="h-3.5 w-32 rounded-full bg-white/15" /></View>}
-      <View style={{ height: desktop ? 92 : 64, justifyContent: "space-around" }}>
+      <View style={{ height: (desktop ? 46 : 32) * (eyebrow ? 1 : 2), justifyContent: "space-around" }}>
         <View className="w-[78%] rounded-lg bg-white/15" style={{ height: desktop ? 34 : 24 }} />
-        <View className="w-[48%] rounded-lg bg-white/15" style={{ height: desktop ? 34 : 24 }} />
+        {!eyebrow && <View className="w-[48%] rounded-lg bg-white/15" style={{ height: desktop ? 34 : 24 }} />}
       </View>
       {subtitle && (
         <View className={desktop ? "mt-3 h-12 justify-around" : "mt-1.5 h-10 justify-around"}>

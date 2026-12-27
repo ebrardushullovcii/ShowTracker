@@ -1,7 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Platform, Pressable, Switch, Text, View, useWindowDimensions } from "react-native";
+import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { Ionicons } from "@expo/vector-icons";
+import { selectionKeys } from "@/lib/selection-keys";
 import { selectionFeedback } from "@/lib/feedback";
 import { ratingDetail, ratingLabel, spokenRating, type RatingFilter, type RatingMode } from "@/lib/filters/rating";
 
@@ -111,6 +112,14 @@ export function RatingFilterPicker({ value, onChange, mode, onModeChange }: {
   const [draft, setDraft] = useState<number | null>(null);
   const current = draft == null ? value : { stars: draft, mode };
   const stars = current?.stars ?? 0;
+  const locked = stars === 10;
+  const displayedMode = locked ? "exact" : mode;
+  const segments = useRef<Partial<Record<RatingMode, View | null>>>({});
+  const selectMode = (next: RatingMode) => {
+    if (locked || next === mode) return;
+    selectionFeedback();
+    onModeChange(next);
+  };
   const lastTick = useRef<number | null>(null);
   const preview = (next: number | null) => {
     if (next != null && next !== (lastTick.current ?? value?.stars ?? 0)) selectionFeedback();
@@ -160,17 +169,48 @@ export function RatingFilterPicker({ value, onChange, mode, onModeChange }: {
           ))}
         </View>
       </StarStrip>
-      <View className="min-h-11 flex-row items-center justify-between" style={{ opacity: stars === 10 ? 0.5 : 1 }}>
-        <Text className="text-[15px] font-medium text-zinc-200">And above</Text>
-        <Switch
-          accessibilityLabel="And above"
-          disabled={stars === 10}
-          value={mode === "above"}
-          thumbColor="#fafafa"
-          {...(Platform.OS === "web" ? { activeThumbColor: "#fafafa" } : {})}
-          trackColor={{ true: "#ef4444", false: "#52525b" }}
-          onValueChange={(above) => onModeChange(above ? "above" : "exact")}
-        />
+      <View
+        role="radiogroup"
+        accessibilityLabel="Rating mode"
+        className="mt-3 w-full flex-row rounded-2xl border border-white/[0.08] bg-[#09090b] p-1"
+        style={{ opacity: locked ? 0.45 : 1 }}
+      >
+        {(["above", "exact"] as const).map((option) => {
+          const selected = displayedMode === option;
+          const surface = !selected ? "border-transparent" : stars
+            ? "border-primary/45 bg-primary/[0.18]"
+            : "border-white/15 bg-white/[0.08]";
+          const label = option === "above" ? "And above" : "Only this star";
+          return (
+            <Pressable
+              key={option}
+              ref={(node) => { segments.current[option] = node; }}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityState={{ selected, disabled: locked }}
+              aria-checked={selected}
+              disabled={locked}
+              onPress={() => selectMode(option)}
+              {...(Platform.OS === "web" ? {
+                tabIndex: selected && !locked ? 0 : -1,
+                onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+                  if (locked) return;
+                  selectionKeys.onKeyDown?.(event);
+                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                  event.preventDefault();
+                  const next = option === "above" ? "exact" : "above";
+                  selectMode(next);
+                  segments.current[next]?.focus();
+                },
+              } : {})}
+              className={`min-h-[40px] flex-1 items-center justify-center rounded-xl border active:opacity-80 ${surface}`}
+            >
+              <Text className={`text-center text-[13px] font-semibold ${!selected ? "text-zinc-400" : stars ? "text-zinc-50" : "text-zinc-200"}`}>
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );

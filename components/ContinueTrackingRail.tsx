@@ -11,6 +11,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { WatchCheck } from "@/components/WatchCheck";
 import { BrandLoader } from "@/components/BrandLoader";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
@@ -518,23 +519,13 @@ export function ContinueTrackingRail({
                         {String(episode.episodeNumber).padStart(2, "0")}
                       </Text>
                     </View>
-                    <View
-                      className={`h-7 w-7 items-center justify-center rounded-full border-2 ${
-                        watched
-                          ? "border-success bg-success"
-                          : availability.isReleased
-                            ? "border-border-bright"
-                            : "border-warning/70"
-                      }`}
-                    >
-                      {isUpdating ? (
-                        <BrandLoader micro />
-                      ) : watched ? (
-                        <Ionicons name="checkmark" size={14} color="#ffffff" />
-                      ) : !availability.isReleased ? (
-                        <Ionicons name="time-outline" size={13} color="#fbbf24" />
-                      ) : null}
-                    </View>
+                    <WatchCheck
+                      checked={watched}
+                      upcoming={!availability.isReleased}
+                      loading={isUpdating}
+                      size={28}
+                      variant="artwork"
+                    />
                   </View>
                   <Text className="text-xs font-semibold uppercase tracking-wide text-white/80">
                     {watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}

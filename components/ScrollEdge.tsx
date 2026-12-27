@@ -46,8 +46,11 @@ export function ScrollEdge({ opacity, headerHeight, radius = 0, surface = "#0909
   surface?: string;
 }) {
   const height = (headerHeight ?? TITLE_BAR_HEIGHT) + DRAWER_FEATHER;
-  // The iOS material starts feathering just over halfway down its bounds.
-  const materialHeight = TitleMaterial && headerHeight ? Math.max(height, Math.ceil(headerHeight / 0.56)) : height;
+  // Start the iOS dissolve a little before a tall sheet header ends so
+  // the first option clears the tint sooner. Keep the detail route unchanged.
+  const materialHeight = TitleMaterial && headerHeight && headerHeight > TITLE_BAR_HEIGHT
+    ? Math.max(height, Math.ceil(headerHeight / 0.64))
+    : height;
   const reduce = useReducedMotion();
   const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const slide = useAnimatedStyle(() => {

@@ -1,6 +1,5 @@
-import { Ionicons } from "@expo/vector-icons";
 import { Pressable, View, Text, Image, Platform } from "react-native";
-import { BrandLoader } from "@/components/BrandLoader";
+import { WatchCheck } from "@/components/WatchCheck";
 import { toEpisodeThumbUrl } from "./episode-thumb";
 
 interface EpisodeAvailability {
@@ -54,7 +53,7 @@ export function EpisodeCard({
       accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
       accessibilityHint={watched ? "Show rewatch and unwatch options" :
         availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
-      className="bg-bg-surface px-4 py-3.5 active:bg-bg-elevated"
+      className="bg-bg-surface pl-4 py-3.5 active:bg-bg-elevated"
     >
       <View className="flex-row items-center gap-3">
         {thumbUrl ? (
@@ -76,18 +75,12 @@ export function EpisodeCard({
             {availability.dateLabel}
           </Text>
         </View>
-        {isUpdating ? (
-          <BrandLoader micro />
-        ) : (
-          <Ionicons
-            name={watched ? "checkmark-circle" : availability.isReleased ? "ellipse-outline" : "time-outline"}
-            size={26}
-            color={watched ? "#34d399" : "#a1a1aa"}
-          />
-        )}
+        <View className="w-[56px] items-center justify-center">
+          <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
+        </View>
       </View>
       {overview ? (
-        <Text className="mt-2.5 text-[15px] leading-[22px] text-text-secondary">{overview}</Text>
+        <Text className="mt-2.5 pr-4 text-[15px] leading-[22px] text-text-secondary">{overview}</Text>
       ) : null}
     </Pressable>
   );

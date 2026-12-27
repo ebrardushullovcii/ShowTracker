@@ -3,7 +3,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 import { Image, Pressable, Text, View, useWindowDimensions, type TextProps, type ViewProps } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
-import { POSTER_TITLE_LINE_HEIGHT, POSTER_TITLE_LINES } from "@/components/PosterCardTitle";
+import { POSTER_TITLE_LINES } from "@/components/PosterCardTitle";
 import { PosterQuickActions } from "@/components/PosterQuickActions";
 import { ProgressBar } from "@/components/ProgressBar";
 import { usePressMotion } from "@/hooks/use-press-motion";
@@ -11,6 +11,12 @@ import { toHttpsImageUrl } from "@/lib/image-url";
 import type { ProgressTone } from "@/lib/progress-tone";
 
 const MAX_FONT_SCALE = 1.4;
+const TITLE_LINE_HEIGHT = 22;
+
+// Home uses a compact title above progress. Library has room for a second line.
+function titleLines(metaLines?: 0 | 1) {
+  return metaLines === 0 ? POSTER_TITLE_LINES : 1;
+}
 
 type CardLayoutProps = {
   // Home still supplies its former minimum height. The poster now sizes from its width.
@@ -20,7 +26,7 @@ type CardLayoutProps = {
 
 function CardShell({
   artwork,
-  metaLines = 1,
+  metaLines,
   children,
   detail,
 }: {
@@ -31,8 +37,8 @@ function CardShell({
 }) {
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(Math.max(fontScale, 1), MAX_FONT_SCALE);
-  const detailHeight = metaLines > 0 ? Math.ceil(20 * scale) + 4 : 0;
-  const titleHeight = Math.ceil(POSTER_TITLE_LINES * POSTER_TITLE_LINE_HEIGHT * scale);
+  const detailHeight = metaLines !== 0 && (detail || metaLines === 1) ? Math.ceil(20 * scale) + 4 : 0;
+  const titleHeight = Math.ceil(titleLines(metaLines) * TITLE_LINE_HEIGHT * scale);
   const textBlockHeight = titleHeight + 2 + Math.ceil(16 * scale) + detailHeight;
 
   return (
@@ -48,7 +54,7 @@ function CardShell({
           style={{ borderCurve: "continuous" }}
         />
       </View>
-      <View className="mt-2 overflow-hidden px-0.5" style={{ height: textBlockHeight }}>
+      <View className="mt-2 px-0.5" style={{ height: textBlockHeight }}>
         {children}
         {detailHeight > 0 && detail ? (
           <View className="overflow-hidden" style={{ maxHeight: detailHeight }}>
@@ -133,8 +139,9 @@ export function TrackedPosterCard({
       }
     >
       <Text
-        className="text-base font-display leading-5 tracking-tight text-white"
-        numberOfLines={POSTER_TITLE_LINES}
+        className="text-base font-display tracking-tight text-white"
+        style={{ lineHeight: TITLE_LINE_HEIGHT, paddingTop: 2, marginTop: -2 }}
+        numberOfLines={titleLines(metaLines)}
         maxFontSizeMultiplier={MAX_FONT_SCALE}
       >
         {title}
@@ -186,7 +193,7 @@ export function TrackedPosterSkeleton({ metaLines }: CardLayoutProps) {
       metaLines={metaLines}
       artwork={<LinearGradient colors={["#242429", "#111113"]} style={{ position: "absolute", inset: 0 }} />}
     >
-      <View className="h-5 justify-center">
+      <View className="justify-center" style={{ height: TITLE_LINE_HEIGHT }}>
         <View className="h-3.5 w-3/4 rounded-full bg-white/15" />
       </View>
       <View className="mt-0.5 h-4 justify-center">
