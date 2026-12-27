@@ -7,6 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants as zlibConstants, gunzipSync } from "node:zlib";
 import { seasonPremiere } from "./season-premiere.mjs";
+import {
+  checklistBoundary, evaluateNotice, evaluatePrimary, tvmazeDay, missesPremiere, noticeGap, outageGap, outdatedRows, protectChecklist, readCanonical, readEarlyListing, releaseNotice, scheduleOnlyEntries, tmdbCoverage,
+} from "./episode-listings.mjs";
 import { DEXTER_FINALE, isFinaleTitle, matchesDexterFinaleSeason, matchesDexterFinaleSummary, reviewedSeasonSize, reviewedUndatedEpisodes } from "../lib/api/reviewed-tv.ts";
 import { isReviewedSeries, matchesSplitSeasons, needsSplitReview } from "../lib/tracking/reviewed-splits.ts";
 
@@ -3364,6 +3367,9 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
     ...(fact.verifiedSplitHistory && { verifiedSplitHistory: true }),
     ...(fact.verifiedFinaleClock && { verifiedFinaleClock: true }),
     ...(fact.streamingBroadcastDay && { streamingBroadcastDay: fact.streamingBroadcastDay }),
+    ...(fact.listingUpdate && { listingUpdate: fact.listingUpdate }),
+    ...(fact.checklistRows && { checklistRows: fact.checklistRows }),
+    ...(fact.checklistGap && { checklistGap: fact.checklistGap }),
     ...(fact.timedReleaseCount ? { timedReleaseCount: fact.timedReleaseCount } : {}),
     ...(releasedBatch.length ? { releasedBatch } : {}),
     upcomingEpisodes: fact.upcomingEpisodes,
@@ -3404,6 +3410,7 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   if (trackingAggregateRepair) {
     payload.trackingAggregateRepair = true;
   }
+  protectChecklist(payload, options.nowMs);
   const stablePayload = {
     ...payload,
     reconciledAt: undefined,
@@ -3417,6 +3424,8 @@ function storeFactAndDelta(db, fact, item, createdAt, options = {}) {
   };
   // Concurrency metadata must not cause a new delta on every detail refresh.
   delete stablePayload.expectedShowVersion;
+  // Ordinary confirmed shows keep their existing checksum.
+  if (!stablePayload.checklistGap?.entries.length) delete stablePayload.checklistGap;
   // Supplement a scheduled cache write without re-signalling old seasons.
   delete stablePayload.releasedBatch;
   delete stablePayload.reconciledAt;
@@ -3945,7 +3954,11 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
   const hydratedSeasons = [];
 
   if (item.media_type === "tv") {
-    for (const seasonNumber of getTmdbSeasonNumbersToHydrate(details, item, options)) {
+    const requested = new Set(getTmdbSeasonNumbersToHydrate(details, item, options));
+    if (options.notice) for (const season of details.seasons ?? []) {
+      if (season.season_number >= options.notice.anchor.season && season.episode_count > 0) requested.add(season.season_number);
+    }
+    for (const seasonNumber of requested) {
       const seasonUrl = new URL(`${base}/tv/${item.tmdb_id}/season/${seasonNumber}`);
       if (auth.apiKey) {
         seasonUrl.searchParams.set("api_key", auth.apiKey);
@@ -4044,7 +4057,12 @@ async function fetchTmdbDetailsWithAuth(item, auth, nowMs, options = {}) {
           seasonEpisodeCounts: buildTmdbRegularSeasonEpisodeCounts(details),
         }
       : null;
-  return { events, metadata, providerEventPrune };
+  return { events, metadata, providerEventPrune,
+    ...(options.notice && {
+      coverage: tmdbCoverage(item, details, hydratedSeasons),
+      boundary: checklistBoundary(item, details, hydratedSeasons, nowMs),
+      canonical: readCanonical(options.notice, details, hydratedSeasons),
+    }) };
 }
 
 async function fetchTmdbDetails(item, nowMs = Date.now(), options = {}) {
@@ -4112,7 +4130,7 @@ async function resolveTvMazeShowForItem(item) {
   return exactTitleMatches[0] ?? null;
 }
 
-async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
+async function fetchTvMazeEpisodes(item, nowMs = Date.now(), notice, boundary) {
   const show = await resolveTvMazeShowForItem(item);
   if (!show?.id) {
     return { events: [], metadata: null };
@@ -4166,7 +4184,8 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
       (e.airdate && Date.parse(e.airstamp ?? e.airdate) <= Math.min(nowMs, DEXTER_FINALE.at - 1)))) &&
     new Set(episodes.map(e => e.season + ":" + e.number)).size === 20;
   const events = episodes
-    .filter((episode) => episode.airdate && episode.season && episode.number)
+    .filter((episode) => episode.airdate && episode.season && episode.number &&
+      (!notice || !episode.type || episode.type === "regular"))
     .map((episode) => ({
       sourceProvider: "tvmaze",
       providerShowId: `tvmaze:${show.id}`,
@@ -4177,7 +4196,8 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
       episodeNumber: episode.number,
       name: episode.name,
       broadcastDate: episode.airdate,
-      airDate: episode.airstamp ?? episode.airdate,
+      airDate: notice && episode.type === "regular" && !episode.airtime && notice.episodeIds.includes(episode.id)
+        ? episode.airdate : episode.airstamp ?? episode.airdate,
       providers: {
         tmdbId: item.tmdb_id,
         tvmazeId: show.id,
@@ -4202,6 +4222,9 @@ async function fetchTvMazeEpisodes(item, nowMs = Date.now()) {
   }).map(e => [e.seasonNumber, e.episodeNumber, e.broadcastDate, e.airDate]);
   return {
     events,
+    ...(notice && { listing: readEarlyListing(notice, episodes) }),
+    ...(notice && { listingRows: episodes }),
+    ...(notice && boundary && { checklistGap: scheduleOnlyEntries(boundary, episodes, nowMs) }),
     metadata: {
       sourceProvider: "tvmaze",
       ...(completeStream && finale.length === 1 && slot.id === DEXTER_FINALE.tvmazeEpisodeId &&
@@ -4523,6 +4546,9 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
 
   const errors = [];
   const sources = {};
+  const notice = releaseNotice(item);
+  let listingUpdate, checklistRows, checklistGap, coverage, canonical;
+  let emptyListing = false, listingRead = false, shortListing = false;
   let metadata = null;
   let terminalTmdbMetadata = null;
   let tmdbReleasedEpisodes = null;
@@ -4542,8 +4568,10 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
   };
 
   try {
-    const tmdbResult = await fetchTmdbDetails(item, nowMs);
+    const tmdbResult = await fetchTmdbDetails(item, nowMs, { notice });
     sources.tmdb = tmdbResult.metadata;
+    coverage = tmdbResult.coverage;
+    canonical = tmdbResult.canonical;
     tmdbReleasedEpisodes = tmdbResult.metadata?.releasedEpisodes ?? null;
     upsertEvents(tmdbResult.events);
     pruneFetchedProviderEvents(tmdbResult.providerEventPrune);
@@ -4573,7 +4601,29 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       Boolean(providerItem.tvmaze_id) ||
       (item.media_type === "tv" && (hasTmdbFuture || isIncomplete));
     if (shouldFetchTvMaze) {
-      const tvMazeResult = await fetchTvMazeEpisodes(providerItem, nowMs);
+      const tvMazeResult = await fetchTvMazeEpisodes(providerItem, nowMs, notice, tmdbResult.boundary);
+      if (notice) {
+        const priorReleased =
+          item.prior_released_episodes ??
+          parseJsonField(item.show_version, null)?.[1] ??
+          item.released_episodes ??
+          0;
+        // An empty list is a provider fault, not proof that a season was removed.
+        emptyListing = !!providerItem.tvmaze_id && !tvMazeResult.events.length;
+        const hasNextSeasonOnTvMaze = emptyListing || (tmdbResult.coverage && tvMazeResult.events.some(e =>
+          e.seasonNumber > tmdbResult.coverage.season && e.airDate));
+        const coverageClear = tmdbResult.coverage && (
+          tmdbResult.coverage.previous > priorReleased || !hasNextSeasonOnTvMaze
+        ) ? tmdbResult.coverage : undefined;
+        checklistGap = noticeGap(notice, tmdbResult.coverage?.previous ?? tmdbResult.metadata?.releasedEpisodes,
+          tvMazeResult.listingRows) ?? coverageClear;
+        listingRead = !!tvMazeResult.listing;
+        shortListing = !listingRead && missesPremiere(notice, tvMazeResult.listingRows);
+        if (listingRead) {
+          listingUpdate = evaluateNotice(notice, canonical, tvMazeResult.listing, nowMs);
+          if (!canonical?.movedTo) checklistRows = tvmazeDay(notice, tvMazeResult.listing);
+        }
+      }
       sources.tvmaze = tvMazeResult.metadata;
       upsertEvents(tvMazeResult.events);
       pruneFetchedProviderEvents(tvMazeResult.providerEventPrune);
@@ -4647,6 +4697,23 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       } catch (secondaryError) {
         errors.push(secondaryError instanceof Error ? secondaryError.message : String(secondaryError));
       }
+    } else if (!sources.tmdb && notice && item.tvmaze_id) {
+      try {
+        const secondary = await fetchTvMazeEpisodes(item, nowMs, notice);
+        const withdrawal = evaluateNotice(notice, null, secondary.listing, nowMs);
+        if (withdrawal && "withdrawal" in withdrawal) {
+          listingUpdate = withdrawal;
+          checklistRows = tvmazeDay(notice, secondary.listing);
+          sources.tvmaze = secondary.metadata;
+          upsertEvents(secondary.events);
+          pruneFetchedProviderEvents(secondary.providerEventPrune);
+        } else {
+          // Do not insert or publish unverified TVMaze notice rows while TMDB is down.
+          checklistGap = noticeGap(notice, notice.previous, secondary.listingRows);
+        }
+      } catch (secondaryError) {
+        errors.push(secondaryError instanceof Error ? secondaryError.message : String(secondaryError));
+      }
     }
   }
 
@@ -4658,6 +4725,11 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
   } catch (error) {
     errors.push(error instanceof Error ? error.message : String(error));
   }
+  // Without a usable listing TMDB is the only fresh evidence about the
+  // premiere. It already answered, so do not lose a postponement or a removal.
+  if (notice && sources.tmdb && !listingRead) {
+    checklistRows = evaluatePrimary(notice, canonical);
+  }
   if (terminalTmdbMetadata) {
     metadata = {
       ...metadata,
@@ -4666,7 +4738,8 @@ async function hydrateProviderEventsFromRealApis(db, item, insertedAt, nowMs = D
       authoritativeTerminalRegularCount: true,
     };
   }
-  return { errors, metadata, tmdbReleasedEpisodes, scheduleCacheProviderPrunes, sources };
+  return { errors, metadata, tmdbReleasedEpisodes, scheduleCacheProviderPrunes, sources, listingUpdate, checklistRows,
+    checklistGap, coverage, canonical, emptyListing, shortListing };
 }
 
 async function reconcile(db, options = {}) {
@@ -4698,7 +4771,7 @@ async function reconcile(db, options = {}) {
   function store({ fact, item, match, providerResult }, selection) {
     const selected = selection?.mode === "shared" ? { ...fact, releasedEpisodes: selection.count } : fact;
     const stored = storeFactAndDelta(db, selected, item, Date.now(), {
-      scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
+      nowMs, scheduleCacheProviderPrunes: providerResult?.scheduleCacheProviderPrunes ?? [],
     });
     // Keep the original candidate for comparison with the actual exported delta.
     options.capture?.observe(item.show_id, match, providerResult, selection?.mode === "shared" ? fact : stored.payload, selection);
@@ -4723,10 +4796,14 @@ async function reconcile(db, options = {}) {
       providerResult = group?.providerResult;
       if (!providerResult) {
         const input = group?.input ?? reconciledItem;
-        const awaitingFinale = input.tmdb_id === DEXTER_FINALE.tmdbId &&
-          parseJsonField(reconciledItem.show_version, null)?.[1] === 19;
-        providerResult = await hydrateProviderEventsFromRealApis(db, awaitingFinale
-          ? { ...input, awaitingFinale: true } : input, Date.now(), nowMs);
+        const priorReleased = parseJsonField(reconciledItem.show_version, null)?.[1];
+        const awaitingFinale = input.tmdb_id === DEXTER_FINALE.tmdbId && priorReleased === 19;
+        const hydrateInput = {
+          ...input,
+          ...(typeof priorReleased === "number" && { prior_released_episodes: priorReleased }),
+          ...(awaitingFinale && { awaitingFinale: true }),
+        };
+        providerResult = await hydrateProviderEventsFromRealApis(db, hydrateInput, Date.now(), nowMs);
         if (group?.input) group.providerResult = providerResult;
         if (shared) sharedSummary.providerReads++;
       }
@@ -4785,6 +4862,26 @@ async function reconcile(db, options = {}) {
         });
         providerResult = { ...providerResult, scheduleCacheProviderPrunes:
           [...providerResult.scheduleCacheProviderPrunes, ...prunes] };
+      }
+    }
+    const activeNotice = releaseNotice(reconciledItem);
+    const priorReleasedVersion = parseJsonField(reconciledItem.show_version, null)?.[1];
+    const outdated = outdatedRows(activeNotice, providerResult?.canonical?.movedTo, match.rows, priorReleasedVersion, nowMs);
+    if (outdated.length) {
+      match.rows = match.rows.filter(row => !outdated.includes(row));
+      const prune = buildScheduleCacheProviderPruneFromRows(
+        { sourceProvider: "tvmaze", providerShowId: "tvmaze:" + reconciledItem.tvmaze_id },
+        outdated.map(row => ({ seasonNumber: row.season_number, episodeNumber: row.episode_number,
+          name: row.name, airDate: row.air_date })));
+      providerResult = { ...providerResult,
+        scheduleCacheProviderPrunes: [...providerResult.scheduleCacheProviderPrunes, prune] };
+      // The merged count still includes the old row. Without this the repair
+      // for a viewer with a backlog would publish it before the new day.
+      if (typeof reconciledItem.provider_released_episodes === "number" &&
+          nowMs < Date.parse(providerResult.canonical.movedTo)) {
+        reconciledItem.provider_released_episodes = Math.min(
+          reconciledItem.provider_released_episodes, activeNotice.previous
+        );
       }
     }
     if (match.confidence === "missing_provider") {
@@ -4888,7 +4985,36 @@ async function reconcile(db, options = {}) {
         }
       }
     }
+    const listingVerified = reconciledItem.show_version && item.tmdb_id === reconciledItem.tmdb_id &&
+      item.tvmaze_id === reconciledItem.tvmaze_id && match.confidence === "direct_id" && !conflicts.length;
+    let outageHoldGap;
+    if (activeNotice && listingVerified && providerResult &&
+        (providerResult.errors.length || providerResult.emptyListing || providerResult.shortListing)) {
+      outageHoldGap = outageGap({
+        notice: activeNotice, result: providerResult, prior: priorReleasedVersion, rows, now: nowMs,
+      });
+    }
+    if (outageHoldGap?.entries?.length && typeof reconciledItem.provider_released_episodes === "number") {
+      reconciledItem.provider_released_episodes = Math.min(
+        reconciledItem.provider_released_episodes, outageHoldGap.previous
+      );
+    }
     const fact = buildReleaseFact(reconciledItem, { ...match, rows: timed?.rows ?? rows }, nowMs, Date.now());
+    if (providerResult?.listingUpdate && (verified ||
+        (listingVerified && "withdrawal" in providerResult.listingUpdate &&
+          (providerResult.sources?.tvmaze || providerResult.sources?.tmdb)))) {
+      fact.listingUpdate = providerResult.listingUpdate;
+    }
+    if (listingVerified && providerResult?.checklistRows) fact.checklistRows = providerResult.checklistRows;
+    if (activeNotice && verified && providerResult?.checklistGap && !outageHoldGap?.entries?.length) {
+      fact.checklistGap = providerResult.checklistGap;
+    } else if (outageHoldGap?.entries?.length) {
+      fact.checklistGap = outageHoldGap;
+      if (typeof fact.releasedEpisodes === "number" && fact.releasedEpisodes > outageHoldGap.previous &&
+          fact.releasedEpisodes <= outageHoldGap.previous + outageHoldGap.entries.length) {
+        fact.releasedEpisodes = outageHoldGap.previous;
+      }
+    }
     if (verified && providerResult?.sources?.tmdb && reconciledItem.release_changes_json) {
       fact.releasedPostponements = releasedPostponements(reconciledItem, rows, startedAt, nowMs);
     }
@@ -5045,7 +5171,7 @@ async function reconcile(db, options = {}) {
     };
     selected.releaseState = available && selected.latestReleased ? "available_now" : selected.nextScheduled ? "upcoming" : "caught_up";
     const stored = storeFactAndDelta(db, selected, item, Date.now(), {
-      viewers, scheduleCacheProviderPrunes: providerResult.scheduleCacheProviderPrunes,
+      nowMs, viewers, scheduleCacheProviderPrunes: providerResult.scheduleCacheProviderPrunes,
     });
     if (stored.changed) changedFacts++;
     for (const row of rows) {

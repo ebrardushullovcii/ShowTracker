@@ -1,3 +1,7 @@
+import { checklistGap, checklistRows, listingUpdate } from "./episodeListingValidators";
+import { acceptWindow, backOnFirstDay, currentWindow, hasWatched, listedKeys, listingCoversRelease, listingFields, latestMove, mayHaveEarlyWatch, openListing, outdatedRow, postponedKeys, postponedRows, publishedWindow, refreshWithdrawnListing, releasedWindow, releaseLimit, sameEvidence, sameTargetIdentities, settlesReceipt, syncedPostponements, unsettledCredit, windowFromRows, withTvmazeDay } from "./lib/episodeListings";
+import { reopenReceipts, settleListingReceipts, viewerEarlyWatches } from "./shows";
+import { receiptFor, type ListingState } from "../lib/tracking/release-matching";
 import { isTimedReleaseVersionCompatible, showRefreshVersion } from "./lib/showRefreshVersion";
 import { hasStreamingFinale, LAST_LOCAL_MIDNIGHT_MS, pruneReversedPostponements, releasedWatchCount, timedSlots, watchedAliases } from "./lib/detailAirtimes";
 import { DEXTER_FINALE, isHistoricalCatalogue } from "../lib/api/reviewed-tv";
@@ -102,6 +106,9 @@ const scheduleCacheProviderPruneValidator = v.object({
 });
 
 const releaseDeltaValidator = v.object({
+  listingUpdate: v.optional(listingUpdate),
+  checklistRows: v.optional(checklistRows),
+  checklistGap: v.optional(checklistGap),
   verifiedSplitHistory: v.optional(v.literal(true)),
   verifiedFinaleClock: v.optional(v.literal(true)),
   streamingBroadcastDay: v.optional(v.string()),
@@ -508,7 +515,7 @@ function computeWatchedEpisodeAggregates(
 async function computeTrackingAggregatesForUserShow(
   ctx: QueryCtx | MutationCtx,
   userShow: Doc<"userShows">,
-  show: Pick<Doc<"shows">, "mediaType" | "totalEpisodes" | "totalSeasons">
+  show: Doc<"shows">
 ) {
   const watchedEpisodes = await ctx.db
     .query("watchedEpisodes")
@@ -517,7 +524,12 @@ async function computeTrackingAggregatesForUserShow(
     )
     .collect();
 
-  return computeWatchedEpisodeAggregates(watchedEpisodes, show);
+  // A larger total can bring in an episode of an announced batch. Its hold has
+  // to arrive with the count, or the watch would stand in for an older one.
+  return {
+    ...computeWatchedEpisodeAggregates(watchedEpisodes, show),
+    ...(currentWindow(show) && { early: { watches: viewerEarlyWatches(show, userShow, watchedEpisodes, Date.now()) } }),
+  };
 }
 
 function shouldRepairTrackingAggregatesForShowPatch(
@@ -540,9 +552,13 @@ function shouldRepairTrackingAggregatesForShowPatch(
 function addTrackingAggregatePatch(
   patch: Partial<Doc<"userShows">>,
   userShow: Doc<"userShows">,
-  aggregate: ReturnType<typeof computeWatchedEpisodeAggregates>
+  aggregate: Awaited<ReturnType<typeof computeTrackingAggregatesForUserShow>>
 ) {
   let changed = false;
+  if (aggregate.early && !sameEvidence((patch.earlyWatches ?? userShow.earlyWatches) ?? [], aggregate.early.watches ?? [])) {
+    patch.earlyWatches = aggregate.early.watches;
+    changed = true;
+  }
   changed =
     setChangedField(
       patch,
@@ -964,10 +980,10 @@ function buildProjectionFields(
     remainingEpisodes,
     lastWatchedAt,
     newEpisodeSignalAt,
-    homeSortAt: Math.max(
+    ...listingFields(show, userShow, Math.max(
       lastWatchedAt,
       typeof newEpisodeSignalAt === "number" ? newEpisodeSignalAt : 0
-    ),
+    )),
     autoPausedAt: userShow.autoPausedAt,
     watchingWithOthers: userShow.watchingWithOthers,
     watchingWithNames: userShow.watchingWithNames,
@@ -2324,6 +2340,188 @@ export const applyReleaseDeltas = mutation({
   },
 });
 
+function shouldResumeForListing(viewer: Doc<"userShows">, show: Doc<"shows">, now: number) {
+  if (!viewer.watchedEpisodesCount) return false;
+  const autoPaused = viewer.status === "paused" && typeof viewer.autoPausedAt === "number";
+  const completedShared = viewer.status === "completed" && viewer.watchingWithOthers === true;
+  if (!autoPaused && !completedShared) return false;
+  const window = currentWindow(show);
+  if (!window?.ready || window.phase !== "waiting" || window.targets.length) return false;
+  const postponed = postponedRows(show, window, now);
+  return window.group.episodes.some((e, i) => !postponed[i] &&
+    (autoPaused ? hasReleaseSinceAutoPause(viewer, e.availableAt, now) : e.availableAt <= now) &&
+    !receiptFor(viewer.listingReceipts, window.group, e));
+}
+
+// Calendar rows of a withdrawn listing, for shows with more viewers than one
+// import transaction can visit. A listing that came back keeps its rows, and
+// one that lost only a part keeps the rest.
+export const removeWithdrawnEvents = internalMutation({
+  args: { showId: v.id("shows"), keys: v.array(v.string()), cursor: v.optional(v.string()) },
+  handler: async (ctx, { showId, keys, cursor }): Promise<void> => {
+    const show = await ctx.db.get(showId);
+    const window = show && currentWindow(show);
+    if (!window) return;
+    const moved = window.phase === "withdrawn" ? undefined : postponedKeys(show, window, Date.now());
+    const removed = moved ? keys.filter(key => moved.includes(key)) : keys;
+    if (!removed.length) return;
+    const page = await withdrawnEvents(ctx, showId, window).paginate({ numItems: 1000, cursor: cursor ?? null });
+    await deleteWithdrawnEvents(ctx, removed, page.page);
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.scheduleConfidence.removeWithdrawnEvents,
+        { showId, keys, cursor: page.continueCursor });
+    }
+  },
+});
+
+function withdrawnEvents(ctx: MutationCtx, showId: Id<"shows">, { group }: ListingState) {
+  const from = new Date(Date.parse(group.episodes[0].day) - 86400000).toISOString().slice(0, 10);
+  return ctx.db.query("userScheduleEvents").withIndex("by_show_date", q => q.eq("showId", showId).gte("date", from));
+}
+
+async function deleteWithdrawnEvents(ctx: MutationCtx, keys: string[], events: Doc<"userScheduleEvents">[]) {
+  for (const event of events) {
+    if (event.mediaType === "tv" && keys.includes(event.seasonNumber + ":" + event.episodeNumber)) {
+      await ctx.db.delete(event._id);
+    }
+  }
+}
+
+// A watch that was confirmed early follows its listing to the new day, or back
+// to the first one. The recount reads that day from the current listing.
+export const retimeListingWatches = internalMutation({
+  args: { showId: v.id("shows"), cursor: v.optional(v.string()) },
+  handler: async (ctx, { showId, cursor }): Promise<void> => {
+    const show = await ctx.db.get(showId);
+    const window = show && currentWindow(show);
+    if (!window) return;
+    const page = await ctx.db.query("userShows").withIndex("by_showId", q => q.eq("showId", showId))
+      .paginate({ numItems: 50, cursor: cursor ?? null });
+    for (const user of page.page) {
+      if (!user.earlyWatches?.length && !mayHaveEarlyWatch(user, window.group)) continue;
+      const patch: Partial<Doc<"userShows">> = {};
+      if (!addTrackingAggregatePatch(patch, user, await computeTrackingAggregatesForUserShow(ctx, user, show))) continue;
+      await ctx.db.patch(user._id, patch);
+      await patchProjectionForUserShow(ctx, { ...user, ...patch }, show);
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.scheduleConfidence.retimeListingWatches,
+      { showId, cursor: page.continueCursor });
+  },
+});
+
+// TMDB can replace an episode after watches were moved onto it. The saved watch
+// comes back, so each viewer can say whether it is the same story.
+export const reopenReplacedReceipts = internalMutation({
+  args: { showId: v.id("shows"), cursor: v.optional(v.string()) },
+  handler: async (ctx, { showId, cursor }): Promise<void> => {
+    const show = await ctx.db.get(showId);
+    const window = show && currentWindow(show);
+    if (window?.phase !== "review" || !window.priorTargets?.length) return;
+    const page = await ctx.db.query("userShows").withIndex("by_showId", q => q.eq("showId", showId))
+      .paginate({ numItems: 50, cursor: cursor ?? null });
+    for (const viewer of page.page) {
+      if (mayHaveEarlyWatch(viewer, window.group)) await reopenReceipts(ctx, viewer, window);
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.scheduleConfidence.reopenReplacedReceipts,
+      { showId, cursor: page.continueCursor });
+  },
+});
+
+// Only the compact listing annotation changes at this clock. A timer from
+// a previous provider response cannot publish a moved or cancelled batch.
+export const publishListingPage = internalMutation({
+  args: {
+    showId: v.id("shows"), anchorId: v.number(), at: v.number(),
+    cursor: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<void> => {
+    const show = await ctx.db.get(args.showId);
+    if (!show || Date.now() < args.at) return;
+    const window = currentWindow(show);
+    if (!window || window.group.anchor.id !== args.anchorId || window.phase === "withdrawn") return;
+    if ((window.phase === "waiting" || (window.phase === "matched" && !args.cursor)) &&
+        !window.group.episodes.some(e => e.availableAt === args.at)) return;
+    if (window.phase === "waiting" && !window.targets.length && !window.ready) return;
+    const now = Date.now();
+    const showPatch = openListing(show, now);
+    if (Object.keys(showPatch).length) await ctx.db.patch(show._id, showPatch);
+    const activeShow = { ...show, ...showPatch };
+    const activeWindow = currentWindow(activeShow)!;
+    if (activeWindow.phase === "withdrawn") {
+      await refreshWithdrawnListing(ctx, show._id, listedKeys(window));
+      return;
+    }
+    const released = activeShow.releasedEpisodes ?? 0;
+    const hasNewRows = activeWindow.targets.length > 0 && released > activeWindow.group.previous;
+    const postponed = show.postponedEpisodes?.some(p => p.date > now);
+    if (activeWindow.phase === "waiting" && activeWindow.targets.length && !(postponed && hasNewRows) &&
+        !activeWindow.group.episodes.some(e => e.availableAt > now)) {
+      // TMDB can date the row a day later than the announcement. Finish then.
+      const day = Math.max(...activeWindow.targets.map(t => Date.parse(t.day)));
+      if (day > now) await ctx.scheduler.runAt(day, internal.scheduleConfidence.publishListingPage,
+        { showId: args.showId, anchorId: args.anchorId, at: args.at });
+      return;
+    }
+    const page = await ctx.db.query("userShows").withIndex("by_showId", q => q.eq("showId", args.showId))
+      .paginate({ numItems: 50, cursor: args.cursor ?? null });
+    for (const user of page.page) {
+      const patch: Partial<Doc<"userShows">> = {};
+      // A confirmed early mark on the new row was outside the known list until now.
+      if (hasNewRows && hasWatched(user, activeWindow.targets)) {
+        addTrackingAggregatePatch(patch, user, await computeTrackingAggregatesForUserShow(ctx, user, activeShow));
+      }
+      const viewer = { ...user, ...patch };
+      const watched = releasedWatchCount(viewer, now, released);
+      let opened = false;
+      if (hasNewRows && watched + unsettledCredit(activeShow, viewer, now) < released &&
+          !listingCoversRelease(activeShow, viewer, released, now)) {
+        if (user.status === "completed" || hasReleaseSinceAutoPause(viewer, args.at, now)) {
+          patch.status = watched > 0 ? "watching" : "plan_to_watch";
+          patch.completedAt = undefined;
+          patch.autoPausedAt = undefined;
+          patch.droppedAt = undefined;
+          patch.statusChangedAt = now;
+          patch.newEpisodeSignalAt = Math.max(user.newEpisodeSignalAt ?? 0, args.at);
+          opened = patch.status === "watching";
+        } else if (user.status === "watching") {
+          const nextSignalAt = Math.max(user.newEpisodeSignalAt ?? 0, args.at);
+          if (nextSignalAt !== user.newEpisodeSignalAt) patch.newEpisodeSignalAt = nextSignalAt;
+          opened = true;
+        }
+      } else if (shouldResumeForListing(user, activeShow, now)) {
+        patch.status = "watching";
+        patch.completedAt = undefined;
+        patch.autoPausedAt = undefined;
+        patch.statusChangedAt = now;
+        opened = true;
+      }
+      if (Object.keys(patch).length > 0) await ctx.db.patch(user._id, patch);
+      if (activeWindow.phase === "matched" && user.listingReceipts?.some(r => settlesReceipt(activeWindow, r))) {
+        await ctx.scheduler.runAfter(0, internal.scheduleConfidence.settleViewerListing, { userShowId: user._id });
+      } else {
+        await patchProjectionForUserShow(ctx, { ...user, ...patch }, activeShow);
+      }
+      // The last push check ran while the episode was still held, and planned
+      // its next one for tomorrow.
+      if (opened) await refreshWatchlistPush(ctx, user.userId);
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.scheduleConfidence.publishListingPage,
+        { ...args, cursor: page.continueCursor });
+    }
+  },
+});
+
+export const settleViewerListing = internalMutation({
+  args: { userShowId: v.id("userShows") },
+  handler: async (ctx, { userShowId }): Promise<void> => {
+    const user = await ctx.db.get(userShowId);
+    if (!user?.listingReceipts?.length) return;
+    const show = await ctx.db.get(user.showId);
+    if (show) await settleListingReceipts(ctx, show, user);
+  },
+});
+
 // Reuse the nightly viewer transitions, reading current progress at airtime.
 // Never replay a stale schedule, viewer snapshot, repair or provider prune.
 export const publishTimedEpisode = internalMutation({
@@ -2508,8 +2706,8 @@ async function applyDeltas(ctx: MutationCtx, args: {
       const previousBatch = show?.partialSeasonRelease;
       const showPatch: Partial<Doc<"shows">> = {};
       if (partial) showPatch.partialSeasonRelease = partial;
-      const releasedEpisodes = clampOptionalCount(delta.releasedEpisodes);
-      const totalEpisodes = clampOptionalCount(delta.totalEpisodes);
+      let releasedEpisodes = clampOptionalCount(delta.releasedEpisodes);
+      let totalEpisodes = clampOptionalCount(delta.totalEpisodes);
       // A newly verified clock replaces a provisional postponement for
       // that coordinate. Do not release unrelated holds in the same show.
       const directUpdate = show && delta.matchConfidence === "direct_id" && delta.expectedShowVersion &&
@@ -2571,11 +2769,20 @@ async function applyDeltas(ctx: MutationCtx, args: {
           ? delta.upcomingEpisodes ?? [] : [delta.nextScheduled];
         const published = directUpdate && releasedEpisodes && releasedEpisodes >= (show.releasedEpisodes ?? 0)
           ? [delta.latestReleased, ...(delta.releasedBatch ?? [])] : [];
+        let movesAgain = false;
         const kept = show.postponedEpisodes.filter(p => {
           const matches = (e: Infer<typeof episodeFactValidator> | undefined) =>
             e?.seasonNumber === p.season && e.episodeNumber === p.episode;
           if ((restoredStream || verifiedReplacement) && matches(finale)) return false;
           if (p.date <= Date.now() || armed.some(matches)) return false;
+          if (directUpdate && delta.providerIds.imdbId === show.imdbId &&
+              backOnFirstDay(show, delta.listingUpdate, p, delta.reconciledAt, Date.now())) return false;
+          const moved = latestMove(show, delta.listingUpdate ?? delta.checklistRows, p);
+          if (moved && moved > Date.now()) return movesAgain = true;
+          if (moved && published.some(e => matches(e) && Date.parse(e?.airDate ?? "") === moved)) {
+            corrections.set(p.season + ":" + p.episode, Math.max(moved, p.originalAt));
+            return false;
+          }
           if (p.originalAt > Date.now() || [delta.nextScheduled, ...(delta.upcomingEpisodes ?? [])].some(matches)) return true;
           const times = new Set(published.filter(matches).map(publishedTime));
           const [at] = times;
@@ -2586,8 +2793,9 @@ async function applyDeltas(ctx: MutationCtx, args: {
         // An older worker or a fallback can send a count without the
         // corrected coordinates. Do not create an impossible actionable
         // gap or rewrite the schedule while those positions remain held.
+        // releaseLimit already leaves out a premiere that moves again.
         const total = totalEpisodes ?? show.totalEpisodes;
-        if (total !== undefined && releasedEpisodes !== undefined &&
+        if (!movesAgain && total !== undefined && releasedEpisodes !== undefined &&
             releasedEpisodes > (show.releasedEpisodes ?? 0) && releasedEpisodes + kept.length > total) {
           result.supersededShowIds.push(show._id);
           continue;
@@ -2614,6 +2822,37 @@ async function applyDeltas(ctx: MutationCtx, args: {
         }
       }
 
+      const listingIdentity = show && directUpdate && (atAirtime || delta.providerIds.imdbId === show.imdbId);
+      const listingShow = show && { ...show, ...showPatch };
+      const observed = listingShow && delta.checklistRows ? windowFromRows(listingShow, delta.checklistRows, Date.now()) : undefined;
+      const incomingWindow = listingShow && delta.listingUpdate
+        ? withTvmazeDay(listingShow, delta.listingUpdate, delta.checklistRows?.movedTo, Date.now()) : observed;
+      const window = !listingIdentity || !listingShow ? undefined : incomingWindow
+        ? acceptWindow(listingShow, incomingWindow, Date.now(), releasedEpisodes)
+        : publishedWindow(listingShow, releasedEpisodes, delta.latestReleased);
+      // Every import path ends here, including a provider outage or an older
+      // worker. None of them may count an announced episode before its time.
+      const latestAt = delta.latestReleased ? getEpisodeSignalAt(delta.latestReleased) : null;
+      const activeListing = window ?? (show ? currentWindow(show) : undefined);
+      const limit = listingShow ? releaseLimit(listingShow, activeListing, Date.now(), latestAt,
+        !delta.checklistGap && !atAirtime && !window) : undefined;
+      // The calendar can hold a row only if the listing knows its position.
+      // Any other number for a held episode must wait for its own import.
+      const unlisted = (e: { seasonNumber: number; episodeNumber: number }) =>
+        ![...(activeListing?.targets ?? []), ...(activeListing?.group.episodes ?? []),
+          ...(show?.checklistGap?.entries ?? [])].some(row =>
+          row.season === e.seasonNumber && row.episode === e.episodeNumber);
+      const listedRows = limit?.signalAt !== null ? delta : { ...delta,
+        latestReleased: delta.latestReleased && unlisted(delta.latestReleased) ? undefined : delta.latestReleased,
+        releasedBatch: delta.releasedBatch?.filter(e => !unlisted(e) || (getEpisodeSignalAt(e) ?? 0) < latestAt!) };
+      // TVMaze's old day for a moved premiere would also remove the new one.
+      const outdated = listingShow ? outdatedRow({ ...listingShow, episodeWindow: activeListing }, Date.now()) : () => false;
+      const calendar = { ...listedRows,
+        latestReleased: outdated(listedRows.latestReleased) ? undefined : listedRows.latestReleased,
+        releasedBatch: listedRows.releasedBatch?.filter(e => !outdated(e)),
+        nextScheduled: outdated(listedRows.nextScheduled) ? undefined : listedRows.nextScheduled,
+        upcomingEpisodes: listedRows.upcomingEpisodes?.filter(e => !outdated(e)) };
+
       if (
         delta.scheduleCacheProviderPrunes &&
         delta.scheduleCacheProviderPrunes.length > 0
@@ -2629,7 +2868,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
       }
       if (delta.scheduleCachePruneOnly === true) continue;
       if (delta.scheduleCacheMaintenance === true || finaleDay) {
-        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta, previousBatch);
+        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, calendar, previousBatch);
         result.scheduleCacheRowsUpdated += scheduleCacheResult.updated;
         result.scheduleCacheRowsSkipped += scheduleCacheResult.skippedUnchanged;
         scheduleCacheAlreadyMaintained = true;
@@ -2642,6 +2881,14 @@ async function applyDeltas(ctx: MutationCtx, args: {
         continue;
       }
       result.matchedShows += 1;
+
+      if (limit && releasedEpisodes !== undefined && releasedEpisodes > limit.count) {
+        if (totalEpisodes !== undefined && totalEpisodes > limit.count &&
+            totalEpisodes <= Math.max(releasedEpisodes, limit.count + limit.size)) {
+          totalEpisodes = Math.max(show.totalEpisodes ?? 0, limit.count);
+        }
+        releasedEpisodes = limit.count;
+      }
 
       if (typeof releasedEpisodes === "number") {
         const cappedReleasedEpisodes =
@@ -2668,6 +2915,32 @@ async function applyDeltas(ctx: MutationCtx, args: {
         showPatch.imdbId = delta.providerIds.imdbId;
       }
 
+      const gap = directUpdate && show.mediaType === "tv" && show.imdbId && delta.providerIds.imdbId === show.imdbId
+        ? delta.checklistGap : undefined;
+      if (gap && gap.entries.length && gap.previous === releasedEpisodes &&
+          Number.isSafeInteger(gap.season) && gap.season >= 1 && (show.releasedEpisodes ?? 0) <= gap.previous &&
+          gap.entries.every(e => (e.season === gap.season + 1 || (gap.until && e.season === gap.season)) &&
+            Number.isSafeInteger(e.episode) &&
+            e.episode >= 1 && Number.isFinite(Date.parse(e.day)))) {
+        if (!sameEvidence(show.checklistGap, gap)) showPatch.checklistGap = gap;
+      } else if (show.checklistGap && (
+          window ||
+          (atAirtime && typeof releasedEpisodes === "number" && releasedEpisodes > show.checklistGap.previous) ||
+          (gap && (!gap.entries.length || gap.previous > show.checklistGap.previous ||
+            gap.season > show.checklistGap.season))
+      )) {
+        showPatch.checklistGap = undefined;
+      }
+      if (window) {
+        const listing = releasedWindow(window, currentWindow(show), showPatch.releasedEpisodes ?? show.releasedEpisodes ?? 0, latestAt, Date.now());
+        if (!sameEvidence(show.episodeWindow, listing)) showPatch.episodeWindow = listing;
+        const postponed = syncedPostponements(listingShow!, listing, Date.now());
+        if (!sameEvidence(listingShow!.postponedEpisodes, postponed)) showPatch.postponedEpisodes = postponed;
+        if (window.phase === "matched" || window.phase === "review") {
+          const latestSeason = Math.max(...window.targets.map(t => t.season));
+          if (latestSeason > (show.totalSeasons ?? 0)) showPatch.totalSeasons = latestSeason;
+        }
+      }
       const catalogueChanged = Object.keys(showPatch).length > 0;
       setChangedField(showPatch, show, "timedReleaseAt", delta.timedReleaseAt);
       setChangedField(showPatch, show, "timedReleaseCount", delta.timedReleaseCount);
@@ -2679,6 +2952,48 @@ async function applyDeltas(ctx: MutationCtx, args: {
         result.skippedUnchangedShows += 1;
       }
       const patchedShow = { ...show, ...showPatch };
+      const changedWindow = showPatch.episodeWindow;
+      const windowWithdrawn = changedWindow?.phase === "withdrawn";
+      if (windowWithdrawn) {
+        const staleEvents = await withdrawnEvents(ctx, show._id, changedWindow).take(1000);
+        // The second withdrawal has no targets left, only the first ones.
+        const keys = listedKeys({ ...changedWindow,
+          targets: [...show.episodeWindow?.targets ?? [], ...show.episodeWindow?.priorTargets ?? []] });
+        await deleteWithdrawnEvents(ctx, keys, staleEvents);
+        if (staleEvents.length === 1000) await ctx.scheduler.runAfter(0,
+          internal.scheduleConfidence.removeWithdrawnEvents, { showId: show._id, keys });
+      }
+      // A part of the batch can move back while the rest never left.
+      if (("postponedEpisodes" in showPatch && currentWindow(patchedShow)) ||
+          (changedWindow && (windowWithdrawn ? changedWindow.movedTo || show.episodeWindow?.movedTo
+            : show.episodeWindow?.phase === "withdrawn"))) {
+        await ctx.scheduler.runAfter(0, internal.scheduleConfidence.retimeListingWatches, { showId: show._id });
+      }
+      if (changedWindow?.phase === "review" && changedWindow.priorTargets?.length &&
+          !sameTargetIdentities(show.episodeWindow?.targets ?? [], changedWindow.targets)) {
+        await ctx.scheduler.runAfter(0, internal.scheduleConfidence.reopenReplacedReceipts, { showId: show._id });
+      }
+      if (changedWindow?.ready && changedWindow.phase === "waiting") {
+        const prev = show.episodeWindow;
+        const prevReadyTimes = new Set(
+          prev?.phase === "waiting" && prev.ready && prev.group.anchor.id === changedWindow.group.anchor.id
+            ? prev.group.episodes.map(e => e.availableAt) : []
+        );
+        const times = new Set(changedWindow.group.episodes.map(e => e.availableAt));
+        for (const at of times) {
+          if (at <= Date.now() || prevReadyTimes.has(at)) continue;
+          await ctx.scheduler.runAt(at, internal.scheduleConfidence.publishListingPage, {
+            showId: show._id, anchorId: changedWindow.group.anchor.id, at,
+          });
+        }
+      }
+      if (changedWindow?.phase === "waiting" && changedWindow.targets.length) {
+        // Rows that arrived after their own time have no timer left to open them.
+        const at = Math.max(...changedWindow.group.episodes.map(e => e.availableAt).filter(at => at <= Date.now()));
+        if (Number.isFinite(at)) await ctx.scheduler.runAfter(0, internal.scheduleConfidence.publishListingPage, {
+          showId: show._id, anchorId: changedWindow.group.anchor.id, at,
+        });
+      }
       if (delta.timedReleaseAt !== undefined && delta.nextScheduled && Object.keys(showPatch).length) {
         await ctx.scheduler.runAt(delta.timedReleaseAt, internal.scheduleConfidence.publishTimedEpisode, {
           showId: show._id, version: showRefreshVersion(patchedShow),
@@ -2690,14 +3005,12 @@ async function applyDeltas(ctx: MutationCtx, args: {
         delta.trackingAggregateRepair === true;
 
       if (!scheduleCacheAlreadyMaintained) {
-        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, delta, previousBatch);
+        const scheduleCacheResult = await upsertScheduleCacheEntry(cache, calendar, previousBatch);
         result.scheduleCacheRowsUpdated += scheduleCacheResult.updated;
         result.scheduleCacheRowsSkipped += scheduleCacheResult.skippedUnchanged;
       }
 
-      const signalAt = delta.latestReleased
-        ? getEpisodeSignalAt(delta.latestReleased)
-        : null;
+      const signalAt = limit?.signalAt !== undefined ? limit.signalAt : latestAt;
       const scheduledReturn = delta.matchConfidence === "direct_id" && delta.nextScheduled?.airTimestamp &&
         delta.nextScheduled.airTimestamp > args.generatedAt &&
         episodeAirtimeMs(delta.nextScheduled.airDate) === delta.nextScheduled.airTimestamp;
@@ -2728,6 +3041,26 @@ async function applyDeltas(ctx: MutationCtx, args: {
         .withIndex("by_showId", (q) => q.eq("showId", show._id))
         .take(1000);
 
+      if (userShows.length === 1000 &&
+          (windowWithdrawn || changedWindow?.phase === "waiting" || "checklistGap" in showPatch)) {
+        // Nobody past this page has the new holds or calendar yet, and the
+        // publisher may not run before release night.
+        await ctx.scheduler.runAfter(0, internal.shows.runRefreshProjectionsForShow, {
+          showId: show._id, ...(windowWithdrawn && { invalidateScheduleProjection: true }),
+        });
+      }
+      if (changedWindow && userShows.length === 1000) {
+        if (!windowWithdrawn) {
+          // The publisher only accepts one of the listed times. A matched or
+          // reviewed batch is complete, so its last time covers every viewer.
+          const times = changedWindow.group.episodes.map(e => e.availableAt)
+            .filter(at => changedWindow.phase !== "waiting" || at <= Date.now());
+          const at = times[times.length - 1];
+          if (at) await ctx.scheduler.runAt(Math.max(Date.now(), at), internal.scheduleConfidence.publishListingPage, {
+            showId: show._id, anchorId: changedWindow.group.anchor.id, at,
+          });
+        }
+      }
       for (const userShow of userShows) {
         const userPatch: Partial<Doc<"userShows">> = {};
         if (userShow.earlyWatches?.length && directUpdate) {
@@ -2782,7 +3115,7 @@ async function applyDeltas(ctx: MutationCtx, args: {
           if (aliases?.length && aliases !== userShow.splitEpisodeAliases) userPatch.splitEpisodeAliases = aliases;
         }
         const trackingAggregate = shouldRepairTrackingAggregates
-          ? await computeTrackingAggregatesForUserShow(ctx, userShow, patchedShow)
+          ? await computeTrackingAggregatesForUserShow(ctx, { ...userShow, ...userPatch }, patchedShow)
           : null;
 
         if (
@@ -2792,11 +3125,17 @@ async function applyDeltas(ctx: MutationCtx, args: {
           result.repairedTrackingAggregates += 1;
         }
 
-        const watchedCount = releasedWatchCount({ ...userShow, ...userPatch }, Date.now(), patchedShow.releasedEpisodes);
+        const nowForUser = Date.now();
+        const watchedCount = releasedWatchCount({ ...userShow, ...userPatch }, nowForUser, releasedEpisodes);
         const lastWatchedAt =
           trackingAggregate?.lastWatchedAt ?? userShow.lastWatchedAt;
+        // Use the repaired history. A watch that already moved from the listing to
+        // the checklist must not count as a new episode on the next import.
+        const viewer = { ...userShow, ...userPatch };
         const hasReleasedUnwatched =
-          typeof releasedEpisodes === "number" && watchedCount < releasedEpisodes;
+          typeof releasedEpisodes === "number" &&
+          watchedCount + unsettledCredit(patchedShow, viewer, nowForUser) < releasedEpisodes &&
+          !listingCoversRelease(patchedShow, viewer, releasedEpisodes, nowForUser);
         const effectiveReleaseState =
           delta.releaseState === "available_now" &&
           typeof releasedEpisodes === "number" &&
@@ -2840,10 +3179,18 @@ async function applyDeltas(ctx: MutationCtx, args: {
           result.clearedStaleEpisodeSignals += 1;
         }
 
+        if (!userPatch.status && shouldResumeForListing(userShow, patchedShow, Date.now())) {
+          userPatch.status = "watching";
+          userPatch.completedAt = undefined;
+          userPatch.autoPausedAt = undefined;
+          userPatch.statusChangedAt = Date.now();
+          result.resumedAutoPausedShows++;
+        }
+        const activeWaitingListing = currentWindow(patchedShow)?.phase === "waiting";
         if (
           // A confirmed upcoming release supersedes the old terminal state.
           // A second viewer's backlog must not complete this viewer early.
-          delta.timedReleaseAt === undefined && !scheduledReturn &&
+          delta.timedReleaseAt === undefined && !scheduledReturn && !activeWaitingListing &&
           shouldCompleteCaughtUpTerminalUserShow(
             userShow,
             patchedShow,
@@ -2880,11 +3227,20 @@ async function applyDeltas(ctx: MutationCtx, args: {
         }
 
         const patchedUserShow = { ...userShow, ...userPatch };
+        const matchedWindow = currentWindow(patchedShow);
+        if (matchedWindow?.phase === "matched" &&
+            patchedUserShow.listingReceipts?.some(r => settlesReceipt(matchedWindow, r))) {
+          // Isolate long watch histories from one another and the import
+          // transaction. The prior Home row remains until attachment commits.
+          await ctx.scheduler.runAfter(0, internal.scheduleConfidence.settleViewerListing,
+            { userShowId: userShow._id });
+          continue;
+        }
         const projectionPatched = await patchProjectionForUserShow(
           ctx,
           patchedUserShow,
           patchedShow,
-          corrections.size > 0 || movedFinale,
+          corrections.size > 0 || movedFinale || windowWithdrawn,
         );
         if (projectionPatched) {
           result.patchedFeedProjections += 1;

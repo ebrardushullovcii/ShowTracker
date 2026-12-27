@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 export function database(seed) {
   const tables = structuredClone(seed);
   const reads = {}, bytes = {}, writesByTable = {};
+  const pages = new Map(); // cursor -> rows already returned
   let writes = 0;
   const record = (table, rows) => {
     reads[table] = (reads[table] ?? 0) + rows.length;
@@ -45,8 +46,11 @@ export function database(seed) {
         async first() { return record(table, result().slice(0, 1))[0] ?? null; },
         async unique() { const rows = result(); assert.ok(rows.length <= 1); return record(table, rows)[0] ?? null; },
         async paginate({ cursor, numItems }) {
-          const start = Number(cursor ?? 0), rows = result();
-          return { page: record(table, rows.slice(start, start + numItems)), isDone: start + numItems >= rows.length, continueCursor: String(start + numItems) };
+          // A real cursor is a position, so deleting an earlier page never skips rows.
+          const seen = pages.get(cursor) ?? new Set(), rows = result().filter(row => !seen.has(row));
+          const page = rows.slice(0, numItems), next = `${seen.size + page.length}#${pages.size}`;
+          pages.set(next, new Set([...seen, ...page]));
+          return { page: record(table, page), isDone: page.length === rows.length, continueCursor: next };
         },
       };
       return query;

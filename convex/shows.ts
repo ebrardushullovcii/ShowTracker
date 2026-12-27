@@ -1,7 +1,9 @@
 import { enrolledViewer, readConflict, waitingForDeferredWatches } from "./lib/futureWatch";
+import { announcedGap, attachReceipt, countsMovedPremiere, currentWindow, earlyWatchAt, finishedPositions, listedKeys, listingCoversRelease, listingFields, matchingReceipt, movedWindow, postponedKeys, postponedRows, postponedWindow, refreshWithdrawnListing, settlesReceipt, unsettledCredit } from "./lib/episodeListings";
+import { isUnlistedRow, listingHold, matchRelease, precedesListing, receiptFor, receiptNeedsReview, withListedEpisodes, type ListingReceipt } from "../lib/tracking/release-matching";
 import { showRefreshVersion } from "./lib/showRefreshVersion";
 import { activePostponements, requireReleasedEpisodes, detailAirtimes, earlyCreditThreshold, effectiveEarlyAt, pendingAirtimes, pendingEpisodeKeys, releasedWatchCount, timedSlots,
-  hasStreamingFinale, LAST_LOCAL_MIDNIGHT_MS, mayBulkUnwatch, restoreReleasedSlots, retimeEarlyWatches, retractSlots, undidReleasedWatch, watchedAliases } from "./lib/detailAirtimes";
+  hasStreamingFinale, LAST_LOCAL_MIDNIGHT_MS, mayBulkUnwatch, restoreReleasedSlots, retimeEarlyWatches, retractListing, retractSlots, undidReleasedWatch, watchedAliases } from "./lib/detailAirtimes";
 import { DEXTER_FINALE, isHistoricalCatalogue, matchesDexterFinaleSeason, matchesDexterFinaleSummary, reviewedUndatedEpisodes } from "../lib/api/reviewed-tv";
 import { hasReviewedGap, isReviewedSeries, needsSplitReview } from "../lib/tracking/reviewed-splits";
 import { hasReleaseSinceAutoPause, INACTIVITY_THRESHOLD_DAYS } from "../lib/tracking/auto-pause";
@@ -310,7 +312,7 @@ function buildFeedProjectionFields(
     remainingEpisodes,
     lastWatchedAt,
     newEpisodeSignalAt,
-    homeSortAt,
+    ...listingFields(show, userShow, homeSortAt),
     autoPausedAt: userShow.autoPausedAt,
     watchingWithOthers: userShow.watchingWithOthers,
     watchingWithNames: userShow.watchingWithNames,
@@ -350,6 +352,7 @@ const FEED_PROJECTION_COMPARE_KEYS: Array<
   "relationRootAnilistId",
   "watchedEpisodesCount",
   "remainingEpisodes",
+  "listingProgress",
   "lastWatchedAt",
   "newEpisodeSignalAt",
   "homeSortAt",
@@ -419,7 +422,8 @@ function withScheduleProjectionStamp(
 async function upsertFeedProjectionForUserShowDoc(
   ctx: MutationCtx,
   userShow: Doc<"userShows">,
-  show: Doc<"shows">
+  show: Doc<"shows">,
+  calendarChanged = false,
 ) {
   const existing = await ctx.db
     .query("feedProjections")
@@ -430,9 +434,10 @@ async function upsertFeedProjectionForUserShowDoc(
     buildFeedProjectionFields(userShow, show),
     existing
   );
+  if (calendarChanged) fields.scheduleProjectionUpdatedAt = Date.now();
 
   if (existing) {
-    if (!hasFeedProjectionChanges(existing, fields)) {
+    if (!calendarChanged && !hasFeedProjectionChanges(existing, fields)) {
       return false;
     }
     await ctx.db.patch(existing._id, fields);
@@ -548,6 +553,8 @@ export const refreshProjectionsForShow = internalMutation({
   args: {
     showId: v.id("shows"),
     cursor: v.optional(v.string()),
+    // The shared calendar lost a row. Stop using each viewer's saved copy.
+    invalidateScheduleProjection: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const show = await ctx.db.get(args.showId);
@@ -566,7 +573,8 @@ export const refreshProjectionsForShow = internalMutation({
       const projectionUpdated = await upsertFeedProjectionForUserShowDoc(
         ctx,
         userShow,
-        show
+        show,
+        args.invalidateScheduleProjection,
       );
       if (projectionUpdated) {
         updated += 1;
@@ -584,6 +592,7 @@ export const refreshProjectionsForShow = internalMutation({
 export const runRefreshProjectionsForShow = internalAction({
   args: {
     showId: v.id("shows"),
+    invalidateScheduleProjection: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     let cursor: string | undefined;
@@ -597,7 +606,7 @@ export const runRefreshProjectionsForShow = internalAction({
         nextCursor: string | null;
         isDone: boolean;
       } = await ctx.runMutation(internal.shows.refreshProjectionsForShow, {
-        showId: args.showId,
+        ...args,
         cursor,
       });
 
@@ -670,7 +679,7 @@ export const resumeCompletedUserShowsForNewReleasedEpisodes = internalMutation({
       if (shouldCheckForResume) {
         if (releasedEpisodeCount === null) {
           skippedFutureOnly += 1;
-        } else if (!shouldResumeForNewContent(userShow, releasedEpisodeCount, latestReleaseAt, now)) {
+        } else if (!shouldResumeForNewContent(userShow, show, releasedEpisodeCount, latestReleaseAt, now)) {
           skippedUnchanged += 1;
         } else {
           const watchedEpisodesCount = Math.max(
@@ -1623,6 +1632,7 @@ function serializeHomeFeedItems(items: HomeFeedProjectionItem[]) {
 }
 
 function selectHomeFeedItemsFromProjections(args: {
+  includeListings?: boolean;
   projections: Doc<"feedProjections">[];
   globalRelationMode: AnimeHomeRelationMode;
   pausedSectionMode: HomePausedSectionMode;
@@ -1632,7 +1642,7 @@ function selectHomeFeedItemsFromProjections(args: {
 }) {
   const hydrated: HomeFeedProjectionItem[] = [];
   for (const projection of args.projections) {
-    const item = hydrateHomeFeedProjection(projection);
+    const item = hydrateHomeFeedProjection(withListedEpisodes(projection, !!args.includeListings));
     if (item) {
       hydrated.push(item);
     }
@@ -1967,6 +1977,7 @@ export const getHomeFeed = query({
 });
 
 async function getHomeFeedSection(ctx: QueryCtx, args: {
+  includeListings?: boolean;
   section: HomeFeedSection;
   limit?: number;
   mediaFilter?: "tv" | "anime";
@@ -2014,6 +2025,7 @@ async function getHomeFeedSection(ctx: QueryCtx, args: {
 
   const selected = selectHomeFeedItemsFromProjections({
     projections,
+    includeListings: args.includeListings,
     globalRelationMode,
     pausedSectionMode,
     relationModeByRoot,
@@ -2028,10 +2040,12 @@ export const getHomeActiveFeed = query({
   args: {
     limit: v.optional(v.number()),
     mediaFilter: homeFeedMediaFilterValidator,
+    includeListings: v.optional(v.boolean()),
   },
   handler: async (ctx, args) =>
     getHomeFeedSection(ctx, {
       section: "active",
+      includeListings: args.includeListings,
       limit: args.limit,
       mediaFilter: args.mediaFilter,
     }),
@@ -2054,10 +2068,12 @@ export const getHomeWatchingWithOthersFeed = query({
   args: {
     limit: v.optional(v.number()),
     mediaFilter: homeFeedMediaFilterValidator,
+    includeListings: v.optional(v.boolean()),
   },
   handler: async (ctx, args) =>
     getHomeFeedSection(ctx, {
       section: "watching_with_others",
+      includeListings: args.includeListings,
       limit: args.limit,
       mediaFilter: args.mediaFilter,
     }),
@@ -2696,6 +2712,39 @@ async function invalidateUserStatsCache(ctx: MutationCtx, userId: Id<"users">) {
   }
 }
 
+// Confirmed watches that do not count yet, each with the time it starts to.
+export function viewerEarlyWatches(
+  show: Doc<"shows">, userShow: Doc<"userShows">, watchedEpisodes: Doc<"watchedEpisodes">[], now: number,
+): Doc<"userShows">["earlyWatches"] {
+  // A date-only episode can already be watched locally while the shared
+  // catalogue still ends at E9. Credit it only against its own position,
+  // never against an earlier gap. The original watch remains unchanged.
+  const localFinale = show.mediaType === "tv" && show.tmdbId === DEXTER_FINALE.tmdbId &&
+    show.tvmazeId === DEXTER_FINALE.tvmazeId && show.imdbId === DEXTER_FINALE.imdbId &&
+    show.releasedEpisodes === 19 && show.totalEpisodes === 20
+    ? show.postponedEpisodes?.find(p => p.season === 2 && p.episode === 10 &&
+      p.date >= Date.parse(DEXTER_FINALE.broadcastDay) && p.date % 86400000 === 0) : undefined;
+  const early = watchedEpisodes.flatMap(e => {
+    // A watch confirmed before TMDB's total included the episode has no hold to
+    // move when its premiere is postponed. Give it the new day on this recount.
+    const at = earlyWatchAt(show, e, effectiveEarlyAt(e, userShow), now);
+    if (at === undefined && localFinale && e.season === 2 && e.episode === 10) {
+      return [{ season: 2, episode: 10, at: localFinale.date, position: 20, dateOnly: true as const }];
+    }
+    const prior = userShow.earlyWatches?.find(w => w.season === e.season && w.episode === e.episode);
+    const position = prior ? prior.position : e.earlyPosition;
+    // Remember an earlier corrected airtime through the original timestamp.
+    // A subsequent rewatch must not put it back on the old clock.
+    if (at === undefined || !isWatchedEpisodeWithinKnownShowBounds(show, e)) return [];
+    const until = at + (prior?.dateOnly ? LAST_LOCAL_MIDNIGHT_MS : 0);
+    const unreleased = prior?.dateOnly && position && position > (show.releasedEpisodes ?? 0);
+    return unreleased || Math.max(until, e.confirmedEarlyAt ?? 0) > now
+      ? [{ season: e.season, episode: e.episode, at, ...(position && { position }),
+          ...(prior?.dateOnly && { dateOnly: true as const }) }] : [];
+  });
+  return early.length ? early : undefined;
+}
+
 async function refreshUserShowTrackingAggregatesForDoc(
   ctx: MutationCtx,
   userShow: Doc<"userShows">,
@@ -2720,34 +2769,11 @@ async function refreshUserShowTrackingAggregatesForDoc(
       (!userShow.autoPausedAt || aggregates.watchedEpisodesCount > 0)));
   const deriveStatus = (options.deriveStatus ?? true) && !preserveChoice;
   const now = Date.now();
-  // A date-only episode can already be watched locally while the shared
-  // catalogue still ends at E9. Credit it only against its own position,
-  // never against an earlier gap. The original watch remains unchanged.
-  const localFinale = show.mediaType === "tv" && show.tmdbId === DEXTER_FINALE.tmdbId &&
-    show.tvmazeId === DEXTER_FINALE.tvmazeId && show.imdbId === DEXTER_FINALE.imdbId &&
-    show.releasedEpisodes === 19 && show.totalEpisodes === 20
-    ? show.postponedEpisodes?.find(p => p.season === 2 && p.episode === 10 &&
-      p.date >= Date.parse(DEXTER_FINALE.broadcastDay) && p.date % 86400000 === 0) : undefined;
-  const early = watchedEpisodes.flatMap(e => {
-    const at = effectiveEarlyAt(e, userShow);
-    if (at === undefined && localFinale && e.season === 2 && e.episode === 10) {
-      return [{ season: 2, episode: 10, at: localFinale.date, position: 20, dateOnly: true as const }];
-    }
-    const prior = userShow.earlyWatches?.find(w => w.season === e.season && w.episode === e.episode);
-    const position = prior ? prior.position : e.earlyPosition;
-    // Remember an earlier corrected airtime through the original timestamp.
-    // A subsequent rewatch must not put it back on the old clock.
-    if (at === undefined || !isWatchedEpisodeWithinKnownShowBounds(show, e)) return [];
-    const until = at + (prior?.dateOnly ? LAST_LOCAL_MIDNIGHT_MS : 0);
-    const unreleased = prior?.dateOnly && position && position > (show.releasedEpisodes ?? 0);
-    return unreleased || Math.max(until, e.confirmedEarlyAt ?? 0) > now
-      ? [{ season: e.season, episode: e.episode, at, ...(position && { position }),
-          ...(prior?.dateOnly && { dateOnly: true as const }) }] : [];
-  });
+  const early = viewerEarlyWatches(show, userShow, watchedEpisodes, now);
   const watchedEpisodeRanges = buildWatchedEpisodeRanges(watchedEpisodes);
   const patch: Partial<Doc<"userShows">> = {
     watchedEpisodeRanges,
-    earlyWatches: early.length ? early : undefined,
+    earlyWatches: early,
     watchedEpisodesCount: aggregates.watchedEpisodesCount,
     watchedTotalCount: aggregates.watchedTotalCount,
     watchedRuntimeMinutes: aggregates.watchedRuntimeMinutes,
@@ -2903,8 +2929,9 @@ function shouldResumeForNewContent(
   userShow: Pick<
     Doc<"userShows">,
     "status" | "watchedEpisodesCount" | "autoPausedAt" | "lastWatchedAt" | "addedAt" |
-    "watchedEpisodeRanges" | "splitEpisodeAliases" | "earlyWatches"
+    "watchedEpisodeRanges" | "splitEpisodeAliases" | "earlyWatches" | "listingReceipts"
   >,
+  show: Doc<"shows">,
   releasedEpisodeCount: number | null,
   latestReleaseAt: number | undefined,
   now: number
@@ -2915,7 +2942,18 @@ function shouldResumeForNewContent(
   if (typeof releasedEpisodeCount !== "number") {
     return false;
   }
-  return releasedWatchCount(userShow, now, releasedEpisodeCount) < releasedEpisodeCount;
+  return hasUncoveredRelease(userShow, show, releasedEpisodeCount, now);
+}
+
+// An episode finished from its early listing is not new content, even while
+// the shared count already includes it and the watch is not attached yet.
+function hasUncoveredRelease(
+  userShow: Pick<Doc<"userShows">, "watchedEpisodesCount" | "watchedEpisodeRanges" | "splitEpisodeAliases" |
+    "earlyWatches" | "listingReceipts">,
+  show: Doc<"shows">, released: number, now: number,
+) {
+  return releasedWatchCount(userShow, now, released) + unsettledCredit(show, userShow, now) < released &&
+    !listingCoversRelease(show, userShow, released, now);
 }
 
 function hasUserShowAggregateChanges(
@@ -3349,7 +3387,9 @@ async function fetchLatestNormalizedShowForExistingShow(
     if (show.mediaType !== "movie") {
       try {
         const releasedFromSeasons =
-          await getTmdbReleasedEpisodeCountFromSeasonDetails(show.tmdbId, details.seasons, show.timedReleaseAt,
+          await getTmdbReleasedEpisodeCountFromSeasonDetails(show.tmdbId, details.seasons,
+            // A date-only announcement has no timer, but it can still move.
+            show.timedReleaseAt ?? currentWindow(show)?.group.episodes[0].availableAt,
             activePostponements(show), isHistoricalCatalogue(show) && isHistoricalCatalogue(normalized)
               ? show.totalEpisodes : undefined, show.streamingRelease?.broadcastDay);
         if (releasedFromSeasons) {
@@ -4508,6 +4548,65 @@ export const upsertShowByInternalId = internalMutation({
     if (showRefreshVersion(existing) !== args.expectedVersion) {
       return null;
     }
+    const matched = currentWindow(existing);
+    if (matched?.phase === "matched") {
+      const verified = matched.group.previous + matched.group.episodes.length;
+      // An individual detail request can hit an older cache after the
+      // shared worker has already moved real watches into the new season.
+      if ((args.show.totalEpisodes ?? 0) < verified || (args.show.releasedEpisodes ?? 0) < verified ||
+          (args.show.totalSeasons ?? 0) < Math.max(...matched.targets.map(t => t.season))) return null;
+    }
+    const hold = matched && listingHold(matched, Date.now(), postponedRows(existing, matched, Date.now()));
+    // This count is never stored before its time. The same response can still
+    // say that a part of the batch moved, so read its later dates first.
+    const tooEarly = !!hold && (args.show.releasedEpisodes ?? 0) > Math.max(existing.releasedEpisodes ?? 0, hold.released) &&
+      !precedesListing(matched.group, args.latestSingle?.date);
+    // The announced time was read without its listing, so there is no window.
+    const gap = announcedGap(existing, Date.now());
+    if (gap && existing.tmdbId === args.show.tmdbId &&
+        (args.show.releasedEpisodes ?? 0) > Math.max(existing.releasedEpisodes ?? 0, gap.previous) &&
+        !(args.latestSingle && gap.entries.every(e =>
+          args.latestSingle!.date < Date.parse(e.day) - 86400000))) return null;
+    // The worker saw the premiere move. An older cached answer still counts it.
+    if (existing.tmdbId === args.show.tmdbId &&
+        countsMovedPremiere(existing, matched, args.show.releasedEpisodes, args.latestSingle?.date, Date.now())) return null;
+    const movedListing = existing.tmdbId === args.show.tmdbId ? movedWindow(existing, args.laterDates, Date.now()) : undefined;
+    let postponements = existing.postponedEpisodes;
+    // An import only knows about this move, or that it was reversed, if it is newer.
+    const observedAt = Math.max(Date.now(), existing.lastUpdated + 1);
+    let observed = false;
+    const armed = !!existing.timedReleaseAt && Date.now() < existing.timedReleaseAt;
+    const slots = armed ? await timedSlots(ctx, existing) : [];
+    // Slots with the same numbers are postponed below, with their new dates.
+    if (matched && movedListing && !movedListing.postponed.every(p =>
+      slots.some(slot => slot.season === p.season && slot.episode === p.episode))) {
+      const { window, postponed } = movedListing;
+      const active = activePostponements(existing);
+      const previous = postponed.map(p => active.find(a => a.season === p.season && a.episode === p.episode));
+      const changed = window || postponed.some((p, i) =>
+        previous[i]?.date !== p.date || previous[i]?.originalAt !== p.originalAt);
+      if (changed) {
+        postponements = [...active.filter(p => !previous.includes(p)), ...postponed];
+        observed = true;
+        await ctx.db.patch(existing._id, { ...(window && { episodeWindow: window }), postponedEpisodes: postponements,
+          lastUpdated: observedAt });
+        const keys = window ? listedKeys(matched)
+          : postponedKeys({ ...existing, postponedEpisodes: postponements }, matched, Date.now());
+        await retractListing(ctx, existing, matched, keys);
+        // An early watch stays out of the released count until the new day.
+        await retimeEarlyWatches(ctx, existing._id, postponed.flatMap(({ season, episode, date, originalAt }, i) =>
+          [originalAt, ...(previous[i] ? [previous[i].date] : [])].map(at => ({ season, episode, at, next: date }))));
+        await refreshWithdrawnListing(ctx, existing._id, keys);
+      }
+      // The timer still counts the moved rows. The listing has its own clock,
+      // which opens whatever is left of the batch.
+      if (armed) {
+        await ctx.db.patch(existing._id, { timedReleaseAt: undefined, timedReleaseCount: undefined });
+        return null;
+      }
+    }
+    if (tooEarly && !slots.some(slot => args.laterDates?.some(d =>
+      d.season === slot.season && d.episode === slot.episode && d.date > slot.at))) return null;
     // The known Sunday broadcast isn't a postponement of Friday's stream.
     // A fresh change before airtime can retract an armed slot below.
     // After publication only the shared worker can retract the calendar,
@@ -4531,7 +4630,7 @@ export const upsertShowByInternalId = internalMutation({
     if (existing.timedReleaseAt && Date.now() < existing.timedReleaseAt) {
       if (!existing.tvmazeId || !existing.tmdbId || existing.tmdbId !== args.show.tmdbId ||
           !args.laterDates?.length) return null;
-      const pending = await timedSlots(ctx, existing);
+      const pending = slots;
       const moved = pending.filter(slot => args.laterDates?.some(next => next.season === slot.season &&
         next.episode === slot.episode && next.date > slot.at));
       if (!moved.length) return null;
@@ -4542,14 +4641,21 @@ export const upsertShowByInternalId = internalMutation({
         if (dates.length !== 1) return null;
         postponed.push({ ...dates[0], originalAt: slot.at });
       }
-      await ctx.db.patch(existing._id, { postponedEpisodes: postponed });
+      observed = true;
+      await ctx.db.patch(existing._id, { postponedEpisodes: postponed, lastUpdated: observedAt });
+      // The announced listing has its own timer. It must not open the old day.
+      const withdrawn = postponedWindow({ ...existing, postponedEpisodes: postponed }, Date.now());
+      if (matched && withdrawn) {
+        await ctx.db.patch(existing._id, { episodeWindow: withdrawn });
+        await refreshWithdrawnListing(ctx, existing._id, listedKeys(matched));
+      }
       await retractSlots(ctx, existing, moved, postponed);
       const survivors = pending.filter(slot => !moved.includes(slot));
       if (survivors.length) {
         // Re-arm only the confirmed siblings under a new version. The
         // obsolete full-season callback will fail its version check.
         const last = survivors[survivors.length - 1];
-        const patch = { timedReleaseCount: survivors.length, lastUpdated: Math.max(Date.now(), existing.lastUpdated + 1) };
+        const patch = { timedReleaseCount: survivors.length, lastUpdated: observedAt };
         await ctx.db.patch(existing._id, patch);
         await ctx.scheduler.runAt(last.at, internal.scheduleConfidence.publishTimedEpisode, {
           showId: existing._id, version: showRefreshVersion({ ...existing, ...patch }),
@@ -4568,7 +4674,7 @@ export const upsertShowByInternalId = internalMutation({
     // A later timestamp can itself be corrected. A fresh positive date
     // for this coordinate can lift the hold once its old clock passed,
     // unless another exact slot is still pending. A blank cannot.
-    const delays = activePostponements(existing);
+    const delays = activePostponements({ ...existing, postponedEpisodes: postponements });
     const corrections: { season: number; episode: number; at: number; next: number; day: number; originalAt: number }[] = [];
     if (!existing.timedReleaseAt && delays.length && args.recentDates?.length &&
         existing.tmdbId === args.show.tmdbId) {
@@ -4647,7 +4753,13 @@ export const upsertShowByInternalId = internalMutation({
           ((existing.releasedEpisodes ?? 0) >= missing.total && at <= Date.now()))) return null;
     }
     const payload = buildShowPatch(args.show, existing);
-    if (!existing.timedReleaseAt && existing.postponedEpisodes && retained.length !== existing.postponedEpisodes.length) {
+    // The response was requested a moment before the move was recorded.
+    if (observed) payload.lastUpdated = Math.max(payload.lastUpdated, observedAt);
+    if (existing.checklistGap && existing.mediaType === "tv" && existing.tmdbId === args.show.tmdbId &&
+        (args.show.releasedEpisodes ?? 0) > existing.checklistGap.previous) {
+      (payload as Partial<Doc<"shows">>).checklistGap = undefined;
+    }
+    if (!existing.timedReleaseAt && postponements && retained.length !== postponements.length) {
       await restoreReleasedSlots(ctx, existing, corrections);
       await retimeEarlyWatches(ctx, existing._id, corrections);
       await ctx.db.patch(existing._id, { postponedEpisodes: retained.length ? retained : undefined });
@@ -5269,6 +5381,227 @@ export const findUserShowByUserAndShowId = internalQuery({
       .unique(),
 });
 
+// Keep temporary watches off the canonical episode index until there is
+// one defensible mapping. All changes, including projection and stats,
+// are part of the same mutation as consuming a receipt.
+async function consumeListingReceipts(
+  ctx: MutationCtx, show: Doc<"shows">, viewer: Doc<"userShows">,
+  assignments: { receipt: ListingReceipt; targets: NonNullable<Doc<"shows">["episodeWindow"]>["targets"] }[],
+) {
+  if (!assignments.length) return;
+  const consumed = new Set<ListingReceipt>();
+  for (const { receipt, targets } of assignments) {
+    if (!targets.length) continue;
+    for (const target of targets) await attachReceipt(ctx, viewer, receipt, target);
+    consumed.add(receipt);
+  }
+  const rest = viewer.listingReceipts?.filter(r => !consumed.has(r));
+  const viewerPatch: Partial<Doc<"userShows">> = { listingReceipts: rest?.length ? rest : undefined };
+  if (viewer.status === "plan_to_watch" && consumed.size > 0) {
+    viewerPatch.status = "watching";
+    viewerPatch.statusChangedAt = Date.now();
+  }
+  await ctx.db.patch(viewer._id, viewerPatch);
+  await refreshUserShowTrackingAggregates(ctx, viewer.userId, show._id, { deriveStatus: false });
+  const latestViewer = await ctx.db.get(viewer._id);
+  if (latestViewer && typeof show.releasedEpisodes === "number" && show.releasedEpisodes > 0 &&
+      releasedWatchCount(latestViewer, Date.now(), show.releasedEpisodes) >= show.releasedEpisodes &&
+      typeof latestViewer.newEpisodeSignalAt === "number" &&
+      latestViewer.newEpisodeSignalAt > (latestViewer.lastWatchedAt ?? latestViewer.addedAt ?? 0)) {
+    await ctx.db.patch(latestViewer._id, { newEpisodeSignalAt: undefined });
+    await upsertFeedProjectionForUserShowDoc(ctx, { ...latestViewer, newEpisodeSignalAt: undefined }, show);
+  }
+}
+
+export async function settleListingReceipts(
+  ctx: MutationCtx, show: Doc<"shows">, viewer: Doc<"userShows">,
+) {
+  const window = currentWindow(show);
+  if (!viewer.listingReceipts?.length || window?.phase !== "matched") return;
+  const decision = matchRelease(window.group, [window.group.anchor, ...window.targets], Date.now(), window.trailingTitles);
+  if (decision.kind !== "matched") return;
+  const assignments = viewer.listingReceipts.flatMap(receipt => {
+    // A title that points to another row is left saved. The viewer picks the
+    // right episode or removes the watch from Details.
+    if (!settlesReceipt(window, receipt)) return [];
+    const match = decision.matches.find(m => m.episodeId === receipt.episodeId);
+    return match ? [{ receipt, targets: [match.target] }] : [];
+  });
+  await consumeListingReceipts(ctx, show, viewer, assignments);
+}
+
+// Take back only what attachReceipt created for a replaced episode. A watch the
+// viewer marked, imported or watched again is theirs, and stays.
+export async function reopenReceipts(
+  ctx: MutationCtx, viewer: Doc<"userShows">, { group, targets }: NonNullable<Doc<"shows">["episodeWindow"]>,
+) {
+  const receipts = [...(viewer.listingReceipts ?? [])];
+  // An intermediate replacement can have a number in neither set of targets.
+  const watches = await ctx.db.query("watchedEpisodes").withIndex("by_user_show", q =>
+    q.eq("userId", viewer.userId).eq("showId", viewer.showId)).collect();
+  let reopened = false;
+  for (const entry of watches) {
+    const origins = entry.listingOrigins?.filter(r => matchingReceipt(group, r));
+    if (!origins?.length || (entry.watchCount ?? 1) !== 1 || !entry.providerEpisodeId?.startsWith("tmdb:") ||
+        !origins.some(r => entry.sourceEpisodeId === "tvmaze:" + r.episodeId && entry.watchedAt === r.watchedAt) ||
+        targets.some(t => t.season === entry.season && t.episode === entry.episode &&
+          entry.providerEpisodeId === "tmdb:" + t.id)) continue;
+    receipts.push(...origins.filter(r =>
+      !receipts.some(saved => saved.tvmazeId === r.tvmazeId && saved.episodeId === r.episodeId)));
+    await ctx.db.delete(entry._id);
+    reopened = true;
+  }
+  if (!reopened) return;
+  await ctx.db.patch(viewer._id, { listingReceipts: receipts });
+  await refreshUserShowTrackingAggregates(ctx, viewer.userId, viewer.showId, { deriveStatus: false });
+  const now = Date.now(), show = await ctx.db.get(viewer.showId), latest = await ctx.db.get(viewer._id);
+  if (!show || latest?.status !== "completed" || !hasUncoveredRelease(latest, show, show.releasedEpisodes ?? 0, now)) return;
+  const resumed = { status: "watching" as const, completedAt: undefined, statusChangedAt: now,
+    newEpisodeSignalAt: Math.max(latest.newEpisodeSignalAt ?? 0, now) };
+  await ctx.db.patch(viewer._id, resumed);
+  await upsertFeedProjectionForUserShowDoc(ctx, { ...latest, ...resumed }, show);
+}
+
+const listingLookup = { tmdbId: v.number(), tvmazeId: v.number(), episodeId: v.number() };
+
+async function listingOwner(
+  ctx: MutationCtx, ids: { tmdbId: number; tvmazeId: number; episodeId: number },
+) {
+  const userId = await getCurrentUserId(ctx);
+  const show = await findShowByLookup(ctx, { mediaType: "tv", tmdbId: ids.tmdbId });
+  const window = show && currentWindow(show);
+  if (!show || !window || window.group.tvmazeId !== ids.tvmazeId || show.tmdbId !== ids.tmdbId) {
+    throw new ConvexError("This listing has changed. Reopen the show to see its latest episodes.");
+  }
+  const viewer = await ctx.db.query("userShows")
+    .withIndex("by_user_show", q => q.eq("userId", userId).eq("showId", show._id)).unique();
+  const episode = window.group.episodes.find(e => e.id === ids.episodeId);
+  if (!viewer || !episode) throw new ConvexError("This episode is no longer on your list.");
+  const receipt = receiptFor(viewer.listingReceipts, window.group, episode);
+  return { show, window, viewer, episode, receipt };
+}
+
+export const setListingWatched = mutation({
+  args: {
+    ...listingLookup, watched: v.boolean(), availableAt: v.number(),
+    confirmedEarly: v.optional(v.boolean()), originalWatch: v.optional(v.number()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const userId = await getCurrentUserId(ctx);
+    const lookupShow = await findShowByLookup(ctx, { mediaType: "tv", tmdbId: args.tmdbId });
+    const lookupWindow = lookupShow && currentWindow(lookupShow);
+    const lookupViewer = lookupShow ? await ctx.db.query("userShows")
+      .withIndex("by_user_show", q => q.eq("userId", userId).eq("showId", lookupShow._id)).unique() : null;
+    // Allow Undo on an orphaned saved receipt after a withdrawn window was replaced.
+    if (!args.watched && lookupShow && lookupViewer &&
+        lookupShow.tmdbId === args.tmdbId && lookupShow.tvmazeId === args.tvmazeId &&
+        (!lookupWindow || lookupWindow.group.tvmazeId !== args.tvmazeId ||
+          !lookupWindow.group.episodes.some(e => e.id === args.episodeId))) {
+      const orphaned = lookupViewer.listingReceipts?.find(r =>
+        r.tvmazeId === args.tvmazeId && r.episodeId === args.episodeId);
+      if (!orphaned) return false;
+      if (args.originalWatch !== orphaned.watchedAt || args.availableAt !== Date.parse(orphaned.day)) {
+        throw new ConvexError("This watch changed on another device. Check the updated listing.");
+      }
+      const kept = (lookupViewer.listingReceipts ?? []).filter(r => r !== orphaned);
+      const listingReceipts = kept.length ? kept : undefined;
+      await ctx.db.patch(lookupViewer._id, { listingReceipts });
+      await upsertFeedProjectionForUserShowDoc(ctx, { ...lookupViewer, listingReceipts }, lookupShow);
+      return true;
+    }
+    const { show, window, viewer, episode, receipt } = await listingOwner(ctx, args);
+    const disputed = !args.watched && receipt && receiptNeedsReview(window, receipt);
+    if ((window.phase === "matched" && !disputed) || args.availableAt !== episode.availableAt) {
+      throw new ConvexError("This listing has changed. Check the updated episode list.");
+    }
+    if (args.watched === !!receipt) return false;
+    if (receipt && args.originalWatch !== receipt.watchedAt) {
+      throw new ConvexError("This watch changed on another device. Check the updated listing.");
+    }
+    const now = Date.now();
+    const early = now < episode.availableAt;
+    const kept = (viewer.listingReceipts ?? []).filter(r => r !== receipt);
+    const { episodes, previous } = window.group;
+    const index = episodes.indexOf(episode);
+    const moved = postponedRows(show, window, now);
+    // A split or merged batch opens as a whole. Otherwise the count follows the
+    // listed order, without the episodes that were postponed.
+    const whole = window.phase !== "matched" && window.targets.length > 0 && window.targets.length !== episodes.length;
+    const postponed = whole ? moved.length > 0 && moved.every(Boolean) : !!moved[index];
+    if (args.watched) {
+      if (window.phase !== "waiting" || !window.ready || window.targets.length || postponed ||
+          (early && (!args.confirmedEarly || now < Date.parse(episode.day) - 14 * 3600000))) {
+        throw new ConvexError("Check the release time and confirm only an episode you have seen.");
+      }
+      kept.push({
+        tvmazeId: window.group.tvmazeId, episodeId: episode.id, watchedAt: now,
+        season: episode.season, episode: episode.episode,
+        day: episode.day, label: episode.title || "Episode " + episode.episode,
+        ...(early && { confirmedEarly: true }),
+      });
+    }
+    const listingReceipts = kept.length ? kept : undefined;
+    const nextViewerBase = { ...viewer, listingReceipts };
+    // Undo makes the episode new again. Treat the viewer as if they had not
+    // finished it when it opened, whether or not TMDB lists it yet.
+    const released = show.releasedEpisodes ?? 0;
+    const before = whole ? 0 : index - moved.slice(0, index).filter(Boolean).length;
+    const undone = !args.watched && !early && !postponed && (viewer.watchedEpisodesCount ?? 0) > 0;
+    const listedNow = undone && window.phase === "waiting" && window.ready && !window.targets.length;
+    const releasedNow = undone && released > previous + before &&
+      hasUncoveredRelease(nextViewerBase, show, released, now);
+    const shouldResume = viewer.status === "completed"
+      ? releasedNow || (listedNow && viewer.watchingWithOthers === true)
+      : (releasedNow || listedNow) && hasReleaseSinceAutoPause(viewer, episode.availableAt, now);
+    const viewerPatch: Partial<Doc<"userShows">> = {
+      listingReceipts,
+      ...(shouldResume && {
+        status: "watching" as const,
+        completedAt: undefined,
+        autoPausedAt: undefined,
+        statusChangedAt: now,
+      }),
+      ...(releasedNow && (shouldResume || viewer.status === "watching") && {
+        newEpisodeSignalAt: Math.max(viewer.newEpisodeSignalAt ?? 0, episode.availableAt),
+      }),
+    };
+    await ctx.db.patch(viewer._id, viewerPatch);
+    await upsertFeedProjectionForUserShowDoc(ctx, { ...viewer, ...viewerPatch }, show);
+    return true;
+  },
+});
+
+export const matchListingWatch = mutation({
+  args: {
+    ...listingLookup, originalWatch: v.number(),
+    targets: v.array(v.object({ id: v.number(), season: v.number(), episode: v.number() })),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const { show, window, viewer, receipt } = await listingOwner(ctx, args);
+    const reviewing = window.phase === "review" ||
+      (window.phase === "matched" && receipt && receiptNeedsReview(window, receipt));
+    if (!reviewing || !receipt || receipt.watchedAt !== args.originalWatch ||
+        !args.targets.length || new Set(args.targets.map(t => t.id)).size !== args.targets.length) {
+      throw new ConvexError("These episodes changed. Please check your selection.");
+    }
+    const targets = args.targets.map(t => {
+      const index = window.targets.findIndex(entry => entry.id === t.id && entry.episode === t.episode && entry.season === t.season);
+      const target = window.targets[index];
+      if (!target || Date.parse(target.day) > Date.now() ||
+          index + window.group.previous >= (show.releasedEpisodes ?? 0) ||
+          target.season > (show.totalSeasons ?? 0) || target.day <= window.group.anchor.day ||
+          Math.abs(Date.parse(target.day) - Date.parse(receipt.day)) > 86400000) {
+        throw new ConvexError("Choose a released episode from this listing.");
+      }
+      return target;
+    });
+    await consumeListingReceipts(ctx, show, viewer, [{ receipt, targets }]);
+    return true;
+  },
+});
+
 export const getUserShowTracking = query({
   args: showLookupInput,
   handler: async (ctx, args) => {
@@ -5335,6 +5668,18 @@ export const getUserShowTracking = query({
       Math.floor(watchedEpisodesCount ?? 0)
     );
 
+    const window = userShow && currentWindow(show);
+    const hasMatchingReceipts = !!(window && userShow?.listingReceipts?.some(r => matchingReceipt(window.group, r)));
+    // The batch is matched for everyone, but this viewer's saved title fits a
+    // different row. Show only them the choice between the listed episodes.
+    const hasDisputedReceipts = window?.phase === "matched" && !!userShow?.listingReceipts?.some(r =>
+      matchingReceipt(window.group, r) && receiptNeedsReview(window, r));
+    const settling = window?.phase === "matched" && !!userShow?.listingReceipts?.some(r => settlesReceipt(window, r));
+    const hasOrphanedReceipts = !!(userShow?.listingReceipts?.some(r => !window || !matchingReceipt(window.group, r)));
+    const verified = window?.phase === "matched" && !settling &&
+      (show.releasedEpisodes ?? 0) >= window.group.previous + window.group.episodes.length
+      ? { tmdbId: window.group.tmdbId, previous: window.group.previous, anchor: window.group.anchor,
+          targets: window.targets.slice(0, window.group.episodes.length) } : undefined;
     // Return just the count, not all episode keys (to avoid 1MB limit)
     // Episode keys will be loaded per-season via getWatchedEpisodesForSeason
     return {
@@ -5344,6 +5689,15 @@ export const getUserShowTracking = query({
       watchedEpisodes: resolvedWatchedEpisodesCount,
       confirmedRelease: show.confirmedRelease ?? null,
       airtimes: await detailAirtimes(ctx, show, userShow, userId),
+      verifiedChecklist: verified,
+      listing: userShow && window &&
+        (hasOrphanedReceipts || hasDisputedReceipts || (window.phase !== "matched" &&
+          (hasMatchingReceipts ||
+            (window.ready && !window.targets.length && (show.releasedEpisodes ?? 0) <= window.group.previous)))) ? {
+        window: hasDisputedReceipts ? { ...window, phase: "review" as const } : window,
+        receipts: userShow.listingReceipts ?? [], released: show.releasedEpisodes ?? 0,
+        title: show.title, image: show.backdropUrl ?? show.posterUrl,
+      } : undefined,
       progressAliases: userShow ? watchedAliases(userShow) : [],
       isFavorite: favoriteEntry !== null,
       relationRootAnilistId:
@@ -5499,6 +5853,9 @@ export const getWatchedEpisodesForSeason = query({
   args: {
     ...showLookupInput,
     season: v.number(),
+    // Also return episodes finished from an early listing that are out but not
+    // on the checklist yet. Only the widget asks, so it can skip them.
+    includeListingReceipts: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
@@ -5518,7 +5875,14 @@ export const getWatchedEpisodesForSeason = query({
       )
       .collect();
 
-    return watchedEpisodes.map((entry) => `${entry.season}:${entry.episode}`);
+    const watched = watchedEpisodes.map((entry) => `${entry.season}:${entry.episode}`);
+    if (!args.includeListingReceipts) return watched;
+    const viewer = await ctx.db.query("userShows")
+      .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id)).unique();
+    if (!viewer) return watched;
+    const finished = Array.from(finishedPositions(show, viewer, Date.now()))
+      .filter((key) => key.startsWith(args.season + ":"));
+    return Array.from(new Set([...watched, ...finished]));
   },
 });
 
@@ -6474,11 +6838,15 @@ export const undoRemoveFromWatchlist = mutation({
       .unique();
     if (!userShow || tracked) return false;
 
-    await ctx.db.insert("userShows", userShow);
+    const restoredId = await ctx.db.insert("userShows", userShow);
     for (const { episodes } of parts) {
       for (const episode of episodes) await ctx.db.insert("watchedEpisodes", episode);
     }
     for (const row of kept) await ctx.db.delete(row._id);
+    if (userShow.listingReceipts?.length) {
+      const restored = await ctx.db.get(restoredId);
+      if (restored) await settleListingReceipts(ctx, show, restored);
+    }
     // Counts come from the restored episodes, not the saved copy. This also writes the feed row and
     // marks the stats stale. The status stays exactly as it was saved.
     await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false });
@@ -7657,12 +8025,18 @@ export const markWatchlistWidgetEpisode = internalMutation({
 
     // Widget actions can outlive a change to the broadcast schedule.
     const pending = await pendingEpisodeKeys(ctx, show, tracked);
-    const isPending = (p: typeof args.position) => pending.has(p.season + ":" + p.episode);
+    const window = currentWindow(show);
+    const postponed = window && postponedRows(show, window, now);
+    const isPending = (p: typeof args.position) => pending.has(p.season + ":" + p.episode) ||
+      isUnlistedRow(window, p, now, show.releasedEpisodes, postponed);
     if (isPending(args.position)) return rejected;
 
-    const watched = (position: typeof args.position) => ctx.db.query("watchedEpisodes")
-      .withIndex("by_user_show_season_episode", (q) => q.eq("userId", args.userId)
-        .eq("showId", show._id).eq("season", position.season).eq("episode", position.episode)).first();
+    // Finished from the early listing, and not on the checklist until the whole batch is out.
+    const finished = finishedPositions(show, tracked, now);
+    const watched = async (position: typeof args.position) => finished.has(position.season + ":" + position.episode) ||
+      !!await ctx.db.query("watchedEpisodes")
+        .withIndex("by_user_show_season_episode", (q) => q.eq("userId", args.userId)
+          .eq("showId", show._id).eq("season", position.season).eq("episode", position.episode)).first();
 
     if (!(await watched(args.position))) {
       await ctx.db.insert("watchedEpisodes", {
@@ -8035,11 +8409,12 @@ export const unmarkSeasonWatched = mutation({
   args: {
     show: v.object(showInput),
     season: v.number(),
+    confirmedEpisodes: v.optional(v.array(v.number())),
     ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId } = await ensureShowRecord(ctx, args.show);
 
     const userShow = await ctx.db
       .query("userShows")
@@ -8052,7 +8427,16 @@ export const unmarkSeasonWatched = mutation({
       .collect();
 
     const eligible = bulkRemovalFilter(userShow, args);
-    const seasonEpisodes = watchedEpisodes.filter(entry => entry.season === args.season && eligible(entry));
+    const confirmed = args.confirmedEpisodes ? new Set(args.confirmedEpisodes) : null;
+    const seasonEpisodes: Doc<"watchedEpisodes">[] = [];
+    for (const entry of watchedEpisodes) {
+      if (entry.season !== args.season || !eligible(entry)) continue;
+      if (entry.listingOrigins?.length) {
+        if (!confirmed) continue;
+        if (!confirmed.has(entry.episode)) throw new ConvexError("WATCH_RANGE_CHANGED");
+      }
+      seasonEpisodes.push(entry);
+    }
 
     let removedCount = 0;
     for (const entry of seasonEpisodes) {
@@ -8088,6 +8472,7 @@ export const unmarkEpisodesWatchedFrom = mutation({
     season: v.number(),
     episode: v.number(),
     confirmedCount: v.optional(v.number()),
+    confirmedEpisodeKeys: v.optional(v.array(v.string())),
     ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
@@ -8106,10 +8491,23 @@ export const unmarkEpisodesWatchedFrom = mutation({
 
     const anchor = { season: args.season, episode: args.episode };
     const eligible = bulkRemovalFilter(userShow, args);
+    const confirmedKeys = args.confirmedEpisodeKeys ? new Set(args.confirmedEpisodeKeys) : null;
     // The confirmation uses the visible, distinct positions returned by
     // getWatchedSeasonProgress. Leave hidden legacy imports untouched.
-    const removed = watchedEpisodes.filter(entry => isEpisodeAtOrAfter(entry, anchor) && eligible(entry) &&
-      (args.confirmedCount === undefined || args.season === 0 || isWatchedEpisodeWithinKnownShowBounds(show, entry)));
+    const removed: Doc<"watchedEpisodes">[] = [];
+    for (const entry of watchedEpisodes) {
+      if (!isEpisodeAtOrAfter(entry, anchor) || !eligible(entry)) continue;
+      if (entry.listingOrigins?.length) {
+        if (!confirmedKeys) continue;
+        if (!confirmedKeys.has(entry.season + ":" + entry.episode)) {
+          throw new ConvexError("WATCH_RANGE_CHANGED");
+        }
+      } else if (args.confirmedCount !== undefined &&
+          !(args.season === 0 || isWatchedEpisodeWithinKnownShowBounds(show, entry))) {
+        continue;
+      }
+      removed.push(entry);
+    }
     const positions = new Set(removed.map(e => e.season + ":" + e.episode));
     if (args.confirmedCount !== undefined && positions.size > args.confirmedCount) {
       throw new ConvexError("WATCH_RANGE_CHANGED");
@@ -8137,11 +8535,16 @@ export const unmarkEpisodesWatchedFrom = mutation({
 export const clearShowWatched = mutation({
   args: {
     show: v.object(showInput),
+    listingWatches: v.optional(v.array(v.object({
+      tvmazeId: v.number(), episodeId: v.number(), watchedAt: v.number(),
+    }))),
+    confirmedEpisodeKeys: v.optional(v.array(v.string())),
     ...bulkRemovalArgs,
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
-    const showId = await ensureShowRecordId(ctx, args.show);
+    const { showId, stored } = await ensureShowRecord(ctx, args.show);
+    const showDoc = stored ?? await ctx.db.get(showId);
 
     const userShow = await ctx.db
       .query("userShows")
@@ -8153,7 +8556,38 @@ export const clearShowWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .collect();
 
-    const eligible = watchedEpisodes.filter(bulkRemovalFilter(userShow, args));
+    const filterEligible = bulkRemovalFilter(userShow, args);
+    const confirmedKeys = args.confirmedEpisodeKeys ? new Set(args.confirmedEpisodeKeys) : null;
+    const eligible: Doc<"watchedEpisodes">[] = [];
+    for (const entry of watchedEpisodes) {
+      if (!filterEligible(entry)) continue;
+      if (entry.listingOrigins?.length) {
+        if (!confirmedKeys) continue;
+        if (!confirmedKeys.has(entry.season + ":" + entry.episode)) throw new ConvexError("WATCH_RANGE_CHANGED");
+      }
+      eligible.push(entry);
+    }
+    // Older clients cannot confirm watches they cannot display. Keep those,
+    // including any that arrived on another device while the dialog was open.
+    let removedListings = 0;
+    if (userShow && args.listingWatches?.length) {
+      const window = showDoc && currentWindow(showDoc);
+      if (window?.phase !== "waiting" || !window.ready || window.targets.length) {
+        throw new ConvexError("WATCH_RANGE_CHANGED");
+      }
+      const moved = postponedRows(showDoc!, window, Date.now());
+      const remaining = (userShow.listingReceipts ?? []).filter(r => {
+        const index = window.group.episodes.findIndex(e => e.id === r.episodeId);
+        const episode = window.group.episodes[index];
+        if (!episode || episode.availableAt > Date.now() || moved[index] || r.tvmazeId !== window.group.tvmazeId ||
+            !args.listingWatches!.some(a => a.tvmazeId === r.tvmazeId &&
+              a.episodeId === r.episodeId && a.watchedAt === r.watchedAt)) return true;
+        removedListings++;
+        return false;
+      });
+      if (removedListings !== args.listingWatches.length) throw new ConvexError("WATCH_RANGE_CHANGED");
+      await ctx.db.patch(userShow._id, { listingReceipts: remaining.length ? remaining : undefined });
+    }
     for (const entry of eligible) {
       await ctx.db.delete(entry._id);
     }
@@ -8170,7 +8604,7 @@ export const clearShowWatched = mutation({
     await refreshUserShowTrackingAggregates(ctx, userId, showId, { removed: eligible });
 
     return {
-      removedCount: eligible.length,
+      removedCount: eligible.length + removedListings,
     };
   },
 });
@@ -9905,8 +10339,9 @@ function shouldResumeAutoPausedForRecentReleasedSignal(
     | "earlyWatches"
     | "splitEpisodeAliases"
     | "watchedEpisodeRanges"
+    | "listingReceipts"
   >,
-  show: Pick<Doc<"shows">, "releasedEpisodes">,
+  show: Doc<"shows">,
   now: number
 ) {
   if (!hasReleaseSinceAutoPause(userShow, userShow.newEpisodeSignalAt, now)) {
@@ -9918,7 +10353,7 @@ function shouldResumeAutoPausedForRecentReleasedSignal(
     return false;
   }
 
-  return releasedWatchCount(userShow, now, releasedEpisodes) < releasedEpisodes;
+  return hasUncoveredRelease(userShow, show, releasedEpisodes, now);
 }
 
 /**
@@ -9988,7 +10423,8 @@ export const autoPauseInactiveShows = internalMutation({
       const show = await ctx.db.get(userShow.showId);
       if (
         show &&
-        hasWatchedKnownEpisodeTotal(show, releasedWatchCount(userShow, now, show.releasedEpisodes))
+        hasWatchedKnownEpisodeTotal(show, releasedWatchCount(userShow, now, show.releasedEpisodes) +
+          unsettledCredit(show, userShow, now))
       ) {
         skippedFullyWatchedCount++;
         continue;

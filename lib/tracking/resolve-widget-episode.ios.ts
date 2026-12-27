@@ -31,7 +31,8 @@ export async function resolveWidgetEpisodes(
   const maxEpisodes = 3;
 
   async function watchedInSeason(season: number) {
-    return new Set(await convex.query(api.shows.getWatchedEpisodesForSeason, { ...lookup, season }));
+    return new Set(await convex.query(api.shows.getWatchedEpisodesForSeason,
+      { ...lookup, season, includeListingReceipts: true }));
   }
 
   function nextInSeason(episodes: readonly WidgetEpisode[], watched: ReadonlySet<string>) {

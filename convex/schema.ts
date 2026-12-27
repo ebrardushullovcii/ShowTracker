@@ -3,8 +3,10 @@ import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
 import { confirmedReleaseFields } from "./confirmedReleaseValidator";
 import { sharedGameFields } from "./shareValidators";
+import { checklistGap, listingReceipt, listingWindow } from "./episodeListingValidators";
 
 const watchFields = {
+  listingOrigins: v.optional(v.array(listingReceipt)),
   userId: v.id("users"),
   showId: v.id("shows"),
   season: v.number(),
@@ -189,6 +191,8 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_root", ["userId", "relationRootAnilistId"]),
   shows: defineTable({
+    episodeWindow: v.optional(listingWindow),
+    checklistGap: v.optional(checklistGap),
     confirmedRelease: v.optional(v.object(confirmedReleaseFields)),
     // A verified Friday time supplied by the listing instead of the
     // reported hour. Always recheck the corresponding calendar entry.
@@ -243,6 +247,7 @@ export default defineSchema({
     .index("by_tvmazeId", ["tvmazeId"])
     .index("by_mediaType", ["mediaType"]),
   userShows: defineTable({
+    listingReceipts: v.optional(v.array(listingReceipt)),
     userId: v.id("users"),
     showId: v.id("shows"),
     status: v.union(
@@ -341,6 +346,7 @@ export default defineSchema({
   // Eliminates the N+1 join of userShows → shows on every page load.
   // Updated incrementally by mutations and scheduled refresh jobs.
   feedProjections: defineTable({
+    listingProgress: v.optional(v.string()),
     userId: v.id("users"),
     showId: v.id("shows"),
     userShowId: v.id("userShows"),

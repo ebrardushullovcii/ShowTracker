@@ -48,7 +48,8 @@ export function LoginScreen() {
         <FieldGroup>
           <Field
             label="Email" value={email} onChangeText={setEmail} editable={!isPending}
-            keyboardType="email-address" autoComplete="email" autoCorrect={false} autoCapitalize="none"
+            keyboardType="email-address" autoComplete={Platform.OS === "ios" ? "username" : "email"}
+            autoCorrect={false} autoCapitalize="none"
             returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => passwordInput.current?.focus()}
           />
           <Field

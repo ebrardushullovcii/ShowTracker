@@ -66,6 +66,11 @@ html = html.replace("</head>", `${headTags}\n  </head>`);
 
 await mkdir(dirname(iconPath), { recursive: true });
 await copyFile(join(projectRoot, "assets", "icon.png"), iconPath);
+// A hidden directory can be omitted by static export tools. Apple's
+// credentials service needs the JSON itself at this extensionless URL.
+const association = ".well-known/apple-app-site-association";
+await mkdir(join(distDir, ".well-known"), { recursive: true });
+await copyFile(join(projectRoot, "public", association), join(distDir, association));
 await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 await writeFile(indexPath, html);
 
