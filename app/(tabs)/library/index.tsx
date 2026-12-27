@@ -22,7 +22,6 @@ import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
 import {
   getPosterGridCellStyle,
-  getTrackedCardHeight,
   getPosterGridColumnCount,
   PAGE_SCROLL_CONTENT_STYLE,
   POSTER_GRID_GAP,
@@ -152,13 +151,7 @@ function parseMediaTab(value: string | string[] | undefined): LibraryMediaTab | 
 }
 
 
-const LibraryCard = memo(function LibraryCard({
-  item,
-  minHeight,
-}: {
-  item: LibraryDashboardItem;
-  minHeight: number;
-}) {
+const LibraryCard = memo(function LibraryCard({ item }: { item: LibraryDashboardItem }) {
   const routeId = getRouteId(item);
   const isMovie = item.mediaType === "movie";
   const rawPercent =
@@ -168,7 +161,7 @@ const LibraryCard = memo(function LibraryCard({
 
   return (
     <TrackedPosterCard
-      minHeight={minHeight}
+      metaLines={0}
       title={item.title}
       routeId={routeId}
       posterUrl={item.posterUrl}
@@ -371,7 +364,6 @@ export default function LibraryScreen() {
     useStableCount(activeItems.length, activeItemsCountContextKey, isLoading) ?? activeItems.length;
   const effectiveWidth = gridWidth || width;
   const columns = !isWeb && effectiveWidth >= 500 ? 3 : getPosterGridColumnCount(effectiveWidth, isWeb);
-  const cardHeight = getTrackedCardHeight(effectiveWidth, columns);
   const isCompactLayout = effectiveWidth < 640;
   const wideControls = isWeb && effectiveWidth >= 920;
   const pageSize = Math.max(columns * 3, 6);
@@ -439,11 +431,11 @@ export default function LibraryScreen() {
     ({ item, index }: { item: LibraryDashboardItem; index: number }) => {
       return (
         <View style={getPosterGridCellStyle(index, columns)}>
-          <LibraryCard item={item} minHeight={cardHeight} />
+          <LibraryCard item={item} />
         </View>
       );
     },
-    [cardHeight, columns]
+    [columns]
   );
 
   const shareDisabled = isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery;
