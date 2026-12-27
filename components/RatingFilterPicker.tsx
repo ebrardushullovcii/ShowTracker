@@ -166,6 +166,8 @@ export function RatingFilterPicker({ value, onChange, mode, onModeChange }: {
           accessibilityLabel="And above"
           disabled={stars === 10}
           value={mode === "above"}
+          thumbColor="#fafafa"
+          {...(Platform.OS === "web" ? { activeThumbColor: "#fafafa" } : {})}
           trackColor={{ true: "#ef4444", false: "#52525b" }}
           onValueChange={(above) => onModeChange(above ? "above" : "exact")}
         />
