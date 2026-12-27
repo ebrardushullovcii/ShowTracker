@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { SheetCloseButton } from "./SheetCloseButton";
 import { SheetHeaderFrame } from "./SheetChrome";
 import { useSheetDismiss } from "@/components/Sheet";
 
@@ -67,15 +67,7 @@ export function SheetHeader({
             </Pressable>
           ) : null}
           {onClose ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={closeLabel}
-              onPress={dismiss}
-              hitSlop={8}
-              className="h-11 w-11 items-center justify-center rounded-full bg-white/10 active:bg-white/20"
-            >
-              <Ionicons name="close" size={22} color="#e4e4e7" />
-            </Pressable>
+            <SheetCloseButton label={closeLabel} onPress={dismiss} />
           ) : null}
         </View>
         {children}

@@ -34,7 +34,7 @@ import {
   type PanGesture,
 } from "react-native-gesture-handler";
 import { SheetChrome, useSheetScroll } from "./SheetChrome";
-import { Ionicons } from "@expo/vector-icons";
+import { SheetCloseButton } from "./SheetCloseButton";
 import { useFocusEffect } from "expo-router";
 import Animated, {
   Easing,
@@ -186,19 +186,9 @@ function SheetGrabber({ closeLabel, compactTitle, onClose }: { closeLabel?: stri
   return (
     <View className="h-14 items-center pt-1.5" pointerEvents="box-none">
       <View pointerEvents="auto" style={StyleSheet.absoluteFill} />
-      <View pointerEvents="none" className="absolute inset-x-0 bottom-0 top-2">{compactTitle}</View>
+      <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
       <View className="h-[5px] w-10 rounded-full bg-white/25" accessible={false} />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={closeLabel}
-        onPress={onClose}
-        hitSlop={8}
-        className="absolute right-3 top-2.5 h-11 w-11 items-center justify-center rounded-full active:bg-white/20"
-      >
-        <View className="h-10 w-10 items-center justify-center rounded-full" style={styles.close}>
-          <Ionicons name="close" size={22} color="#e4e4e7" />
-        </View>
-      </Pressable>
+      <SheetCloseButton label={closeLabel} onPress={onClose} placement="right" />
     </View>
   );
 }
@@ -582,7 +572,6 @@ export function SheetRouteFrame({ children, compactTitle, onClose, label, closeL
 }
 
 const styles = StyleSheet.create({
-  close: { backgroundColor: "rgba(9,9,11,0.55)", borderWidth: 1, borderColor: "rgba(255,255,255,0.12)" },
   fill: { flex: 1 },
   dock: { justifyContent: "flex-end" },
   backdrop: { backgroundColor: "rgba(0,0,0,0.45)" },

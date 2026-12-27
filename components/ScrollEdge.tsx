@@ -9,14 +9,23 @@ export const TitleMaterial = Platform.OS === "ios" && requireOptionalNativeModul
   : null;
 
 const pageMask = "linear-gradient(black 36%, rgba(0,0,0,.80) 55%, transparent 100%)";
-const mask = "linear-gradient(to bottom, black 0%, black calc(100% - 28px), rgba(0,0,0,0.80) calc(100% - 18px), transparent 100%)";
+const DRAWER_FEATHER = 44;
 
-// Chrome can composite a backdrop at full strength through a CSS mask. Step
-// down the radius over just the narrow feather, so text still emerges gradually.
-const feather = [
-  { bottom: 0, blur: 0.8 },
-  { bottom: 6, blur: 2 },
-  { bottom: 12, blur: 4 },
+// The strongest blur recedes first. All layers cover the whole drawer edge
+// so there is no hard boundary where one radius gives way to the next.
+function drawerMask(quarter: number, half: number, threeQuarters: number) {
+  return `linear-gradient(to bottom,
+    black calc(100% - ${DRAWER_FEATHER}px),
+    rgba(0,0,0,${quarter}) calc(100% - ${DRAWER_FEATHER * 0.75}px),
+    rgba(0,0,0,${half}) calc(100% - ${DRAWER_FEATHER * 0.5}px),
+    rgba(0,0,0,${threeQuarters}) calc(100% - ${DRAWER_FEATHER * 0.25}px),
+    transparent 100%)`;
+}
+
+const drawerBlurs = [
+  { blur: 1, mask: drawerMask(0.94, 0.68, 0.24) },
+  { blur: 4, mask: drawerMask(0.8, 0.36, 0.08) },
+  { blur: 12, mask: drawerMask(0.6, 0.16, 0.02) },
 ];
 
 function webBlur(blur: number, gradient: string) {
@@ -36,12 +45,14 @@ export function ScrollEdge({ opacity, headerHeight, radius = 0, surface = "#0909
   radius?: number;
   surface?: string;
 }) {
-  const height = (headerHeight ?? TITLE_BAR_HEIGHT) + 28;
+  const height = (headerHeight ?? TITLE_BAR_HEIGHT) + DRAWER_FEATHER;
+  // The iOS material starts feathering just over halfway down its bounds.
+  const materialHeight = TitleMaterial && headerHeight ? Math.max(height, Math.ceil(headerHeight / 0.56)) : height;
   const reduce = useReducedMotion();
   const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const slide = useAnimatedStyle(() => {
     const progress = reduce ? (opacity.value >= 0.5 ? 1 : 0) : opacity.value;
-    return { transform: [{ translateY: (progress - 1) * height }] };
+    return { transform: [{ translateY: (progress - 1) * materialHeight }] };
   });
 
   if (!headerHeight) {
@@ -61,16 +72,16 @@ export function ScrollEdge({ opacity, headerHeight, radius = 0, surface = "#0909
   }
 
   const rgb = surface === "#18181b" ? "24,24,27" : "9,9,11";
-  const corners = { borderTopLeftRadius: radius, borderTopRightRadius: radius };
+  const edge = headerHeight / materialHeight;
+  const tail = 1 - edge;
+  // On native the sheet's continuous corners clip both layers together.
+  const corners = Platform.OS === "web" ? { borderTopLeftRadius: radius, borderTopRightRadius: radius } : undefined;
   return (
-    <View pointerEvents="none" aria-hidden style={[styles.clip, Platform.OS !== "web" && corners, { height }]}>
+    <View pointerEvents="none" aria-hidden style={[styles.clip, { height: materialHeight }]}>
       {Platform.OS === "web" ? (
-        <>
-          {feather.map(({ bottom, blur }) => (
-            <Animated.View key={bottom} style={[styles.strip, { bottom, ...webBlur(blur, mask) }, fade]} />
-          ))}
-          <Animated.View style={[styles.blur, corners, fade]} />
-        </>
+        drawerBlurs.map(({ blur, mask }) => (
+          <Animated.View key={blur} style={[styles.layer, { ...corners, ...webBlur(blur, mask) }, fade]} />
+        ))
       ) : TitleMaterial ? (
         // UIVisualEffectView must sample at full opacity. Only translate its
         // parent under the clip. The fading tint is a separate sibling.
@@ -78,11 +89,14 @@ export function ScrollEdge({ opacity, headerHeight, radius = 0, surface = "#0909
           <TitleMaterial style={StyleSheet.absoluteFill} />
         </Animated.View>
       ) : null}
-      <Animated.View style={[StyleSheet.absoluteFill, fade]}>
+      <Animated.View style={[styles.layer, corners, fade]}>
         <LinearGradient
           style={StyleSheet.absoluteFill}
-          colors={[`rgba(${rgb},0.68)`, `rgba(${rgb},0.54)`, `rgba(${rgb},0.14)`, `rgba(${rgb},0)`]}
-          locations={[0, headerHeight / height, (height - 10) / height, 1]}
+          colors={[
+            `rgba(${rgb},0.76)`, `rgba(${rgb},0.60)`, `rgba(${rgb},0.50)`,
+            `rgba(${rgb},0.30)`, `rgba(${rgb},0.09)`, `rgba(${rgb},0)`,
+          ]}
+          locations={[0, edge, edge + tail * 0.25, edge + tail * 0.5, edge + tail * 0.75, 1]}
         />
       </Animated.View>
     </View>
@@ -96,6 +110,5 @@ const styles = StyleSheet.create({
     ...webBlur(12, pageMask),
   },
   clip: { position: "absolute", top: 0, left: 0, right: 0, overflow: Platform.OS === "web" ? "visible" : "hidden" },
-  strip: { position: "absolute", left: 0, right: 0, height: 42 },
-  blur: { ...StyleSheet.absoluteFillObject, bottom: 18, overflow: "hidden", ...webBlur(12, mask) },
+  layer: { ...StyleSheet.absoluteFillObject, overflow: "hidden" },
 });

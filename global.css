@@ -12,6 +12,11 @@
   }
 }
 
+/* React Native Web paints the visible image on an inner background layer. */
+.hero-artwork > div > div {
+  background-position: center 20%;
+}
+
 /* Midnight Pulse - base styles */
 .poster-with-actions {
   position: relative;

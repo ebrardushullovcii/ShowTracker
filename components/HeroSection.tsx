@@ -110,6 +110,9 @@ export function HeroSection({
     ? Math.min(400, Math.max(344, Math.round(width * 0.24)))
     : Math.max(mobileHeight, Math.ceil(100 + 116 * fontScale));
   const heroImageUrl = toHttpsImageUrl(imageUrl);
+  // Anchor the entire For You block so a short title leaves space below
+  // the button instead of opening a gap between title and synopsis.
+  const reserveEyebrow = desktop && (loading ? showEyebrowSkeleton : !!eyebrow);
   const highlight = eyebrow && eyebrowHighlight ? eyebrow.lastIndexOf(eyebrowHighlight) : -1;
 
   return (
@@ -117,7 +120,7 @@ export function HeroSection({
       className={`relative w-full overflow-hidden rounded-[22px] ${className ?? ""}`.trim()}
       style={{ height: heroHeight, backgroundColor: desktop ? "#111115" : "#191417", borderWidth: 1, borderColor: "rgba(255,255,255,0.07)" }}
     >
-      <View pointerEvents="none" className={desktop ? "absolute bottom-0 right-0 top-0 w-[78%]" : "absolute inset-0"}>
+      <View pointerEvents="none" className={desktop ? "hero-artwork absolute bottom-0 right-0 top-0 w-[78%]" : "absolute inset-0"}>
         {loading && desktop ? (
           <LinearGradient colors={["transparent", "#1d1d22"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
         ) : heroImageUrl ? (
@@ -135,7 +138,11 @@ export function HeroSection({
           </>
         ) : null}
       </View>
-      <View className={desktop ? "my-auto w-[46%] max-w-[620px] p-9" : "mt-auto p-5"}>
+      <View
+        className={desktop ? "my-auto w-[46%] max-w-[620px] px-9" : "mt-auto p-5"}
+        // Eyebrow, two title lines, two synopsis lines and the action, including gaps.
+        style={reserveEyebrow ? { minHeight: 26 + 92 + 60 + 72 } : undefined}
+      >
         {!desktop && (
           <LinearGradient
             pointerEvents="none"
@@ -146,7 +153,7 @@ export function HeroSection({
         )}
         {loading ? <HeroSkeleton desktop={desktop} eyebrow={showEyebrowSkeleton} subtitle={showSubtitleSkeleton} /> : (
           <>
-            <View style={desktop ? { minHeight: 92 + (eyebrow ? 26 : 0), justifyContent: "flex-end" } : undefined}>
+            <View style={desktop && !eyebrow ? { minHeight: 92, justifyContent: "flex-end" } : undefined}>
               {eyebrow && (
                 <Text className="mb-2 text-[13px] leading-[18px] text-zinc-300" numberOfLines={desktop ? 1 : 2}>
                   {highlight >= 0 && eyebrowHighlight ? (
@@ -167,7 +174,7 @@ export function HeroSection({
               )}
             </View>
             {subtitle && (
-              <Text className={desktop ? "mt-3 min-h-12 max-w-[440px] text-base leading-6 text-zinc-200" : "mt-1.5 text-sm leading-5 text-zinc-200"} numberOfLines={2}>
+              <Text className={desktop ? "mt-3 min-h-12 max-w-[520px] text-base leading-6 text-zinc-200" : "mt-1.5 text-sm leading-5 text-zinc-200"} numberOfLines={desktop && !eyebrow ? 3 : 2}>
                 {subtitle}
               </Text>
             )}

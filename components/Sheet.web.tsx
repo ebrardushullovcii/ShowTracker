@@ -2,7 +2,7 @@ import { createContext, forwardRef, useCallback, useContext, useEffect, useImper
 import { Modal, Pressable, ScrollView, View, type ScrollViewProps } from "react-native";
 import { Drawer } from "vaul";
 import { useFocusEffect } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import { SheetCloseButton } from "./SheetCloseButton";
 import { DialogBackdrop, TallDialog } from "@/components/DialogBackdrop";
 import { SheetChrome, useSheetScroll } from "./SheetChrome";
 import {
@@ -94,29 +94,9 @@ function Grabber({ closeLabel, compactTitle, onClose }: { closeLabel?: string; c
   }
   return (
     <div style={{ position: "relative", zIndex: 1, height: 56, paddingTop: 6, boxSizing: "border-box", display: "flex", alignItems: "flex-start", justifyContent: "center", flexShrink: 0 }}>
-      <View pointerEvents="none" className="absolute inset-x-0 bottom-0 top-2">{compactTitle}</View>
+      <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
       {bar}
-      <button
-        type="button"
-        aria-label={closeLabel}
-        onClick={onClose}
-        style={{
-          position: "absolute",
-          right: 12, top: 10,
-          width: 44,
-          height: 44,
-          borderRadius: 999,
-          border: "none",
-          background: "transparent",
-          cursor: "pointer",
-          padding: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <CloseIcon />
-      </button>
+      <SheetCloseButton label={closeLabel} onPress={onClose} placement="right" />
     </div>
   );
 }
@@ -237,7 +217,8 @@ function MobileDrawer({
             borderTopLeftRadius: SHEET_CORNER_RADIUS,
             borderTopRightRadius: SHEET_CORNER_RADIUS,
             borderTop: "1px solid rgba(255,255,255,0.12)",
-            overflow: "hidden",
+            // A rounded overflow clip makes Chromium ignore the backdrop masks.
+            clipPath: `inset(0 round ${SHEET_CORNER_RADIUS}px ${SHEET_CORNER_RADIUS}px 0 0)`,
             outline: "none",
           }}
         >
@@ -256,30 +237,6 @@ function MobileDrawer({
         </Drawer.Content>
       </Drawer.Portal>
     </Drawer.Root>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <View className="h-10 w-10 items-center justify-center rounded-full" style={{
-      backgroundColor: "rgba(9,9,11,0.55)", borderWidth: 1, borderColor: "rgba(255,255,255,0.12)",
-    }}>
-      <Ionicons name="close" size={22} color="#e4e4e7" />
-    </View>
-  );
-}
-
-/** Corner close button for the centered desktop dialog, which has no grabber row. */
-function DesktopCloseButton({ label, onPress, side = "right" }: { label: string; onPress: () => void; side?: "left" | "right" }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      className={`absolute ${side === "left" ? "left-4" : "right-3"} top-1.5 z-10 h-11 w-11 items-center justify-center rounded-full hover:bg-zinc-700 active:opacity-80`}
-    >
-      <CloseIcon />
-    </Pressable>
   );
 }
 
@@ -333,7 +290,7 @@ export function Sheet({
               desktop
               route={!!closeLabel}
               surface={surface === "base" ? "#09090b" : "#18181b"}
-              grabber={closeLabel ? <DesktopCloseButton label={closeLabel} onPress={closeIfDismissible} /> : <View className="h-3" />}
+              grabber={closeLabel ? <SheetCloseButton label={closeLabel} placement="right" onPress={closeIfDismissible} /> : <View className="h-3" />}
             >
               <SheetDismissContext.Provider value={closeIfDismissible}>{children}</SheetDismissContext.Provider>
             </SheetChrome>
@@ -387,7 +344,7 @@ export function SheetRouteFrame({ children, compactTitle, onClose, label, maxWid
           grabber={closeLabel ? (
             <>
               <View pointerEvents="none" className="absolute inset-0">{compactTitle}</View>
-              <DesktopCloseButton label={closeLabel} side={desktopCloseSide} onPress={onClose} />
+              <SheetCloseButton label={closeLabel} placement={desktopCloseSide ?? "right"} onPress={onClose} />
             </>
           ) : null}
         >
