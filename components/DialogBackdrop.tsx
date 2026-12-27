@@ -68,6 +68,7 @@ export function TallDialog({
       <Pressable className="absolute inset-0" accessible={false} focusable={false} onPress={onClose} />
       <View
         accessibilityViewIsModal
+        aria-modal
         onAccessibilityEscape={onClose}
         className={isDrawer
           ? "w-full flex-1 overflow-hidden bg-bg-base"

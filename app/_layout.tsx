@@ -110,7 +110,7 @@ function RootLayoutContent() {
                   />
                   <Stack.Screen name="find" options={{ ...SHEET_ROUTE_OPTIONS, title: "Search" }} />
                   <Stack.Screen name="show/[id]" options={SHEET_ROUTE_OPTIONS} />
-                  <Stack.Screen name="person/[id]" options={Platform.OS === "web" ? SHEET_ROUTE_OPTIONS : undefined} />
+                  <Stack.Screen name="person/[id]" options={SHEET_ROUTE_OPTIONS} />
                 </Stack.Protected>
                 <Stack.Screen name="profile/settings" options={SHEET_ROUTE_OPTIONS} />
               </Stack>

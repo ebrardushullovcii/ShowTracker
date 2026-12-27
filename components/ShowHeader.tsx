@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import { Image, View, Text } from "react-native";
+import { TITLE_BAR_HEIGHT } from "./ScrollEdge";
 import { toHttpsImageUrl } from "@/lib/image-url";
 
 interface ShowHeaderProps {
@@ -11,6 +12,7 @@ interface ShowHeaderProps {
   firstAired?: string | null;
   rating?: number | null;
   isDesktop: boolean;
+  mobileOverlay?: boolean;
   actionSlot?: ReactNode;
 }
 
@@ -33,9 +35,10 @@ export function ShowHeader({
   firstAired,
   rating,
   isDesktop,
+  mobileOverlay,
   actionSlot,
 }: ShowHeaderProps) {
-  const heroHeight = isDesktop ? 420 : 316;
+  const heroHeight = isDesktop ? 420 : 316 + (mobileOverlay ? TITLE_BAR_HEIGHT : 0);
 
   return (
     <View
@@ -67,15 +70,21 @@ export function ShowHeader({
         style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
       />
 
+      <LinearGradient
+        pointerEvents="none"
+        colors={["rgba(9,9,11,0.52)", "rgba(9,9,11,0)"]}
+        style={{ position: "absolute", left: 0, right: 0, top: 0, height: 96 }}
+      />
+
       {actionSlot ? (
-        <View className={`absolute right-4 ${isDesktop ? "top-3" : "top-1.5"} z-20`}>
+        <View className={`absolute right-4 ${isDesktop ? "top-3" : mobileOverlay ? "top-16" : "top-1.5"} z-20`}>
           {actionSlot}
         </View>
       ) : null}
 
       {/* Content */}
       <View
-        className={`mt-auto pt-20 ${isDesktop ? "px-8 pb-8" : "px-page-gutter pb-11"}`}
+        className={`mt-auto ${mobileOverlay ? "pt-36" : "pt-20"} ${isDesktop ? "px-8 pb-8" : "px-page-gutter pb-11"}`}
       >
         <View className={`${isDesktop ? "flex-row items-end gap-6" : ""}`}>
           {/* Poster - Only visible on desktop, floating over the hero */}

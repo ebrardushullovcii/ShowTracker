@@ -24,7 +24,7 @@ export function CompactTitle({ title, opacity, floating }: { title: string; opac
   const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
     <View pointerEvents="none" aria-hidden style={styles.title}>
-      <ScrollEdge opacity={opacity} belowBar={!floating} />
+      {floating && <ScrollEdge opacity={opacity} />}
       <Animated.Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.text, fade]}>
         {title}
       </Animated.Text>
