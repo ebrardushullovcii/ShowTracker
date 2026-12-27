@@ -44,7 +44,7 @@ export function DropdownFilterChip({
         accessibilityState={{ expanded: open, selected: active }}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint="Opens filter options"
-        className={`min-h-11 flex-row items-center gap-1.5 py-2 pl-4 ${showClear ? "pr-1" : "pr-3.5"}`}
+        className={`min-h-11 min-w-0 shrink flex-row items-center gap-1.5 py-2 pl-4 ${showClear ? "pr-1" : "pr-3.5"}`}
         style={({ pressed }) => (pressed ? { opacity: 0.84 } : undefined)}
       >
         <Text

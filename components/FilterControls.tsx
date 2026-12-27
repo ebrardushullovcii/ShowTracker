@@ -8,7 +8,7 @@ import { selectionFeedback } from "@/lib/feedback";
 import { DisclosureChevron } from "@/components/DisclosureChevron";
 import { selectionKeys } from "@/lib/selection-keys";
 import { SelectionFill } from "@/components/SelectionFill";
-import { Children, useRef, useState, type ReactNode } from "react";
+import { Children, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { Keyboard, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ClearFilterChip, DropdownFilterChip } from "@/components/FilterBar";
@@ -17,6 +17,7 @@ import { SearchInput, type SearchInputProps } from "@/components/SearchInput";
 import { SheetHeader } from "@/components/SheetHeader";
 
 export type FilterOption = { value: string; label: string; count?: number };
+export type FilterControlsHandle = { open: () => void };
 
 type FilterControlsProps = {
   statuses?: FilterOption[];
@@ -37,6 +38,8 @@ type FilterControlsProps = {
   onClearAll: () => void;
   /** Shown on the sheet's done button, for example "24 titles". */
   resultLabel?: string;
+  /** Use the screen header to open the sheet instead of an inline button. */
+  externalTrigger?: Ref<FilterControlsHandle>;
   heading?: string;
   search?: SearchInputProps;
   hideFilters?: boolean;
@@ -68,6 +71,7 @@ export function FilterControls({
   hasActiveFilters,
   onClearAll,
   resultLabel,
+  externalTrigger,
   heading,
   search,
   hideFilters,
@@ -137,12 +141,13 @@ export function FilterControls({
       onDone={close}
     />
   );
-  if (search || width < 720 || statuses.length || heading) {
-    const open = () => {
-      Keyboard.dismiss();
-      setOpenSheet(active[0]?.key ?? (statuses.length ? "status" : null));
-      setVisible(true);
-    };
+  const open = () => {
+    Keyboard.dismiss();
+    setOpenSheet(active[0]?.key ?? (statuses.length ? "status" : null));
+    setVisible(true);
+  };
+  useImperativeHandle(externalTrigger, () => ({ open }));
+  if (externalTrigger || search || width < 720 || statuses.length || heading) {
     const filterButton = (
       <Pressable
         accessibilityRole="button"
@@ -168,7 +173,7 @@ export function FilterControls({
     );
     return (
       <View className={className}>
-        {search ? (
+        {externalTrigger ? null : search ? (
           <SearchInput {...search} trailing={hideFilters ? null : filterButton} />
         ) : (
           <View className="flex-row items-center justify-between gap-2">
@@ -184,11 +189,11 @@ export function FilterControls({
           </View>
         )}
         {hasActiveFilters && !hideFilters ? (
-          <View className="mt-1 flex-row items-center gap-2">
+          <View className={`flex-row items-center gap-2 ${externalTrigger ? "mb-4" : "mt-1"}`}>
             <Pressable
               onPress={open}
               accessibilityRole="button"
-              accessibilityLabel={spoken}
+              accessibilityLabel={externalTrigger ? `Edit filters, ${spoken}` : spoken}
               className="min-h-11 min-w-0 flex-1 justify-center active:opacity-70"
             >
               <Text className="text-sm font-semibold text-red-300" numberOfLines={2}>
@@ -198,6 +203,9 @@ export function FilterControls({
                 ) : null}
               </Text>
             </Pressable>
+            {externalTrigger && resultLabel ? (
+              <Text className="text-sm text-text-secondary">{resultLabel}</Text>
+            ) : null}
             <ClearFilterChip label="Clear" onPress={reset} />
           </View>
         ) : null}
@@ -313,9 +321,11 @@ export function FilterControls({
 
   return (
     <View className={className}>
-      <View className="flex-row flex-wrap justify-center gap-2">
+      <View className="flex-row items-center justify-end gap-2">
+        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={reset} /> : null}
         {genres.length > 0 ? (
           <DropdownFilterChip
+            className="min-w-0 shrink"
             label={genreChipLabel(genres, selectedGenres)}
             // Kept outside the label so a long genre name cannot truncate the count.
             suffix={selectedGenres.length > 1 ? `+${selectedGenres.length - 1}` : undefined}
@@ -343,7 +353,6 @@ export function FilterControls({
           onClear={() => selectRating(null)}
           clearAccessibilityLabel="Clear rating filter"
         />
-        {hasActiveFilters ? <ClearFilterChip label="Clear all" onPress={reset} /> : null}
       </View>
 
       <Sheet visible={openSheet === "genres"} onClose={close} label="Genres">
