@@ -1,3 +1,4 @@
+import type { RatingFilter } from "@/lib/filters/rating";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Feather } from "@expo/vector-icons";
@@ -130,7 +131,7 @@ export function DiscoverScreen() {
   // Filter states
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>("");
-  const [selectedRating, setSelectedRating] = useState<string>("");
+  const [selectedRating, setSelectedRating] = useState<RatingFilter>(null);
 
   const trackedIds = useQuery(api.shows.getTrackedIds, {});
   const isTrackedLibraryReady = trackedIds !== undefined;
@@ -163,17 +164,8 @@ export function DiscoverScreen() {
     () => availableFilters.find((f) => f.id === "genres")?.options || [],
     [availableFilters]
   );
-  const yearOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "year")?.options || [],
-    [availableFilters]
-  );
-  const ratingOptions = useMemo(
-    () => availableFilters.find((f) => f.id === "minRating")?.options || [],
-    [availableFilters]
-  );
-
   const hasActiveFilters = useMemo(
-    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "",
+    () => selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== null,
     [selectedGenres, selectedYear, selectedRating]
   );
 
@@ -182,7 +174,7 @@ export function DiscoverScreen() {
     // array cleared all three loaded feeds on every category tap.
     setSelectedGenres((genres) => genres.length ? [] : genres);
     setSelectedYear("");
-    setSelectedRating("");
+    setSelectedRating(null);
   }, []);
 
   const toggleGenre = (genre: string) => {
@@ -192,7 +184,7 @@ export function DiscoverScreen() {
   const filters = useMemo(() => hasActiveFilters ? {
     genres: selectedGenres,
     year: selectedYear ? Number(selectedYear) : undefined,
-    rating: selectedRating ? Number(selectedRating) : undefined,
+    rating: selectedRating,
   } : undefined, [hasActiveFilters, selectedGenres, selectedYear, selectedRating]);
   const filterKey = "discover:" + JSON.stringify(filters);
   const discoverCountContextKey = filterKey + ":" + activeTab;
@@ -228,13 +220,18 @@ export function DiscoverScreen() {
         throw cause;
       }
     };
-    // Start every request alongside Convex. Only ranking waits for the grace period.
-    collectAnswers(categories.map(load), {
+    const start = () => collectAnswers(categories.map(load), {
       graceMs: CATEGORIES_GRACE_MS,
       signal,
       onAnswers: (batch) => setFeed((prev) => ({ ...prev, all: appendUnique(prev.all, interleave(...batch)) })),
     });
-    return () => controller.abort();
+    // Coalesce rapid keyboard picks and mode changes without delaying trending.
+    const timer = filters?.rating || filters?.year ? setTimeout(start, 220) : undefined;
+    if (!timer) start();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [filterKey, filters]);
 
   const ranked = activeTab === "all" ? feed.all : feed[activeTab].items;
@@ -369,10 +366,18 @@ export function DiscoverScreen() {
 
     return (
       <View className="mt-5 rounded-xl border-2 border-border-default bg-bg-surface px-4 py-5">
-        <Text className="text-sm text-text-secondary">No discovery data available right now.</Text>
+        <Text className="text-sm text-text-secondary">
+          {selectedRating ? "No titles match this rating and your other filters." : "No discovery data available right now."}
+        </Text>
+        {selectedRating ? (
+          <Pressable accessibilityRole="button" onPress={() => setSelectedRating(null)}
+            className="min-h-11 self-start justify-center active:opacity-60">
+            <Text className="text-base font-semibold text-red-400">Clear rating</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
-  }, [isLoading, error, showDiscoverLoading, hasActiveFilters]);
+  }, [isLoading, error, showDiscoverLoading, hasActiveFilters, selectedRating]);
 
   const ListHeader = useCallback(
     () => (
@@ -453,10 +458,8 @@ export function DiscoverScreen() {
             selectedGenres={selectedGenres}
             onToggleGenre={toggleGenre}
             onClearGenres={() => setSelectedGenres([])}
-            years={yearOptions}
             selectedYear={selectedYear}
             onSelectYear={setSelectedYear}
-            ratings={ratingOptions}
             selectedRating={selectedRating}
             onSelectRating={setSelectedRating}
             hasActiveFilters={hasActiveFilters}
@@ -477,8 +480,6 @@ export function DiscoverScreen() {
       selectedYear,
       selectedRating,
       genreOptions,
-      yearOptions,
-      ratingOptions,
       stableDiscoverCount,
       isCompactLayout,
     ]

@@ -3,6 +3,7 @@ import { Ionicons } from "@expo/vector-icons";
 
 type DropdownFilterChipProps = {
   label: string;
+  accessibilityLabel?: string;
   active?: boolean;
   open?: boolean;
   onPress: () => void;
@@ -21,6 +22,7 @@ type ClearFilterChipProps = {
 
 export function DropdownFilterChip({
   label,
+  accessibilityLabel,
   suffix,
   active = false,
   open = false,
@@ -40,6 +42,7 @@ export function DropdownFilterChip({
         onPress={onPress}
         accessibilityRole="button"
         accessibilityState={{ expanded: open, selected: active }}
+        accessibilityLabel={accessibilityLabel}
         accessibilityHint="Opens filter options"
         className={`min-h-11 flex-row items-center gap-1.5 py-2 pl-4 ${showClear ? "pr-1" : "pr-3.5"}`}
         style={({ pressed }) => (pressed ? { opacity: 0.84 } : undefined)}

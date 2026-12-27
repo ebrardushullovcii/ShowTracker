@@ -65,6 +65,7 @@ const CLOSE_TIMING = { duration: 220, easing: Easing.in(Easing.quad) };
 const SETTLE_SPRING = { damping: 30, stiffness: 320, overshootClamping: true };
 
 type SheetGestureState = {
+  pan: PanGesture;
   scrollGesture: NativeGesture;
   scrollY: SharedValue<number>;
   touchingScroll: SharedValue<boolean>;
@@ -79,6 +80,16 @@ type SheetGestureState = {
 
 const SheetGestureContext = createContext<SheetGestureState | null>(null);
 const SheetDismissContext = createContext<(() => void) | null>(null);
+
+/** A nested drum keeps the whole drag, including outward pulls at its ends.
+ * Resolve priority in the native recognizers before the sheet can translate. */
+export function useSheetWheelGesture() {
+  const sheet = useContext(SheetGestureContext);
+  return useMemo(() => {
+    const wheel = Gesture.Native().disallowInterruption(true);
+    return sheet ? wheel.blocksExternalGesture(sheet.pan, sheet.scrollGesture) : wheel;
+  }, [sheet]);
+}
 
 /** Close action for buttons inside a sheet: animates the sheet out before `fallback` runs. */
 export function useSheetDismiss(fallback: () => void) {
@@ -388,6 +399,7 @@ function SheetBody({
 
   const gestureState = useMemo(
     () => ({
+      pan,
       scrollGesture,
       scrollY,
       touchingScroll,
@@ -397,7 +409,7 @@ function SheetBody({
       translateY,
       handlePan: contentDraggable ? null : handlePan,
     }),
-    [contentDraggable, handlePan, scrollBottom, scrollGesture, scrollTop, scrollY, touchingScroll, translateY],
+    [contentDraggable, handlePan, pan, scrollBottom, scrollGesture, scrollTop, scrollY, touchingScroll, translateY],
   );
 
   const grabber = <SheetGrabber compactTitle={compactTitle} closeLabel={closeLabel} onClose={requestClose} />;

@@ -34,14 +34,11 @@ import {
   useStableCount,
   useStableDisplayValue,
 } from "@/hooks/use-stable-display-value";
-import {
-  applyTrackingFilters,
-  type TrackingStatusFilter,
-} from "@/lib/filters/tracking-filters";
+import { filterLibraryStatuses, libraryStatuses } from "@/lib/filters/tracking-filters";
+import { matchesRatingFilter, type RatingFilter } from "@/lib/filters/rating";
 import { getProgressTone } from "@/lib/progress-tone";
 
 type LibraryMediaTab = "all" | "tv" | "anime" | "movie";
-type LibraryStatusFilter = TrackingStatusFilter;
 
 type LibraryItem = {
   id: string | null;
@@ -75,22 +72,6 @@ const tabOptions = [
   { value: "tv" as const, label: "TV Shows" },
   { value: "anime" as const, label: "Anime" },
   { value: "movie" as const, label: "Movies" },
-];
-
-const seriesStatusOptions: { value: LibraryStatusFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "watching", label: "Watching" },
-  { value: "plan_to_watch", label: "Planned" },
-  { value: "paused", label: "Paused" },
-  { value: "completed", label: "Completed" },
-  { value: "dropped", label: "Dropped" },
-];
-
-const movieStatusOptions: { value: LibraryStatusFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "plan_to_watch", label: "Planned" },
-  { value: "watched", label: "Watched" },
-  { value: "dropped", label: "Dropped" },
 ];
 
 function getRouteId(item: LibraryItem) {
@@ -184,24 +165,17 @@ const LibraryCard = memo(function LibraryCard({
   );
 });
 
-const LIBRARY_YEAR_OPTIONS: FilterOption[] = Array.from({ length: 30 }, (_, index) => {
-  const year = String(new Date().getFullYear() - index);
-  return { value: year, label: year };
-});
-const LIBRARY_RATING_OPTIONS: FilterOption[] = ["8", "7", "6", "5"].map((value) => ({ value, label: `${value}+` }));
-
 export default function LibraryScreen() {
   const params = useLocalSearchParams<{ media?: string | string[] }>();
   const [activeTab, setActiveTab] = useState<LibraryMediaTab>(() => parseMediaTab(params.media) ?? "all");
   const list = useRef<FlashListRef<LibraryDashboardItem>>(null);
   const scrollY = useRef<number | null>(null);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>("all");
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>("");
-  const [selectedRating, setSelectedRating] = useState<string>("");
+  const [selectedRating, setSelectedRating] = useState<RatingFilter>(null);
   const [visibleCount, setVisibleCount] = useState(8);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const { width } = useWindowDimensions();
@@ -213,13 +187,6 @@ export default function LibraryScreen() {
     [activeTab]
   );
   const libraryItems = useQuery(api.shows.getLibrary, libraryQueryArgs);
-  const liveCounts = useQuery(api.shows.getLibraryCounts, filtersOpen ? libraryQueryArgs : "skip");
-  // Reuse the last server totals on a quick reopen only for the same unchanged list.
-  const lastCounts = useStableDisplayValue(
-    liveCounts === undefined ? undefined : { items: libraryItems, counts: liveCounts },
-    { isLoading: liveCounts === undefined, contextKey: activeTab }
-  );
-  const libraryCounts = lastCounts && lastCounts.items === libraryItems ? lastCounts.counts : undefined;
   // All already contains the posters for each category. Use it only as a
   // visual preview while that category's own subscription is connecting.
   // An authoritative empty array always wins, and sharing waits for it too.
@@ -252,9 +219,9 @@ export default function LibraryScreen() {
     [activeTab, sourceItems]
   );
 
-  const statusOptions = useMemo(
-    () => (activeTab === "movie" ? movieStatusOptions : seriesStatusOptions),
-    [activeTab]
+  const { options: statusOptions, effectiveStatuses } = useMemo(
+    () => libraryStatuses(activeTab, selectedStatuses),
+    [activeTab, selectedStatuses]
   );
 
   const availableGenres = useMemo(() => {
@@ -269,12 +236,8 @@ export default function LibraryScreen() {
     [availableGenres]
   );
 
-  const activeItems = useMemo(() => {
-    let items = applyTrackingFilters(mediaItems, {
-      media: "all",
-      status: statusFilter,
-    });
-
+  const statusCandidates = useMemo(() => {
+    let items = mediaItems;
     const normalizedSearch = debouncedSearchQuery.trim().toLowerCase();
     if (normalizedSearch) {
       items = items.filter((item) => {
@@ -292,13 +255,18 @@ export default function LibraryScreen() {
       items = items.filter((item) => item.firstAired?.slice(0, 4) === selectedYear);
     }
 
-    if (selectedRating) {
-      const minRating = Number(selectedRating);
-      items = items.filter((item) => (item.rating ?? 0) >= minRating);
-    }
+    return selectedRating ? items.filter((item) => matchesRatingFilter(item.rating, selectedRating)) : items;
+  }, [debouncedSearchQuery, mediaItems, selectedGenres, selectedRating, selectedYear]);
 
-    return items;
-  }, [debouncedSearchQuery, mediaItems, selectedGenres, selectedRating, selectedYear, statusFilter]);
+  const activeItems = useMemo(
+    () => filterLibraryStatuses(statusCandidates, effectiveStatuses),
+    [statusCandidates, effectiveStatuses]
+  );
+  const statusOptionsWithCounts = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const { status } of statusCandidates) totals.set(status, (totals.get(status) ?? 0) + 1);
+    return statusOptions.map((option) => ({ ...option, count: totals.get(option.value) ?? 0 }));
+  }, [statusCandidates, statusOptions]);
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres((prev) =>
@@ -307,65 +275,25 @@ export default function LibraryScreen() {
   };
 
   const clearFilters = () => {
-    setStatusFilter("all");
+    setSelectedStatuses([]);
     setSelectedGenres([]);
     setSelectedYear("");
-    setSelectedRating("");
+    setSelectedRating(null);
   };
 
   const hasActiveFilters =
-    statusFilter !== "all" || selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== "";
+    effectiveStatuses.length > 0 || selectedGenres.length > 0 || selectedYear !== "" || selectedRating !== null;
   const isLoading = libraryItems === undefined;
   const showLibraryLoading = useDelayedLoading(isLoading && !activeItems.length);
-
-  const statusOptionsWithCounts = useMemo(() => {
-    // The filtered grid can omit legacy entries that the server still counts.
-    if (!libraryCounts) return statusOptions;
-    const relevantTypes: string[] = activeTab === "all" ? ["tv", "anime", "movie"] : [activeTab];
-
-    const getCountForFilter = (filter: LibraryStatusFilter): number => {
-      if (filter === "all") {
-        return relevantTypes.reduce(
-          (sum, mt) => sum + Object.values(libraryCounts[mt] ?? {}).reduce((s, c) => s + (c as number), 0),
-          0
-        );
-      }
-      // Map compound filter names to underlying statuses
-      const statusKeys: string[] =
-        filter === "active"
-          ? ["watching", "plan_to_watch"]
-          : filter === "watched"
-            ? ["completed"]
-            : filter === "not_watched"
-              ? ["watching", "paused", "dropped", "plan_to_watch"]
-              : [filter];
-
-      return relevantTypes.reduce(
-        (sum, mt) => sum + statusKeys.reduce((s, sk) => s + ((libraryCounts[mt]?.[sk] as number) ?? 0), 0),
-        0
-      );
-    };
-
-    return statusOptions.map((option) => ({
-      ...option,
-      count: getCountForFilter(option.value),
-    }));
-  }, [activeTab, libraryCounts, statusOptions]);
-
-  useEffect(() => {
-    if (!statusOptions.some((option) => option.value === statusFilter)) {
-      setStatusFilter("all");
-    }
-  }, [statusFilter, statusOptions]);
 
   const activeItemsCountContextKey = [
     "library-active",
     activeTab,
-    statusFilter,
+    effectiveStatuses.join(","),
     debouncedSearchQuery.trim().toLowerCase(),
     selectedGenres.join(","),
     selectedYear,
-    selectedRating,
+    JSON.stringify(selectedRating),
   ].join(":");
   const stableActiveItemsCount =
     useStableCount(activeItems.length, activeItemsCountContextKey, isLoading) ?? activeItems.length;
@@ -449,15 +377,16 @@ export default function LibraryScreen() {
   const shareDisabled = isLoading || !activeItems.length || searchQuery !== debouncedSearchQuery;
   const shareLibrary = () => {
     if (shareDisabled) return;
+    const backlog = effectiveStatuses.length === 1 && effectiveStatuses[0] === "plan_to_watch";
     setShareCollection({
-      title: statusFilter === "plan_to_watch" ? "What should we watch next?" : "My shows",
+      title: backlog ? "What should we watch next?" : "My shows",
       context: [
         "Library",
         activeTab !== "all" && tabOptions.find((o) => o.value === activeTab)?.label,
-        statusFilter !== "all" && statusOptions.find((o) => o.value === statusFilter)?.label,
+        ...effectiveStatuses.map((status) => statusOptions.find((o) => o.value === status)?.label),
         activeItems.length === 1 ? "1 title" : activeItems.length + " titles",
       ].filter(Boolean).join(" · "),
-      backlog: statusFilter === "plan_to_watch",
+      backlog,
       shows: activeItems.map((item) => toShareShow(item, getRouteId(item) ?? getItemKey(item))),
     });
   };
@@ -529,30 +458,24 @@ export default function LibraryScreen() {
                   />
 
                   <FilterControls
-                    onSheetVisibilityChange={setFiltersOpen}
                     className={wideControls ? "w-[380px]" : "mb-2"}
                     search={{
                       value: searchQuery,
                       onChangeText: setSearchQuery,
                       placeholder: "Search by title or year",
                     }}
-                    statuses={statusOptionsWithCounts.map((option) => ({
-                      ...option,
-                      value: option.value === "all" ? "" : option.value,
-                      label: option.value === "all" ? "All statuses" : option.label,
-                    }))}
-                    selectedStatus={statusFilter === "all" ? "" : statusFilter}
-                    onSelectStatus={(value) =>
-                      setStatusFilter(statusOptions.find((option) => option.value === value)?.value ?? "all")
-                    }
+                    statuses={statusOptionsWithCounts}
+                    selectedStatuses={effectiveStatuses}
+                    onToggleStatus={(value) => setSelectedStatuses((prev) =>
+                      prev.includes(value) ? prev.filter((status) => status !== value) : [...prev, value]
+                    )}
+                    onClearStatuses={() => setSelectedStatuses([])}
                     genres={genreFilterOptions}
                     selectedGenres={selectedGenres}
                     onToggleGenre={toggleGenre}
                     onClearGenres={() => setSelectedGenres([])}
-                    years={LIBRARY_YEAR_OPTIONS}
                     selectedYear={selectedYear}
                     onSelectYear={setSelectedYear}
-                    ratings={LIBRARY_RATING_OPTIONS}
                     selectedRating={selectedRating}
                     onSelectRating={setSelectedRating}
                     hasActiveFilters={hasActiveFilters}

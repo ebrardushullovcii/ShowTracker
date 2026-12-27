@@ -32,10 +32,10 @@ test("Discover skips exhausted pages and aborts filtered requests, including Ani
   }));
   const controller = new AbortController();
   const more = loadDiscoverPages(
-    { tv: null, anime: 3, movie: 4 }, { genres: ["Drama"], rating: 7, year: 2024 }, controller.signal, "all"
+    { tv: null, anime: 3, movie: 4 }, { genres: ["Drama"], rating: { stars: 7, mode: "above" }, year: 2024 }, controller.signal, "all"
   );
   assert.equal(requests.length, 2);
-  assert.equal(JSON.parse(requests[0].init.body).variables.minScore, 70);
+  assert.equal(JSON.parse(requests[0].init.body).variables.minScore, 69);
   assert.match(requests[1].url, /primary_release_year=2024/);
   controller.abort();
   assert.deepEqual(await more, [null, null, null]);
@@ -100,4 +100,41 @@ test("returning trailers cache provider facts only, respecting progress changes 
   await loadReturningTrailer({ ...row, watchedEpisodesCount: 10 }, { cache: true });
   await loadReturningTrailer(row);
   assert.deepEqual(paths.map(path => path.split("/tv/").pop()), ["321", "321", "321/season/2/videos", "321"]);
+});
+
+test("filtered Discover sends both bounds and rechecks rounded ratings on every provider page", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init.body) {
+      requests.push(JSON.parse(init.body));
+      return Response.json({ data: { Page: {
+        pageInfo: { currentPage: 3, lastPage: 5 },
+        media: [49, 50, 59, 60].map((averageScore) => ({
+          id: averageScore, title: { english: "Anime" }, averageScore,
+        })),
+      } } });
+    }
+    requests.push(new URL(url).searchParams);
+    return Response.json({
+      page: 2, total_pages: 5,
+      results: [0, 4.94, 4.96, 5.9, 5.96].map((vote_average, id) => ({ id, name: "Title", vote_average })),
+    });
+  });
+  const [tv, anime, movie] = await loadDiscoverPages(
+    { tv: 2, anime: 3, movie: 2 }, { genres: [], rating: { stars: 5, mode: "exact" } },
+    new AbortController().signal, "all"
+  );
+  for (const params of [requests[0], requests[2]]) {
+    assert.equal(params.get("vote_average.gte"), "4.95");
+    assert.equal(params.get("vote_average.lte"), "5.949");
+  }
+  assert.equal(requests[0].get("vote_count.gte"), "20");
+  assert.equal(requests[2].get("vote_count.gte"), "50");
+  assert.match(requests[1].query, /averageScore_greater: \$minScore/);
+  assert.match(requests[1].query, /averageScore_lesser: \$maxScore/);
+  assert.equal(requests[1].variables.minScore, 49);
+  assert.equal(requests[1].variables.maxScore, 60);
+  assert.deepEqual(tv.items.map((item) => item.rating), [4.96, 5.9]);
+  assert.deepEqual(movie.items.map((item) => item.rating), [4.96, 5.9]);
+  assert.deepEqual(anime.items.map((item) => item.rating), [5, 5.9]);
 });

@@ -332,6 +332,7 @@ export type AniListFilterParams = {
   genres?: string[];
   seasonYear?: number;
   minScore?: number;
+  maxScore?: number;
   status?: string;
 };
 
@@ -381,6 +382,11 @@ export async function searchAniList(
     conditions.push(`averageScore_greater: $minScore`);
     variableDefinitions.push("$minScore: Int");
     variables.minScore = filters.minScore;
+  }
+  if (filters?.maxScore != null) {
+    conditions.push("averageScore_lesser: $maxScore");
+    variableDefinitions.push("$maxScore: Int");
+    variables.maxScore = filters.maxScore;
   }
   if (filters?.status) {
     conditions.push(`status: $status`);
@@ -448,6 +454,11 @@ export async function getTrendingAniList(
     conditions.push(`averageScore_greater: $minScore`);
     variableDefinitions.push("$minScore: Int");
     variables.minScore = filters.minScore;
+  }
+  if (filters?.maxScore != null) {
+    conditions.push("averageScore_lesser: $maxScore");
+    variableDefinitions.push("$maxScore: Int");
+    variables.maxScore = filters.maxScore;
   }
   if (filters?.status) {
     conditions.push(`status: $status`);

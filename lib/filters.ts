@@ -134,14 +134,6 @@ export function getYearOptions(startYear = 1950): FilterOption[] {
   return years;
 }
 
-// Rating options
-export const RATING_OPTIONS: FilterOption[] = [
-  { value: "8", label: "8+ ⭐" },
-  { value: "7", label: "7+ ⭐" },
-  { value: "6", label: "6+ ⭐" },
-  { value: "5", label: "5+ ⭐" },
-];
-
 // Status options for anime
 export const ANILIST_STATUS_OPTIONS: FilterOption[] = [
   { value: "RELEASING", label: "Airing" },
@@ -182,10 +174,11 @@ export function getFiltersForMediaType(
       options: getYearOptions(),
     },
     {
-      id: "minRating",
-      label: "Min Rating",
-      type: "single",
-      options: RATING_OPTIONS,
+      id: "rating",
+      label: "Rating",
+      type: "range",
+      min: 1,
+      max: 10,
     },
   ];
 
