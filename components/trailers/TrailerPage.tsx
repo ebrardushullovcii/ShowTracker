@@ -91,6 +91,8 @@ type TrailerPageProps = {
   actions: TrailerPageActions;
   /** Nothing of this title could be played. */
   onUnplayable?: (item: TrailerFeedItem) => void;
+  /** Provided when opened as a standalone overlay from Show Details. */
+  onClose?: () => void;
 };
 
 /** A finger that rests this long plays the trailer at double speed until it lifts. */
@@ -167,7 +169,9 @@ export const TrailerPage = memo(function TrailerPage({
   pauseSignal,
   actions,
   onUnplayable,
+  onClose,
 }: TrailerPageProps) {
+  const standalone = typeof onClose === "function";
   const { width, height, wide, frame, poster, side, sideways } = layout;
   /** Nothing but the picture. */
   const bare = full || sideways;
@@ -482,7 +486,12 @@ export const TrailerPage = memo(function TrailerPage({
     const y = point.locationY ?? point.offsetY ?? height / 2;
     const { left, top, width: across, height: down } = frameBox;
     const onPicture = x >= left && x <= left + across && y >= top && y <= top + down;
-    const meaning = readTap(at, onPicture ? (x < left + across / 2 ? -1 : 1) : null);
+    const skipSide: Side | null = onPicture
+      ? x < left + across / 2 ? -1 : 1
+      : standalone
+        ? x < width / 2 ? -1 : 1
+        : null;
+    const meaning = readTap(at, skipSide);
     if (meaning.kind === "single") {
       const pauseOrPlay = () => {
         singleTap.current = null;
@@ -507,19 +516,33 @@ export const TrailerPage = memo(function TrailerPage({
       setSkip({ side: meaning.side, seconds: meaning.seconds });
       return;
     }
+    if (standalone) return;
     // Beside the picture a double tap likes. It never takes a like away.
     setBurst({ id: at, x, y, tilt: Math.random() * 30 - 15 });
     selectionFeedback();
     if (video) actions.like(item, video, true);
   };
 
-  const canHold = !web && wantPlaying && started;
+  const canHold = (standalone || !web) && wantPlaying && started;
   const hold = () => {
     selectionFeedback();
     holding.current = true;
     setHeld(true);
     onHoldChange(true);
   };
+  // On web, releasing a pointer outside the window or blurring must still restore 1x.
+  useEffect(() => {
+    if (!web || !held) return;
+    const release = () => letGo();
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [held, letGo]);
 
   useEffect(() => {
     if (failure === "video") onUnplayable?.(given);
@@ -598,15 +621,21 @@ export const TrailerPage = memo(function TrailerPage({
       if (wasNative && !document.fullscreenElement) onFullChange(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") leaveFull();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        leaveFull();
+      }
     };
     document.addEventListener("fullscreenchange", onChange);
-    window.addEventListener("keydown", onKey);
+    // Standalone TrailerViewer owns Escape exclusively so one Escape never leaves
+    // fullscreen and also dismisses the overlay.
+    if (!standalone) window.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("fullscreenchange", onChange);
-      window.removeEventListener("keydown", onKey);
+      if (!standalone) window.removeEventListener("keydown", onKey, true);
     };
-  }, [full, leaveFull, onFullChange]);
+  }, [full, leaveFull, onFullChange, standalone]);
 
   const spaceWidth = browserFull ? viewport.width : width;
   const spaceHeight = browserFull ? viewport.height : height;
@@ -621,7 +650,14 @@ export const TrailerPage = memo(function TrailerPage({
       onPress={actions.toggleSound}
     />
   );
-  const likeButton = video ? (
+  const closeButton = onClose ? (
+    <IconButton
+      icon="close"
+      label="Close trailer"
+      onPress={onClose}
+    />
+  ) : null;
+  const likeButton = !standalone && video ? (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={liked ? `Remove like from ${show.title}` : `Like the ${show.title} trailer`}
@@ -658,7 +694,7 @@ export const TrailerPage = memo(function TrailerPage({
   // Blurred anyway, so the smallest one does. Unpacked it takes a seventh of the room.
   const lidUrl = sized(show.backdropUrl ?? show.posterUrl, "w300");
   const gutter = layout.floating ? 0 : 16;
-  const railWidth = wide ? 210 : 60;
+  const railWidth = standalone ? 0 : wide ? 210 : 60;
   const blockWidth = wide || layout.floating ? Math.max(layout.column, Math.min(width - 32, 480)) : width;
 
   return (
@@ -684,7 +720,11 @@ export const TrailerPage = memo(function TrailerPage({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
-        accessibilityHint={`Double tap a side of the picture to skip 10 seconds, or below it to like.${web ? "" : " Touch and hold for double speed."}`}
+        accessibilityHint={
+          standalone
+            ? "Double tap a side to skip 10 seconds. Touch and hold for double speed."
+            : `Double tap a side of the picture to skip 10 seconds, or below it to like.${web ? "" : " Touch and hold for double speed."}`
+        }
         onPress={handleTap}
         delayLongPress={HOLD_MS}
         onLongPress={canHold ? hold : undefined}
@@ -710,7 +750,9 @@ export const TrailerPage = memo(function TrailerPage({
         ) : null}
         {slow && !handedOver ? (
           <View pointerEvents="none" style={styles.center}>
-            <ActivityIndicator color="#fafafa" />
+            <View className="h-12 w-12 items-center justify-center rounded-full bg-black/55">
+              <ActivityIndicator color="#fafafa" />
+            </View>
           </View>
         ) : null}
       </View>
@@ -777,23 +819,26 @@ export const TrailerPage = memo(function TrailerPage({
                 <TrailerCaption
                   item={item}
                   wide={wide}
-                  width={side ? side.width : Math.min(wide ? 620 : 420, blockWidth - gutter - railWidth - 20)}
-                  credit={PICTURE_IS_BARE && !failure && video ? (credit ?? { title: video.name, channel: "" }) : null}
-                  onOpen={() => actions.open(item)}
+                  width={side ? side.width : Math.min(wide ? 620 : 420, blockWidth - gutter - railWidth - (standalone ? 16 : 20))}
+                  credit={(PICTURE_IS_BARE || standalone) && !failure && video ? (credit ?? { title: video.name, channel: "" }) : null}
+                  standalone={standalone}
+                  onOpen={standalone ? undefined : () => actions.open(item)}
                   onCredit={video ? () => openYoutube(video) : undefined}
                 />
               </Animated.View>
-              <Animated.View pointerEvents="box-none" style={railStyle}>
-                <TrailerRail
-                  title={show.title}
-                  row={theatre}
-                  liked={liked}
-                  tracked={tracked}
-                  onLike={video ? () => actions.like(item, video, !liked) : undefined}
-                  onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
-                  onYoutube={video ? () => openYoutube(video) : undefined}
-                />
-              </Animated.View>
+              {standalone ? null : (
+                <Animated.View pointerEvents="box-none" style={railStyle}>
+                  <TrailerRail
+                    title={show.title}
+                    row={theatre}
+                    liked={liked}
+                    tracked={tracked}
+                    onLike={video ? () => actions.like(item, video, !liked) : undefined}
+                    onSave={() => (tracked ? actions.open(item, true) : actions.save(item))}
+                    onYoutube={video ? () => openYoutube(video) : undefined}
+                  />
+                </Animated.View>
+              )}
             </View>
           </Animated.View>
         </>
@@ -813,7 +858,15 @@ export const TrailerPage = memo(function TrailerPage({
             </View>
           ) : null}
           {/* The corners, not the middle: a camera may be there. */}
-          {frame.left >= BESIDE || userPaused ? (
+          {closeButton && (frame.left >= BESIDE || userPaused || !!trouble) ? (
+            <View
+              pointerEvents="box-none"
+              style={{ position: "absolute", left: Math.max(4, (frame.left - 44) / 2), top: 10 }}
+            >
+              {closeButton}
+            </View>
+          ) : null}
+          {frame.left >= BESIDE || userPaused || !!trouble ? (
             <View
               pointerEvents="box-none"
               style={{ position: "absolute", right: Math.max(4, (frame.left - 44) / 2), top: 10, bottom: frame.left >= BESIDE ? 10 : 48, justifyContent: "space-between" }}
@@ -824,13 +877,21 @@ export const TrailerPage = memo(function TrailerPage({
           ) : null}
         </>
       ) : full ? (
-        <View style={{ position: "absolute", left: 24, width: spaceWidth - 48, top: fullBox.height }}>
-          <TrailerTimeline clock={clock} width={spaceWidth - 48} onSeek={seekTo}>
-            {soundButton}
-            {likeButton}
-            <IconButton icon="contract" label="Leave full screen" onPress={leaveFull} />
-          </TrailerTimeline>
-        </View>
+        <>
+          {trouble ? (
+            <View pointerEvents="box-none" style={{ position: "absolute", left: 24, right: 24, bottom: Math.max(24, spaceHeight - fullBox.height + 16), alignItems: "center" }}>
+              <View style={{ width: "100%", maxWidth: 480 }}>{trouble}</View>
+            </View>
+          ) : null}
+          <View style={{ position: "absolute", left: 24, width: spaceWidth - 48, top: fullBox.height }}>
+            <TrailerTimeline clock={clock} width={spaceWidth - 48} onSeek={seekTo}>
+              {soundButton}
+              {likeButton}
+              <IconButton icon="contract" label="Leave full screen" onPress={leaveFull} />
+              {closeButton}
+            </TrailerTimeline>
+          </View>
+        </>
       ) : null}
 
       {/* In the row under the picture, or on it when it fills the screen. */}

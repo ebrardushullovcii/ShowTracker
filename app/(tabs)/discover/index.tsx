@@ -31,16 +31,32 @@ import { useStableCount } from "@/hooks/use-stable-display-value";
 import { getCached, setCached } from "@/lib/api/cache";
 import { loadDiscoverPages } from "@/lib/api/discover";
 import {
-  appendUnique, CATEGORIES_GRACE_MS, interleave, mediaKey, selectDiscover, trackedKey, type DiscoverTab,
+  appendUnique,
+  CATEGORIES_GRACE_MS,
+  DISCOVER_CATEGORIES,
+  MAX_SPARSE_TOPUPS_PER_CATEGORY,
+  mediaKey,
+  nextDiscoverPinnedPrefixOnMerge,
+  PRESERVED_DISCOVER_PREFIX,
+  selectDiscover,
+  selectDiscoverAll,
+  sparseDiscoverCategories,
+  trackedKey,
+  type DiscoverCategory,
+  type DiscoverCategoryLists,
+  type DiscoverFrontierGuard,
+  type DiscoverTab,
 } from "@/lib/api/discover-feed";
 import { collectAnswers } from "@/lib/search/collect";
 import type { NormalizedShow } from "@/lib/api/types";
 import { createShowRouteId } from "@/lib/show-route";
 import { getFiltersForMediaType } from "@/lib/filters";
 
-type Category = Exclude<DiscoverTab, "all">;
-const categories: Category[] = ["tv", "anime", "movie"];
+type Category = DiscoverCategory;
+const categories = DISCOVER_CATEGORIES;
 const firstPages = { tv: 1, anime: 1, movie: 1 };
+const emptyCounts = (): Record<Category, number> => ({ tv: 0, anime: 0, movie: 0 });
+const emptyCommitted = (): DiscoverCategoryLists => ({ tv: [], anime: [], movie: [] });
 const FEED_CACHE_MS = 30 * 60_000;
 
 type CategoryState = {
@@ -52,7 +68,9 @@ type CategoryState = {
 
 type Feed = Record<Category, CategoryState> & {
   key: string;
-  all: NormalizedShow[];
+  committed: DiscoverCategoryLists;
+  pinnedPrefix: NormalizedShow[];
+  topUps: Record<Category, number>;
   arrivals: NormalizedShow[];
   heroes: Partial<Record<DiscoverTab, NormalizedShow>>;
 };
@@ -60,12 +78,27 @@ type Feed = Record<Category, CategoryState> & {
 function initialFeed(key: string): Feed {
   const cached = getCached<Feed>(key);
   if (cached) {
-    // A navigation during the short grace window can cache a hero before
-    // the ranking callback runs. Keep that title in the restored grid.
-    return { ...cached, all: appendUnique(cached.all, cached.arrivals) };
+    // A navigation during the grace window can cache a category before its
+    // batch callback commits it. Keep every cached category evenly interleaved.
+    const committed: DiscoverCategoryLists = {
+      tv: appendUnique(cached.committed.tv, cached.tv.items),
+      anime: appendUnique(cached.committed.anime, cached.anime.items),
+      movie: appendUnique(cached.committed.movie, cached.movie.items),
+    };
+    return { ...cached, committed };
   }
   const empty = { items: [], pending: true, error: null, next: null };
-  return { key, tv: empty, movie: empty, anime: empty, all: [], arrivals: [], heroes: {} };
+  return {
+    key,
+    tv: empty,
+    movie: empty,
+    anime: empty,
+    committed: emptyCommitted(),
+    pinnedPrefix: [],
+    topUps: emptyCounts(),
+    arrivals: [],
+    heroes: {},
+  };
 }
 
 function pagesByCategory([tv, anime, movie]: Awaited<ReturnType<typeof loadDiscoverPages>>) {
@@ -120,6 +153,7 @@ export function DiscoverScreen() {
   const isDesktop = isWeb && width >= DESKTOP_SIDEBAR_BREAKPOINT;
   const [gridWidth, setGridWidth] = useState(0);
   const loadMoreRef = useRef<AbortController | null>(null);
+  const topUpRef = useRef<AbortController | null>(null);
   const searchField = useRef<View>(null);
   const openSearch = useCallback(() => {
     // Use the field's current position even when Discover is partway scrolled.
@@ -224,7 +258,17 @@ export function DiscoverScreen() {
     const start = () => collectAnswers(categories.map(load), {
       graceMs: CATEGORIES_GRACE_MS,
       signal,
-      onAnswers: (batch) => setFeed((prev) => ({ ...prev, all: appendUnique(prev.all, interleave(...batch)) })),
+      onAnswers: (batch) => setFeed((prev) => {
+        if (prev.key !== filterKey) return prev;
+        return {
+          ...prev,
+          committed: {
+            tv: appendUnique(prev.committed.tv, batch[0] ?? []),
+            anime: appendUnique(prev.committed.anime, batch[1] ?? []),
+            movie: appendUnique(prev.committed.movie, batch[2] ?? []),
+          },
+        };
+      }),
     });
     // Coalesce rapid keyboard picks and mode changes without delaying trending.
     const timer = filters?.rating || filters?.year ? setTimeout(start, 220) : undefined;
@@ -235,22 +279,50 @@ export function DiscoverScreen() {
     };
   }, [filterKey, filters]);
 
-  const ranked = activeTab === "all" ? feed.all : feed[activeTab].items;
-  const arrivals = activeTab === "all" ? feed.arrivals : ranked;
+  const trackedMap = isTrackedLibraryReady ? trackedStateByKey : undefined;
   const locked = feed.heroes[activeTab];
-  const { items, hero: heroShow } = useMemo(() => selectDiscover(
-    ranked, arrivals, isTrackedLibraryReady ? trackedStateByKey : undefined, locked,
-  ), [arrivals, isTrackedLibraryReady, locked, ranked, trackedStateByKey]);
+  const frontierGuard = useMemo<DiscoverFrontierGuard>(
+    () => ({
+      tv: !feed.tv.pending && !feed.tv.error && feed.tv.next !== null && feed.topUps.tv < MAX_SPARSE_TOPUPS_PER_CATEGORY && feed.committed.tv.length > 0,
+      anime: !feed.anime.pending && !feed.anime.error && feed.anime.next !== null && feed.topUps.anime < MAX_SPARSE_TOPUPS_PER_CATEGORY && feed.committed.anime.length > 0,
+      movie: !feed.movie.pending && !feed.movie.error && feed.movie.next !== null && feed.topUps.movie < MAX_SPARSE_TOPUPS_PER_CATEGORY && feed.committed.movie.length > 0,
+    }),
+    [feed.anime.error, feed.anime.next, feed.anime.pending, feed.committed.anime.length, feed.committed.movie.length, feed.committed.tv.length, feed.movie.error, feed.movie.next, feed.movie.pending, feed.topUps.anime, feed.topUps.movie, feed.topUps.tv, feed.tv.error, feed.tv.next, feed.tv.pending],
+  );
+  const { items, hero: heroShow } = useMemo(
+    () =>
+      activeTab === "all"
+        ? selectDiscoverAll(feed.committed, feed.arrivals, trackedMap, locked, feed.pinnedPrefix, frontierGuard)
+        : selectDiscover(feed[activeTab].items, feed[activeTab].items, trackedMap, locked),
+    [activeTab, feed, frontierGuard, locked, trackedMap],
+  );
+  const allCommittedCount = feed.committed.tv.length + feed.committed.anime.length + feed.committed.movie.length;
+  const hasPendingCategory = categories.some((key) => feed[key].pending);
   useEffect(() => {
     if (feed.key !== filterKey || !feed.arrivals.length) return;
+    if (
+      activeTab === "all" &&
+      hasPendingCategory &&
+      items.length > 0 &&
+      feed.pinnedPrefix.length === 0
+    ) {
+      // Pin the top visible cards if a slower provider is still on the way so
+      // late arrivals interleave right beneath them instead of shifting row 1.
+      setFeed((prev) =>
+        prev.key === filterKey && prev.pinnedPrefix.length === 0
+          ? { ...prev, pinnedPrefix: items.slice(0, PRESERVED_DISCOVER_PREFIX) }
+          : prev,
+      );
+      return;
+    }
     if (heroShow && heroShow !== locked) {
       setFeed((prev) => ({ ...prev, heroes: { ...prev.heroes, [activeTab]: heroShow } }));
     } else setCached(filterKey, feed, FEED_CACHE_MS);
-  }, [activeTab, feed, filterKey, heroShow, locked]);
+  }, [activeTab, feed, filterKey, hasPendingCategory, heroShow, items, locked]);
 
   const sources = activeTab === "all" ? categories.map((key) => feed[key]) : [feed[activeTab]];
   const isLoading = !isTrackedLibraryReady ||
-    (!items.length && (sources.some((s) => s.pending) || (!!heroShow && !ranked.length)));
+    (!items.length && (sources.some((s) => s.pending) || (!!heroShow && !allCommittedCount && activeTab === "all")));
   const error = sources.find((s) => s.error)?.error;
   const hasMore = sources.some((s) => s.next !== null);
   useEffect(() => {
@@ -258,31 +330,151 @@ export function DiscoverScreen() {
     return () => {
       loadMoreRef.current?.abort();
       loadMoreRef.current = null;
+      topUpRef.current?.abort();
+      topUpRef.current = null;
     };
   }, [activeTab, filterKey]);
 
+  // If the viewer has already tracked many titles in one category (for example,
+  // half of Trending Movies), fetch one extra page for only that sparse slice so
+  // the All grid maintains an even 1/3 TV · 1/3 Anime · 1/3 Movies rhythm.
+  const sparse = useMemo(
+    () =>
+      activeTab === "all" && !hasPendingCategory && !loadingMore
+        ? sparseDiscoverCategories(
+            feed.committed,
+            trackedMap,
+            { tv: feed.tv.next, anime: feed.anime.next, movie: feed.movie.next },
+            feed.topUps,
+          )
+        : [],
+    [activeTab, feed.anime.next, feed.committed, feed.movie.next, feed.topUps, feed.tv.next, hasPendingCategory, loadingMore, trackedMap],
+  );
+  const sparseKey = sparse.join(",");
+  useEffect(() => {
+    if (!sparseKey || topUpRef.current || loadMoreRef.current) return;
+    const needed = sparseKey.split(",") as Category[];
+    const pagesToLoad: Record<Category, number | null> = {
+      tv: needed.includes("tv") ? feed.tv.next : null,
+      anime: needed.includes("anime") ? feed.anime.next : null,
+      movie: needed.includes("movie") ? feed.movie.next : null,
+    };
+    if (!needed.some((key) => pagesToLoad[key] !== null)) return;
+    const controller = new AbortController();
+    topUpRef.current = controller;
+    const { signal } = controller;
+    void loadDiscoverPages(pagesToLoad, filters, signal, "all")
+      .then((raw) => {
+        if (signal.aborted) return;
+        const pages = pagesByCategory(raw);
+        setFeed((prev) => {
+          if (prev.key !== filterKey) return prev;
+          const prevFrontier: DiscoverFrontierGuard = {
+            tv: !prev.tv.pending && !prev.tv.error && prev.tv.next !== null && prev.topUps.tv < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.tv.length > 0,
+            anime: !prev.anime.pending && !prev.anime.error && prev.anime.next !== null && prev.topUps.anime < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.anime.length > 0,
+            movie: !prev.movie.pending && !prev.movie.error && prev.movie.next !== null && prev.topUps.movie < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.movie.length > 0,
+          };
+          const currentVisible = trackedMap
+            ? selectDiscoverAll(prev.committed, prev.arrivals, trackedMap, prev.heroes.all, prev.pinnedPrefix, prevFrontier).items
+            : prev.pinnedPrefix;
+          const incomingByCategory = {
+            tv: pages.tv?.items,
+            anime: pages.anime?.items,
+            movie: pages.movie?.items,
+          };
+          const next: Feed = {
+            ...prev,
+            committed: { ...prev.committed },
+            pinnedPrefix: nextDiscoverPinnedPrefixOnMerge(
+              prev.committed,
+              prev.pinnedPrefix,
+              currentVisible,
+              incomingByCategory,
+              trackedMap,
+              { hasPendingCategory: categories.some((key) => prev[key].pending), freezeVisible: false },
+            ),
+            topUps: { ...prev.topUps },
+          };
+          for (const key of needed) {
+            next.topUps[key] += 1;
+            const page = pages[key];
+            if (!page) continue;
+            next[key] = {
+              items: appendUnique(prev[key].items, page.items),
+              error: null,
+              pending: false,
+              next: page.page < page.totalPages ? page.page + 1 : null,
+            };
+            next.committed[key] = appendUnique(prev.committed[key], page.items);
+          }
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (topUpRef.current === controller) topUpRef.current = null;
+      });
+  }, [feed.anime.next, feed.movie.next, feed.tv.next, filterKey, filters, sparseKey, trackedMap]);
+
   const loadMoreItems = useCallback(async () => {
-    if (isLoading || !hasMore || loadMoreRef.current) return;
+    if (isLoading || !hasMore || loadMoreRef.current || (activeTab === "all" && hasPendingCategory)) return;
+    topUpRef.current?.abort();
+    topUpRef.current = null;
     const controller = new AbortController();
     loadMoreRef.current = controller;
     const { signal } = controller;
     setLoadingMore(true);
     try {
+      const requestedPages = { tv: feed.tv.next, movie: feed.movie.next, anime: feed.anime.next };
       const pages = pagesByCategory(await loadDiscoverPages(
-        { tv: feed.tv.next, movie: feed.movie.next, anime: feed.anime.next }, filters, signal, activeTab
+        requestedPages, filters, signal, activeTab
       ));
       if (signal.aborted) return;
       setFeed((prev) => {
-        const next = { ...prev };
+        const prevFrontier: DiscoverFrontierGuard = {
+          tv: !prev.tv.pending && !prev.tv.error && prev.tv.next !== null && prev.topUps.tv < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.tv.length > 0,
+          anime: !prev.anime.pending && !prev.anime.error && prev.anime.next !== null && prev.topUps.anime < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.anime.length > 0,
+          movie: !prev.movie.pending && !prev.movie.error && prev.movie.next !== null && prev.topUps.movie < MAX_SPARSE_TOPUPS_PER_CATEGORY && prev.committed.movie.length > 0,
+        };
+        const currentVisible =
+          activeTab === "all" && trackedMap
+            ? selectDiscoverAll(prev.committed, prev.arrivals, trackedMap, prev.heroes.all, prev.pinnedPrefix, prevFrontier).items
+            : prev.pinnedPrefix;
+        const incomingByCategory = {
+          tv: pages.tv?.items,
+          anime: pages.anime?.items,
+          movie: pages.movie?.items,
+        };
+        const next: Feed = {
+          ...prev,
+          committed: { ...prev.committed },
+          pinnedPrefix:
+            activeTab === "all"
+              ? nextDiscoverPinnedPrefixOnMerge(
+                  prev.committed,
+                  prev.pinnedPrefix,
+                  currentVisible,
+                  incomingByCategory,
+                  trackedMap,
+                  { hasPendingCategory: categories.some((key) => prev[key].pending), freezeVisible: true },
+                )
+              : prev.pinnedPrefix,
+          topUps: emptyCounts(),
+        };
         for (const key of categories) {
           const page = pages[key];
-          if (!page) continue;
+          if (!page) {
+            if (activeTab === "all" && requestedPages[key] !== null) {
+              next[key] = { ...prev[key], error: "Could not load more titles." };
+            }
+            continue;
+          }
           next[key] = {
             items: appendUnique(prev[key].items, page.items), error: null, pending: false,
             next: page.page < page.totalPages ? page.page + 1 : null,
           };
+          next.committed[key] = appendUnique(prev.committed[key], page.items);
         }
-        next.all = appendUnique(prev.all, interleave(...categories.map((key) => pages[key]?.items ?? [])));
         return next;
       });
     } catch (cause) {
@@ -295,7 +487,7 @@ export function DiscoverScreen() {
         setLoadingMore(false);
       }
     }
-  }, [activeTab, feed, filters, hasMore, isLoading]);
+  }, [activeTab, feed, filters, hasMore, hasPendingCategory, isLoading, trackedMap]);
 
   const stableDiscoverCount = useStableCount(
     items.length,
