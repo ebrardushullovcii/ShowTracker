@@ -17,6 +17,7 @@ import { requestAniList } from "./anilist";
 import { normalizeTmdbShowDetails } from "./normalize";
 import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb, searchTmdb, type TmdbShowDetails } from "./tmdb";
 import { isYoutubeKey, rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
+import type { ShowRouteId } from "../show-route";
 import type { NormalizedShow } from "./types";
 
 const TRAILER_TTL_MS = 6 * 60 * 60 * 1000;
@@ -151,7 +152,7 @@ type TmdbTrailerDetails = {
 const MIN_VOTES_SHOWN = 50;
 
 async function loadTrailerVideos(mediaType: TrailerMediaType, tmdbId: number, signal?: AbortSignal) {
-  const details = await requestTmdb<TmdbTrailerDetails>(`/${mediaType}/${tmdbId}`, {
+  const details = await requestTmdb<TmdbTrailerDetails & TmdbShowDetails>(`/${mediaType}/${tmdbId}`, {
     append_to_response: "videos,images",
     include_video_language: "en,null",
     include_image_language: "en,null",
@@ -246,7 +247,8 @@ export async function resolveTrailer(
     mediaBucket,
     routeId: `tmdb:${mediaType}:${show.tmdbId}`,
     show: {
-      ...show,
+      // Known only by its id: the feed reads the same cache, so never store a title without its name.
+      ...(show.title ? show : normalizeTmdbShowDetails(mediaType, details)),
       overview: show.overview || details.overview,
       genres: details.genres?.map((genre) => genre.name) ?? show.genres,
       rating: (details.vote_count ?? 0) >= MIN_VOTES_SHOWN ? details.vote_average : undefined,
@@ -497,23 +499,34 @@ async function resolveTmdbAnimeFallback(
   };
 }
 
-async function resolveAnimeTrailer(show: NormalizedShow, signal?: AbortSignal): Promise<TrailerFeedItem | null> {
+/** AniList's own `trailer { id site }` field. Null when it has none. Throws when it could not be asked. */
+async function loadAniListTrailerKey(show: NormalizedShow, identity: { key: string }, signal?: AbortSignal) {
+  const cacheKey = `anilist-trailer:${identity.key}`;
+  const cached = getCached<string>(cacheKey);
+  if (cached) return cached === "none" ? null : cached;
+  const query = typeof show.anilistId === "number" ? ANILIST_TRAILER_BY_ID_QUERY : ANILIST_TRAILER_BY_MAL_QUERY;
+  const variables = typeof show.anilistId === "number" ? { id: show.anilistId } : { idMal: show.malId };
+  const response = await requestAniList<AniListTrailerResponse>(query, variables, { signal, optional: true });
+  const key = extractAniListYoutubeKey(response?.data?.Media?.trailer);
+  if (!signal?.aborted) setCached(cacheKey, key ?? "none", TRAILER_TTL_MS);
+  return key;
+}
+
+/** Undefined when only the id is known and the answer needs the title's details. */
+async function resolveAnimeTrailer(show: NormalizedShow, signal?: AbortSignal): Promise<TrailerFeedItem | null | undefined> {
   const identity = animeTrailerIdentity(show);
   if (!identity) return null;
 
   const cacheKey = `detail-anime-trailer:${identity.key}`;
   const cached = getCached<TrailerFeedItem | "none">(cacheKey);
-  if (cached) return cached === "none" ? null : cached;
+  if (cached) return cached === "none" ? null : withTitleDetails(cached, show);
 
   let hadTransientFailure = false;
 
   // 1. Primary: AniList's native `trailer { id site }` field.
   try {
-    const query = typeof show.anilistId === "number" ? ANILIST_TRAILER_BY_ID_QUERY : ANILIST_TRAILER_BY_MAL_QUERY;
-    const variables = typeof show.anilistId === "number" ? { id: show.anilistId } : { idMal: show.malId };
-    const response = await requestAniList<AniListTrailerResponse>(query, variables, { signal, optional: true });
+    const key = await loadAniListTrailerKey(show, identity, signal);
     if (signal?.aborted) return null;
-    const key = extractAniListYoutubeKey(response?.data?.Media?.trailer);
     if (key) {
       const availability = await checkYoutubeEmbed(key, signal);
       if (signal?.aborted) return null;
@@ -538,6 +551,9 @@ async function resolveAnimeTrailer(show: NormalizedShow, signal?: AbortSignal): 
     hadTransientFailure = true;
   }
 
+  // The TMDB match below compares titles and dates.
+  if (!show.title) return undefined;
+
   // 2. Fallback: TMDB videos when already linked or strictly matched by title + date.
   try {
     const item = await resolveTmdbAnimeFallback(show, identity, signal);
@@ -555,6 +571,46 @@ async function resolveAnimeTrailer(show: NormalizedShow, signal?: AbortSignal): 
   return null;
 }
 
+/** What a Details link already says about its title, enough to start looking for a trailer. */
+export function trailerSeed(route: ShowRouteId | null): NormalizedShow | null {
+  switch (route?.source) {
+    case "tmdb":
+      return {
+        id: `tmdb:${route.externalId}`,
+        mediaType: route.mediaType === "movie" ? "movie" : "tv",
+        tmdbId: route.externalId,
+        title: "",
+      };
+    case "anilist":
+      return { id: `anilist:${route.externalId}`, mediaType: "anime", anilistId: route.externalId, title: "" };
+    case "jikan":
+      return { id: `jikan:${route.externalId}`, mediaType: "anime", malId: route.externalId, title: "" };
+    default:
+      return null;
+  }
+}
+
+/** A trailer found by id alone gets its name and artwork from the page once that has loaded. */
+export function withTitleDetails(item: TrailerFeedItem, show: NormalizedShow | null): TrailerFeedItem {
+  if (item.show.title || !show?.title) return item;
+  return { ...item, show, art: { poster: show.posterUrl }, runtimeMinutes: show.episodeRuntime };
+}
+
+/**
+ * Looks for the trailer while Details is still loading. Null means there is
+ * none; undefined means it takes the loaded title to tell.
+ */
+export async function resolveTitleTrailerEarly(
+  seed: NormalizedShow,
+  signal?: AbortSignal,
+): Promise<TrailerFeedItem | null | undefined> {
+  try {
+    return seed.mediaType === "anime" ? await resolveAnimeTrailer(seed, signal) : await resolveTrailer(seed, signal);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Resolves a playable trailer for any Show Details title (TMDB movie, TMDB TV
  * including anime tracked as TV, or AniList/MAL anime). Never caches transient
@@ -565,7 +621,7 @@ export async function resolveTitleTrailer(
   signal?: AbortSignal,
 ): Promise<TrailerFeedItem | null> {
   if (show.mediaType === "anime") {
-    return resolveAnimeTrailer(show, signal);
+    return (await resolveAnimeTrailer(show, signal)) ?? null;
   }
   if (typeof show.tmdbId !== "number") return null;
   try {

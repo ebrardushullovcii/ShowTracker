@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { resolveTitleTrailer } from "@/lib/api/trailers";
+import { resolveTitleTrailer, resolveTitleTrailerEarly, trailerSeed, withTitleDetails } from "@/lib/api/trailers";
 import type { NormalizedShow } from "@/lib/api/types";
+import type { ShowRouteId } from "@/lib/show-route";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
 
 export type TitleTrailerStatus = "idle" | "loading" | "ready" | "none";
+
+type Lookup = {
+  key: string | null;
+  /** "undecided": the id alone was not enough, so it takes the loaded title. */
+  status: TitleTrailerStatus | "undecided";
+  item: TrailerFeedItem | null;
+};
+
+const NOTHING: Lookup = { key: null, status: "idle", item: null };
 
 function titleIdentityKey(show: NormalizedShow | null): string | null {
   if (!show) return null;
@@ -16,53 +26,59 @@ function titleIdentityKey(show: NormalizedShow | null): string | null {
 }
 
 /**
- * Resolves a playable trailer in the background for a Show Details title.
- * Keyed on the provider title identity so tracking/progress mutations never
- * trigger duplicate lookups or flicker the button.
+ * Resolves a playable trailer in the background for a Show Details title. The
+ * lookup starts from the link, beside the page's own request, so the button is
+ * usually ready with the page. Keyed on the title identity so tracking/progress
+ * mutations never trigger duplicate lookups or flicker the button.
  */
-export function useTitleTrailer(show: NormalizedShow | null, enabled = true) {
-  const key = useMemo(() => (enabled ? titleIdentityKey(show) : null), [enabled, show]);
+export function useTitleTrailer(show: NormalizedShow | null, route: ShowRouteId | null, enabled = true) {
+  const seed = useMemo(() => (enabled ? trailerSeed(route) : null), [enabled, route]);
+  const key = enabled ? titleIdentityKey(seed ?? show) : null;
   const showRef = useRef(show);
   showRef.current = show;
+  const seedRef = useRef(seed);
+  seedRef.current = seed;
 
-  const [state, setState] = useState<{ key: string | null; status: TitleTrailerStatus; item: TrailerFeedItem | null }>({
-    key: null,
-    status: "idle",
-    item: null,
-  });
+  const [lookup, setLookup] = useState<Lookup>(NOTHING);
 
   useEffect(() => {
-    const target = showRef.current;
+    const early = seedRef.current;
+    const target = early ?? showRef.current;
     if (!key || !target) {
-      setState({ key: null, status: "idle", item: null });
+      setLookup(NOTHING);
       return;
     }
-
     const controller = new AbortController();
-    setState((current) =>
-      current.key === key && current.status === "ready"
-        ? current
-        : { key, status: "loading", item: null },
-    );
-
-    void resolveTitleTrailer(target, controller.signal)
+    setLookup({ key, status: "loading", item: null });
+    void (early ? resolveTitleTrailerEarly(target, controller.signal) : resolveTitleTrailer(target, controller.signal))
+      .catch(() => null)
       .then((item) => {
         if (controller.signal.aborted) return;
-        setState({ key, status: item ? "ready" : "none", item });
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setState({ key, status: "none", item: null });
+        setLookup({ key, status: item ? "ready" : item === undefined ? "undecided" : "none", item: item ?? null });
       });
-
     return () => controller.abort();
   }, [key]);
 
-  if (!key || state.key !== key) {
-    return {
-      status: (key ? "loading" : "idle") as TitleTrailerStatus,
-      item: null as TrailerFeedItem | null,
-    };
-  }
-  return { status: state.status, item: state.item };
+  const current = lookup.key === key ? lookup : null;
+  const needsShow = current?.status === "undecided" && show !== null;
+  useEffect(() => {
+    const target = showRef.current;
+    if (!needsShow || !target) return;
+    const controller = new AbortController();
+    void resolveTitleTrailer(target, controller.signal)
+      .catch(() => null)
+      .then((item) => {
+        if (!controller.signal.aborted) setLookup({ key, status: item ? "ready" : "none", item });
+      });
+    return () => controller.abort();
+  }, [key, needsShow]);
+
+  const found = current?.item ?? null;
+  const item = useMemo(() => (found ? withTitleDetails(found, show) : null), [found, show]);
+  const status: TitleTrailerStatus = !key
+    ? "idle"
+    : !current || current.status === "undecided"
+      ? "loading"
+      : current.status;
+  return { status, item };
 }
