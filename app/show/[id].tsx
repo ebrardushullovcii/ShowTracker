@@ -55,6 +55,8 @@ import { DetailTrailerButton, TrailerViewer } from "@/components/trailers/Traile
 import { useTitleTrailer } from "@/hooks/use-title-trailer";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
+import { Pulse } from "@/components/Pulse";
+import { libraryAction } from "@/lib/library-action";
 import { showNotice } from "@/components/Notice";
 import { ShareModal } from "@/components/sharing/ShareModal";
 import { toShareShow, type ShareCollection } from "@/lib/sharing/types";
@@ -876,7 +878,7 @@ export function ShowDetailScreen() {
   const [isAddToListModalVisible, setIsAddToListModalVisible] = useState(false);
   const [isTrailerViewerVisible, setIsTrailerViewerVisible] = useState(false);
   const closeTrailerViewer = useCallback(() => setIsTrailerViewerVisible(false), []);
-  const titleTrailer = useTitleTrailer(providerShow, !shortcut);
+  const titleTrailer = useTitleTrailer(providerShow, parsedId, !shortcut);
   useEffect(() => {
     setIsTrailerViewerVisible(false);
   }, [id]);
@@ -991,6 +993,11 @@ export function ShowDetailScreen() {
   const toggleMovieWatched = useMutation(api.shows.toggleMovieWatched);
 
   const trackingArgs = useMemo(() => buildTrackingArgs(providerShow), [providerShow]);
+  // Asked beside the provider, so the status is usually there with the page. Once
+  // the title has loaded, the queries below ask for the same and share the answer.
+  const earlyTrackingArgs = isAuthenticated && parsedId?.source === "tmdb" ? { tmdbId: parsedId.externalId } : "skip";
+  useQuery(api.shows.getUserShowTracking, earlyTrackingArgs);
+  useQuery(api.shows.getMovieWatchHistory, parsedId?.mediaType === "movie" ? earlyTrackingArgs : "skip");
   const tracking = useQuery(api.shows.getUserShowTracking,
     error && !providerShow && parsedId?.source === "tmdb" && parsedId.mediaType === "tv"
       ? { tmdbId: parsedId.externalId } : trackingArgs);
@@ -1067,6 +1074,11 @@ export function ShowDetailScreen() {
       : "plan_to_watch"
   );
   const displayIsInWatchlist = optimisticIsInWatchlist ?? isInWatchlist;
+  const heroLibraryAction = libraryAction({
+    trackingLoaded,
+    inLibrary: isInWatchlist,
+    optimisticInLibrary: optimisticIsInWatchlist,
+  });
   const displayTrackingStatus = optimisticTrackingStatus ?? tracking?.status;
 
   // Reset optimistic state once the subscribed tracking query catches up.
@@ -1387,8 +1399,8 @@ export function ShowDetailScreen() {
     }
   }, [pendingEpisodeKeys, seasonActionLoading, isWatchActionRunning]);
 
-  // Sync movie watch history
-  useEffect(() => {
+  // Sync movie watch history. Before painting: the buttons appear with it.
+  useLayoutEffect(() => {
     if (movieWatchHistory) {
       setMovieWatchCount(movieWatchHistory.watchCount);
     } else if (show?.mediaType === "movie") {
@@ -4569,7 +4581,8 @@ export function ShowDetailScreen() {
                             : "Not Tracked"
                       }
                       addLabel={show.mediaType === "movie" ? "Add to library" : "Add to watchlist"}
-                      isTracked={displayIsInWatchlist}
+                      isTracked={heroLibraryAction === "tracked"}
+                      isLoading={heroLibraryAction === "loading"}
                       isFavorite={isFavorite}
                       canAddToList
                       isBusy={!canTrackShow || isStatusMenuBusy}
@@ -4610,6 +4623,26 @@ export function ShowDetailScreen() {
                 ? "Dropped"
                 : "In Library"
               : "Add to Library";
+
+            if (canTrackShow && (heroLibraryAction === "loading" ||
+                (movieWatchHistory === undefined && optimisticIsInWatchlist === null))) {
+              return (
+                <View
+                  accessible
+                  accessibilityLabel="Loading tracking status"
+                  className={`${isDesktop ? "mb-5" : "mb-4"} flex-row gap-2.5`}
+                >
+                  {[0, 1].map((slot) => (
+                    <Pulse
+                      key={slot}
+                      className="min-h-[52px] flex-1 items-center justify-center rounded-xl border-2 border-border-default bg-bg-surface px-3 py-3"
+                    >
+                      <View className="h-3 w-3/5 rounded-full bg-white/15" />
+                    </Pulse>
+                  ))}
+                </View>
+              );
+            }
 
             return (
               <View className={`${isDesktop ? "mb-5" : "mb-4"} flex-row gap-2.5`}>

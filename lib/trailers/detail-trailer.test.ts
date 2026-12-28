@@ -239,3 +239,91 @@ test("acquireScreenTurning and acquireScreenFilled reference-count overlapping h
   assert.equal(getScreenFilled(), false);
   assert.deepEqual(fillEvents, [true, false]);
 });
+
+test("trailerSeed starts from the link where it names the title at a provider with trailers", async () => {
+  const { trailerSeed } = await import("../api/trailers");
+  const { parseShowRouteId } = await import("../show-route");
+  assert.deepEqual(trailerSeed(parseShowRouteId("tmdb:movie:5")), { id: "tmdb:5", mediaType: "movie", tmdbId: 5, title: "" });
+  assert.equal(trailerSeed(parseShowRouteId("tmdb:tv:5"))?.mediaType, "tv");
+  assert.equal(trailerSeed(parseShowRouteId("anilist:anime:7"))?.anilistId, 7);
+  assert.equal(trailerSeed(parseShowRouteId("jikan:anime:9"))?.malId, 9);
+  assert.equal(trailerSeed(parseShowRouteId("tvmaze:tv:9")), null);
+  assert.equal(trailerSeed(parseShowRouteId("imdb:tv:tt123")), null);
+  assert.equal(trailerSeed(null), null);
+});
+
+test("an early TMDB lookup by id alone caches a fully named title", async (t) => {
+  const { resolveTitleTrailerEarly, resolveTrailer, trailerSeed } = await import("../api/trailers");
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    const href = String(url);
+    if (href.includes("youtube.com/oembed")) return Response.json({ title: "Trailer" });
+    requests += 1;
+    return Response.json({
+      id: 991010,
+      title: "Early Movie",
+      release_date: "2025-05-01",
+      poster_path: "/p.jpg",
+      original_language: "en",
+      videos: { results: [{ key: "ccccccccccc", site: "YouTube", type: "Trailer", name: "Official Trailer", official: true, iso_639_1: "en" }] },
+      images: { posters: [], backdrops: [], logos: [] },
+    });
+  });
+  const seed = trailerSeed({ source: "tmdb", mediaType: "movie", externalId: 991010 });
+  assert.ok(seed);
+  const early = await resolveTitleTrailerEarly(seed);
+  assert.equal(early?.show.title, "Early Movie");
+  assert.equal(early?.show.firstAired, "2025-05-01");
+  assert.match(early?.show.posterUrl ?? "", /\/p\.jpg$/);
+  // The Trailers feed reads the same cache.
+  assert.equal((await resolveTrailer(seed))?.show.title, "Early Movie");
+  assert.equal(requests, 1);
+});
+
+test("an early lookup that fails leaves the question open", async (t) => {
+  const { resolveTitleTrailerEarly, trailerSeed } = await import("../api/trailers");
+  t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 500 }));
+  const seed = trailerSeed({ source: "tmdb", mediaType: "tv", externalId: 991011 });
+  assert.ok(seed);
+  assert.equal(await resolveTitleTrailerEarly(seed), undefined);
+});
+
+test("an early anime lookup is named by the page, and asks AniList once", async (t) => {
+  const { resolveTitleTrailer, resolveTitleTrailerEarly, trailerSeed, withTitleDetails } = await import("../api/trailers");
+  let asked = 0;
+  let trailer: { id: string; site: string } | null = { id: "ddddddddddd", site: "youtube" };
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    const href = String(url);
+    if (href.includes("anilist")) {
+      asked += 1;
+      return Response.json({ data: { Media: { trailer } } });
+    }
+    if (href.includes("youtube.com/oembed")) return Response.json({ title: "Trailer" });
+    if (href.includes("/search/")) return Response.json({ page: 1, total_pages: 1, total_results: 0, results: [] });
+    throw new Error(`Unexpected URL: ${href}`);
+  });
+  const page = (anilistId: number) => ({
+    id: `anilist:${anilistId}`, mediaType: "anime" as const, anilistId, title: "Early Anime", posterUrl: "https://example.com/a.jpg", episodeRuntime: 24,
+  });
+
+  const seed = trailerSeed({ source: "anilist", mediaType: "anime", externalId: 999010 });
+  assert.ok(seed);
+  const early = await resolveTitleTrailerEarly(seed);
+  assert.ok(early);
+  const named = withTitleDetails(early, page(999010));
+  assert.equal(named.show.title, "Early Anime");
+  assert.equal(named.art?.poster, "https://example.com/a.jpg");
+  assert.equal(named.runtimeMinutes, 24);
+  assert.equal(withTitleDetails(named, null), named);
+  // A later visit reads the nameless cached entry with its details filled in.
+  assert.equal((await resolveTitleTrailer(page(999010)))?.show.title, "Early Anime");
+  assert.equal(asked, 1);
+
+  // Nothing at AniList: the TMDB match needs the title, so it stays open until the page has it.
+  trailer = null;
+  const other = trailerSeed({ source: "anilist", mediaType: "anime", externalId: 999011 });
+  assert.ok(other);
+  assert.equal(await resolveTitleTrailerEarly(other), undefined);
+  assert.equal(await resolveTitleTrailer(page(999011)), null);
+  assert.equal(asked, 2);
+});

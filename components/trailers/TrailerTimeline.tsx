@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn } from "react-native-reanimated";
+import { useSwipeBack } from "@/components/trailers/SwipeAway";
 import { clockLabel } from "@/lib/trailers/layout";
 import type { TrailerClock } from "@/lib/trailers/clock";
 
@@ -32,6 +33,7 @@ export function TrailerTimeline({
   const shown = scrub === null ? time : scrub * duration;
   const active = scrub !== null || hovered;
 
+  const swipeBack = useSwipeBack();
   const gesture = useMemo(() => {
     const at = (x: number) => Math.min(1, Math.max(0, x / Math.max(1, width)));
     const pan = Gesture.Pan()
@@ -40,13 +42,21 @@ export function TrailerTimeline({
       .failOffsetY([-12, 12])
       .onStart((event) => setScrub(at(event.x)))
       .onUpdate((event) => setScrub(at(event.x)))
-      .onEnd((event) => onSeek(at(event.x) * clock.get().duration))
+      .onEnd((event, success) => {
+        if (success) onSeek(at(event.x) * clock.get().duration);
+      })
       .onFinalize(() => setScrub(null));
     const tap = Gesture.Tap()
       .runOnJS(true)
       .onEnd((event) => onSeek(at(event.x) * clock.get().duration));
+    if (swipeBack) {
+      // The line reaches the left edge and starts moving sooner than a swipe back
+      // does. There it waits, so that closing the trailer never seeks on the way.
+      pan.requireExternalGestureToFail(swipeBack);
+      tap.requireExternalGestureToFail(swipeBack);
+    }
     return Gesture.Race(pan, tap);
-  }, [clock, onSeek, width]);
+  }, [clock, onSeek, swipeBack, width]);
 
   return (
     <View pointerEvents="box-none" style={{ width }}>

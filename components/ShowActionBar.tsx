@@ -3,11 +3,14 @@ import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "r
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { BrandLoader } from "@/components/BrandLoader";
+import { Pulse } from "@/components/Pulse";
 
 type ShowActionBarProps = {
   statusLabel: string;
   addLabel?: string;
   isTracked: boolean;
+  /** Whether the title is tracked is not known yet: a neutral placeholder stands in for the button. */
+  isLoading?: boolean;
   isFavorite: boolean;
   canAddToList: boolean;
   isBusy: boolean;
@@ -71,6 +74,7 @@ export function ShowActionBar({
   statusLabel,
   addLabel = "Add to watchlist",
   isTracked,
+  isLoading = false,
   isFavorite,
   canAddToList,
   isBusy,
@@ -118,19 +122,26 @@ export function ShowActionBar({
 
             openMore();
           }}
-          disabled={isBusy}
+          disabled={isBusy || isLoading}
           accessibilityRole="button"
           accessibilityLabel="More show actions"
           accessibilityState={{ expanded: isMoreVisible }}
           className="h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-bg-elevated"
           style={({ pressed }) => ({
-            opacity: isBusy ? 0.45 : pressed ? 0.84 : 1,
+            opacity: isLoading ? 1 : isBusy ? 0.45 : pressed ? 0.84 : 1,
             transform: [{ scale: pressed && !isBusy ? 0.97 : 1 }],
           })}
         >
           <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
         </Pressable>
 
+        {isLoading ? (
+          <View accessible accessibilityLabel="Loading tracking status" className="min-w-0 shrink">
+            <Pulse className="h-11 w-36 max-w-full justify-center rounded-full border border-white/[0.12] bg-bg-elevated px-4">
+              <View className="h-3 w-full rounded-full bg-white/15" />
+            </Pulse>
+          </View>
+        ) : (
         <Pressable
           onPress={isTracked ? onEditStatus : onToggleWatchlist}
           disabled={isBusy}
@@ -149,6 +160,7 @@ export function ShowActionBar({
           </Text>
           {isTracked && <Ionicons name="chevron-down" size={16} color="#a1a1aa" />}
         </Pressable>
+        )}
       </View>
 
       <Modal

@@ -15,6 +15,8 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Pulse } from "@/components/Pulse";
+import { SwipeAway } from "@/components/trailers/SwipeAway";
 import { TrailerPage, type TrailerPageActions } from "@/components/trailers/TrailerPage";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { useFillsScreen } from "@/hooks/use-fills-screen";
@@ -157,8 +159,9 @@ export function TrailerViewer({
     });
   }, [finishClose, opacity, reduceMotion, scale]);
 
-  const requestClose = useCallback(() => {
-    if (closingRef.current || phaseRef.current === "closed") return;
+  /** Everything closing takes except the way out. False when it is closed or closing already. */
+  const beginClose = useCallback(() => {
+    if (closingRef.current || phaseRef.current === "closed") return false;
     if (openFallbackTimerRef.current) {
       clearTimeout(openFallbackTimerRef.current);
       openFallbackTimerRef.current = null;
@@ -171,6 +174,11 @@ export function TrailerViewer({
     }
     setFull(false);
     setPhaseSync("closing");
+    return true;
+  }, [setPhaseSync]);
+
+  const requestClose = useCallback(() => {
+    if (!beginClose()) return;
     // If closing while held sideways on a phone, release rotation first and give
     // iOS a brief window to return upright before fading back into portrait Details.
     if (sidewaysRef.current && Platform.OS !== "web") {
@@ -178,7 +186,7 @@ export function TrailerViewer({
     } else {
       runCloseFade();
     }
-  }, [runCloseFade, setPhaseSync]);
+  }, [beginClose, runCloseFade]);
 
   // Once a sideways phone finishes rotating back to portrait during close, fade immediately.
   useEffect(() => {
@@ -372,93 +380,104 @@ export function TrailerViewer({
             }
           }}
         >
-          {sideways && Platform.OS === "android" ? <StatusBar hidden animated /> : null}
+          <SwipeAway
+            enabled={phase === "open" && !held}
+            sideways={sideways}
+            width={activeWidth}
+            height={activeHeight}
+            closesItself={sideways}
+            onLeave={sideways ? requestClose : beginClose}
+            onGone={finishClose}
+            onEscape={requestClose}
+          >
+            {sideways && Platform.OS === "android" ? <StatusBar hidden animated /> : null}
 
-          <TrailerPage
-            key={renderedItem.key}
-            item={renderedItem}
-            layout={layout}
-            place={0}
-            offset={zeroOffset}
-            behind={zeroBehind}
-            opening={false}
-            landed
-            active={isPlaying}
-            preload={preloadPlayer}
-            muted={sound.muted || phase === "closing"}
-            liked={false}
-            canExpand={desktop}
-            full={full}
-            onFullChange={setFull}
-            onHoldChange={setHeld}
-            pauseSignal={pauseSignal}
-            actions={actions}
-            onClose={requestClose}
-          />
+            <TrailerPage
+              key={renderedItem.key}
+              item={renderedItem}
+              layout={layout}
+              place={0}
+              offset={zeroOffset}
+              behind={zeroBehind}
+              opening={false}
+              landed
+              active={isPlaying}
+              preload={preloadPlayer}
+              muted={sound.muted || phase === "closing"}
+              liked={false}
+              canExpand={desktop}
+              full={full}
+              onFullChange={setFull}
+              onHoldChange={setHeld}
+              pauseSignal={pauseSignal}
+              actions={actions}
+              onClose={requestClose}
+            />
 
-          {full || sideways ? null : (
-            <Animated.View pointerEvents="box-none" style={[styles.topChrome, topChromeStyle]}>
-              <LinearGradient
+            {full || sideways ? null : (
+              <Animated.View pointerEvents="box-none" style={[styles.topChrome, topChromeStyle]}>
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={["#000000d9", "#00000080", "#00000000"]}
+                  locations={[0, 0.55, 1]}
+                  style={{ position: "absolute", top: 0, left: 0, right: 0, height: insets.top + BAR_HEIGHT + 16 }}
+                />
+                <View
+                  pointerEvents="box-none"
+                  style={{
+                    position: "absolute",
+                    top: insets.top,
+                    left: 0,
+                    right: 0,
+                    height: BAR_HEIGHT,
+                    paddingHorizontal: 10,
+                  }}
+                  className="flex-row items-center justify-between"
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close trailer"
+                    onPress={requestClose}
+                    hitSlop={8}
+                    className="h-11 min-w-[44px] flex-row items-center justify-center rounded-full bg-black/45 px-2.5 active:opacity-60"
+                  >
+                    <Ionicons name="close" size={24} color="#fafafa" />
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="switch"
+                    accessibilityLabel={sound.muted ? "Turn trailer sound on" : "Turn trailer sound off"}
+                    accessibilityState={{ checked: !sound.muted }}
+                    onPress={sound.toggle}
+                    hitSlop={8}
+                    className="h-11 min-w-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-black/45 px-3 active:opacity-60"
+                  >
+                    <Ionicons name={sound.muted ? "volume-mute" : "volume-high"} size={21} color="#fafafa" />
+                    {!compact && sound.muted ? (
+                      <Text maxFontSizeMultiplier={1.15} className="text-[14px] font-label text-white">
+                        Sound off
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                </View>
+              </Animated.View>
+            )}
+
+            {notice ? (
+              <Animated.View
                 pointerEvents="none"
-                colors={["#000000d9", "#00000080", "#00000000"]}
-                locations={[0, 0.55, 1]}
-                style={{ position: "absolute", top: 0, left: 0, right: 0, height: insets.top + BAR_HEIGHT + 16 }}
-              />
-              <View
-                pointerEvents="box-none"
-                style={{
-                  position: "absolute",
-                  top: insets.top,
-                  left: 0,
-                  right: 0,
-                  height: BAR_HEIGHT,
-                  paddingHorizontal: 10,
-                }}
-                className="flex-row items-center justify-between"
+                accessibilityLiveRegion="polite"
+                entering={FadeInDown.duration(180)}
+                exiting={FadeOut.duration(160)}
+                style={{ position: "absolute", left: 0, right: 0, bottom: Math.max(insets.bottom, 20) + 16 }}
+                className="items-center px-6"
               >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Close trailer"
-                  onPress={requestClose}
-                  hitSlop={8}
-                  className="h-11 min-w-[44px] flex-row items-center justify-center rounded-full bg-black/45 px-2.5 active:opacity-60"
-                >
-                  <Ionicons name="close" size={24} color="#fafafa" />
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="switch"
-                  accessibilityLabel={sound.muted ? "Turn trailer sound on" : "Turn trailer sound off"}
-                  accessibilityState={{ checked: !sound.muted }}
-                  onPress={sound.toggle}
-                  hitSlop={8}
-                  className="h-11 min-w-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-black/45 px-3 active:opacity-60"
-                >
-                  <Ionicons name={sound.muted ? "volume-mute" : "volume-high"} size={21} color="#fafafa" />
-                  {!compact && sound.muted ? (
-                    <Text maxFontSizeMultiplier={1.15} className="text-[14px] font-label text-white">
-                      Sound off
-                    </Text>
-                  ) : null}
-                </Pressable>
-              </View>
-            </Animated.View>
-          )}
-
-          {notice ? (
-            <Animated.View
-              pointerEvents="none"
-              accessibilityLiveRegion="polite"
-              entering={FadeInDown.duration(180)}
-              exiting={FadeOut.duration(160)}
-              style={{ position: "absolute", left: 0, right: 0, bottom: Math.max(insets.bottom, 20) + 16 }}
-              className="items-center px-6"
-            >
-              <View className="rounded-2xl bg-bg-elevated px-4 py-3">
-                <Text className="text-center text-[14px] font-label text-white">{notice}</Text>
-              </View>
-            </Animated.View>
-          ) : null}
+                <View className="rounded-2xl bg-bg-elevated px-4 py-3">
+                  <Text className="text-center text-[14px] font-label text-white">{notice}</Text>
+                </View>
+              </Animated.View>
+            ) : null}
+          </SwipeAway>
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
@@ -467,14 +486,19 @@ export function TrailerViewer({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  backdrop: { flex: 1, backgroundColor: "#000" },
+  backdrop: { flex: 1 },
   topChrome: { ...StyleSheet.absoluteFillObject },
+  room: { flexShrink: 0, overflow: "hidden" },
 });
 
+const REVEAL = { duration: 180, easing: Easing.out(Easing.cubic) };
+/** The gap between the buttons of the hero, which goes with this one. */
+const HERO_GAP = 8;
+
 /**
- * Hero action button that opens TrailerViewer on Show Details.
- * Reserves its trailing space invisibly while trailer availability resolves
- * so sibling buttons never shift, then fades smoothly in over 180ms once ready.
+ * Hero action button that opens TrailerViewer on Show Details. A placeholder of
+ * the same size keeps its spot while the trailer is looked up, then turns into
+ * the button, or closes up when there is no trailer.
  */
 export function DetailTrailerButton({
   status,
@@ -489,60 +513,93 @@ export function DetailTrailerButton({
 }) {
   const reduceMotion = useReducedMotion();
   const ready = status === "ready";
-  const opacity = useSharedValue(ready ? 1 : 0);
+  const gone = status === "idle" || status === "none";
+  const [placeholder, setPlaceholder] = useState(!ready);
+  const [closed, setClosed] = useState(gone);
+  const shown = useSharedValue(ready ? 1 : 0);
+  const room = useSharedValue(gone ? 0 : 1);
+  const naturalWidth = useSharedValue(0);
 
   useEffect(() => {
-    if (ready) {
-      opacity.value = reduceMotion ? 1 : withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) });
-    } else {
-      opacity.value = 0;
-    }
-  }, [opacity, ready, reduceMotion]);
+    const duration = reduceMotion ? 0 : REVEAL.duration;
+    shown.value = ready ? withTiming(1, { ...REVEAL, duration }) : 0;
+    room.value = gone ? withTiming(0, { ...REVEAL, duration }) : 1;
+    if (!gone) setClosed(false);
+    if (!ready && !gone) setPlaceholder(true);
+    if (!ready && !gone) return;
+    const timer = setTimeout(() => {
+      setPlaceholder(false);
+      setClosed(gone);
+    }, duration);
+    return () => clearTimeout(timer);
+  }, [gone, ready, reduceMotion, room, shown]);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
+  const roomStyle = useAnimatedStyle(() =>
+    room.value >= 1 || naturalWidth.value === 0
+      ? { opacity: 1, width: "auto" as const, marginRight: 0 }
+      : { opacity: room.value, width: naturalWidth.value * room.value, marginRight: -HERO_GAP * (1 - room.value) },
+  );
+  const buttonStyle = useAnimatedStyle(() => ({ opacity: shown.value }));
+  const placeholderStyle = useAnimatedStyle(() => ({ opacity: 1 - shown.value }));
 
-  if (status === "idle" || status === "none") return null;
+  if (gone && closed) return null;
 
   const iconOnly = !isDesktop && screenWidth < 360;
   const label = isDesktop ? "Watch trailer" : "Trailer";
 
   return (
-    <Animated.View
-      pointerEvents={ready ? "auto" : "none"}
-      accessibilityElementsHidden={!ready}
-      importantForAccessibility={ready ? "auto" : "no-hide-descendants"}
-      style={animatedStyle}
-      className="shrink-0"
-    >
-      <Pressable
-        onPress={onPress}
-        disabled={!ready}
-        accessibilityRole="button"
-        accessibilityLabel="Watch trailer"
-        className={
-          iconOnly
-            ? "h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-bg-elevated"
-            : "min-h-11 shrink-0 flex-row items-center justify-center gap-2 rounded-full border border-white/[0.12] bg-bg-elevated px-4 py-2"
-        }
-        style={({ pressed }) => ({
-          opacity: pressed ? 0.84 : 1,
-          transform: [{ scale: pressed ? 0.97 : 1 }],
-        })}
+    <Animated.View style={[styles.room, roomStyle]}>
+      <View
+        className="shrink-0 self-start"
+        onLayout={(event) => {
+          // Closing up squeezes it. The size to start from is the one before that.
+          if (!gone) naturalWidth.value = event.nativeEvent.layout.width;
+        }}
       >
-        <Ionicons
-          name="play"
-          size={iconOnly ? 17 : 15}
-          color="#fff"
-          style={iconOnly ? { marginLeft: 2 } : undefined}
-        />
-        {iconOnly ? null : (
-          <Text numberOfLines={1} className="text-[15px] font-semibold text-zinc-50">
-            {label}
-          </Text>
-        )}
-      </Pressable>
+        <Animated.View
+          pointerEvents={ready ? "auto" : "none"}
+          accessibilityElementsHidden={!ready}
+          importantForAccessibility={ready ? "auto" : "no-hide-descendants"}
+          aria-hidden={!ready}
+          style={buttonStyle}
+        >
+          <Pressable
+            onPress={onPress}
+            disabled={!ready}
+            accessibilityRole="button"
+            accessibilityLabel="Watch trailer"
+            className={
+              iconOnly
+                ? "h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-bg-elevated"
+                : "min-h-11 shrink-0 flex-row items-center justify-center gap-2 rounded-full border border-white/[0.12] bg-bg-elevated px-4 py-2"
+            }
+            style={({ pressed }) => ({
+              opacity: pressed ? 0.84 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
+            })}
+          >
+            <Ionicons
+              name="play"
+              size={iconOnly ? 17 : 15}
+              color="#fff"
+              style={iconOnly ? { marginLeft: 2 } : undefined}
+            />
+            {iconOnly ? null : (
+              <Text numberOfLines={1} className="text-[15px] font-semibold text-zinc-50">
+                {label}
+              </Text>
+            )}
+          </Pressable>
+        </Animated.View>
+        {placeholder ? (
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, placeholderStyle]}>
+            <Pulse className="flex-1 flex-row items-center justify-center gap-2 rounded-full border border-white/[0.12] bg-bg-elevated px-4">
+              <View className="h-3.5 w-3.5 rounded-full bg-white/15" />
+              {iconOnly ? null : <View className="h-3 flex-1 rounded-full bg-white/15" />}
+            </Pulse>
+          </Animated.View>
+        ) : null}
+      </View>
     </Animated.View>
   );
 }
