@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { api } from "@/convex/_generated/api";
 import { loadWatchlistPayload } from "@/lib/api/trailers";
@@ -17,54 +17,84 @@ function soundAllowed(event?: string) {
   return Platform.OS !== "web" || browserAllowsSound(typeof navigator === "undefined" ? undefined : navigator, event);
 }
 
+// Shared sound state so muting in Details stays in sync with the Trailers tab.
+type SoundSnapshot = { prefersMuted: boolean; allowed: boolean };
+let soundSnapshot: SoundSnapshot = {
+  prefersMuted: Platform.OS === "web",
+  allowed: soundAllowed(),
+};
+let soundLoaded = false;
+let soundRefused = false;
+let webSoundListenersAttached = false;
+const soundListeners = new Set<() => void>();
+
+function emitSound(next: SoundSnapshot) {
+  if (soundSnapshot.prefersMuted === next.prefersMuted && soundSnapshot.allowed === next.allowed) return;
+  soundSnapshot = next;
+  soundListeners.forEach((listener) => listener());
+}
+
+function subscribeSound(listener: () => void) {
+  soundListeners.add(listener);
+  return () => {
+    soundListeners.delete(listener);
+  };
+}
+
+function getSoundSnapshot() {
+  return soundSnapshot;
+}
+
+function ensureSoundLoaded() {
+  if (soundLoaded) return;
+  soundLoaded = true;
+  void Promise.resolve(deviceStorage.getItem(MUTED_STORAGE_KEY))
+    .then((stored) => {
+      if (stored === "1" || stored === "0") {
+        emitSound({ ...soundSnapshot, prefersMuted: stored === "1" });
+      }
+    })
+    .catch(() => {});
+}
+
+function ensureWebSoundUnlockListener() {
+  if (Platform.OS !== "web" || webSoundListenersAttached || typeof window === "undefined") return;
+  webSoundListenersAttached = true;
+  const allow = (event: Event) => {
+    if (!soundSnapshot.allowed && !soundRefused && soundAllowed(event.type)) {
+      emitSound({ ...soundSnapshot, allowed: true });
+    }
+  };
+  window.addEventListener("pointerup", allow, true);
+  window.addEventListener("keydown", allow, true);
+}
+
 /**
- * Sound is one choice for the whole feed, remembered on the device. Phones
+ * Sound is one choice for the whole app, remembered on the device. Phones
  * start with sound on, like any video feed. Browsers refuse to start audio
  * until the visitor has interacted with the page, so the web starts muted and
  * a remembered "sound on" takes effect from the first click.
  */
 export function useTrailerSound() {
-  const [prefersMuted, setPrefersMuted] = useState(Platform.OS === "web");
-  const [allowed, setAllowed] = useState(() => soundAllowed());
-  /** It would not start with sound even after a click. Asking again on every click would stop it each time. */
-  const refused = useRef(false);
+  const snapshot = useSyncExternalStore(subscribeSound, getSoundSnapshot, getSoundSnapshot);
 
   useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve(deviceStorage.getItem(MUTED_STORAGE_KEY)).then((stored) => {
-      if (!cancelled && (stored === "1" || stored === "0")) setPrefersMuted(stored === "1");
-    });
-    return () => {
-      cancelled = true;
-    };
+    ensureSoundLoaded();
+    ensureWebSoundUnlockListener();
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS !== "web" || allowed) return;
-    const allow = (event: Event) => {
-      if (!refused.current && soundAllowed(event.type)) setAllowed(true);
-    };
-    window.addEventListener("pointerup", allow, true);
-    window.addEventListener("keydown", allow, true);
-    return () => {
-      window.removeEventListener("pointerup", allow, true);
-      window.removeEventListener("keydown", allow, true);
-    };
-  }, [allowed]);
-
-  const muted = prefersMuted || !allowed;
+  const muted = snapshot.prefersMuted || !snapshot.allowed;
   const toggle = useCallback(() => {
     // Pressing the button is the interaction the browser was waiting for.
-    refused.current = false;
-    setAllowed(true);
-    const next = !muted;
-    setPrefersMuted(next);
-    void deviceStorage.setItem(MUTED_STORAGE_KEY, next ? "1" : "0");
-  }, [muted]);
+    soundRefused = false;
+    const nextMuted = !(soundSnapshot.prefersMuted || !soundSnapshot.allowed);
+    emitSound({ prefersMuted: nextMuted, allowed: true });
+    void deviceStorage.setItem(MUTED_STORAGE_KEY, nextMuted ? "1" : "0");
+  }, []);
   /** The trailer would not start with sound. */
   const blocked = useCallback(() => {
-    refused.current = soundAllowed();
-    setAllowed(false);
+    soundRefused = soundAllowed();
+    emitSound({ ...soundSnapshot, allowed: false });
   }, []);
 
   return { muted, toggle, blocked };

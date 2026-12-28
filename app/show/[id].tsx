@@ -51,6 +51,8 @@ import { DetailTitleBar, useDetailTitle } from "@/components/DetailTitle";
 import { WatchCheck } from "@/components/WatchCheck";
 import { TITLE_BAR_HEIGHT } from "@/components/ScrollEdge";
 import { ShowHeader } from "@/components/ShowHeader";
+import { DetailTrailerButton, TrailerViewer } from "@/components/trailers/TrailerViewer";
+import { useTitleTrailer } from "@/hooks/use-title-trailer";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import { ShowActionBar } from "@/components/ShowActionBar";
 import { showNotice } from "@/components/Notice";
@@ -872,6 +874,12 @@ export function ShowDetailScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isAddToListModalVisible, setIsAddToListModalVisible] = useState(false);
+  const [isTrailerViewerVisible, setIsTrailerViewerVisible] = useState(false);
+  const closeTrailerViewer = useCallback(() => setIsTrailerViewerVisible(false), []);
+  const titleTrailer = useTitleTrailer(providerShow, !shortcut);
+  useEffect(() => {
+    setIsTrailerViewerVisible(false);
+  }, [id]);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
   const [movieWatchCount, setMovieWatchCount] = useState<number | null>(null);
   const [episodeWatchCounts, setEpisodeWatchCounts] = useState<Record<string, number>>({});
@@ -4387,14 +4395,23 @@ export function ShowDetailScreen() {
     isOverlayDetailRoute ? [] : ["top"];
 
   const wrapShowDetail = (content: ReactElement) => {
-    if (!isOverlayDetailRoute) {
-      return content;
-    }
-
-    return (
+    const wrapped = isOverlayDetailRoute ? (
       <OverlayDetailFrame compactTitle={compactTitle} onClose={closeOverlayDetailRoute}>
         {content}
       </OverlayDetailFrame>
+    ) : (
+      content
+    );
+
+    return (
+      <>
+        {wrapped}
+        <TrailerViewer
+          visible={isTrailerViewerVisible}
+          item={titleTrailer.item}
+          onClose={closeTrailerViewer}
+        />
+      </>
     );
   };
 
@@ -4522,36 +4539,57 @@ export function ShowDetailScreen() {
           isDesktop={isDesktop}
           mobileOverlay={mobileOverlay}
           actionSlot={
-            canTrackShow ? (
-              <ShowActionBar
-                statusLabel={
-                  !trackingLoaded
-                    ? "Loading"
-                    : displayIsInWatchlist
-                      ? tracking?.watchingWithOthers
-                        ? "Watching with others"
-                        : activeTrackingOption.label
-                      : "Not Tracked"
-                }
-                addLabel={show.mediaType === "movie" ? "Add to library" : "Add to watchlist"}
-                isTracked={displayIsInWatchlist}
-                isFavorite={isFavorite}
-                canAddToList
-                isBusy={!canTrackShow || isStatusMenuBusy}
-                isRepairingTracking={isRepairingTracking}
-                onToggleWatchlist={() => {
-                  void handleToggleLibrary();
-                }}
-                onToggleFavorite={() => {
-                  void handleToggleFavorite();
-                }}
-                onEditStatus={handleOpenStatusMenu}
-                onAddToList={() => setIsAddToListModalVisible(true)}
-                onShare={openShowShare}
-                onRepairTracking={() => {
-                  void handleRepairTracking();
-                }}
-              />
+            canTrackShow || titleTrailer.status === "loading" || titleTrailer.status === "ready" ? (
+              <View
+                className={`flex-row items-center gap-2 ${
+                  !isDesktop && canTrackShow ? "justify-between" : ""
+                }`}
+              >
+                <DetailTrailerButton
+                  status={titleTrailer.status}
+                  isDesktop={isDesktop}
+                  screenWidth={width}
+                  onPress={() => {
+                    if (titleTrailer.item) {
+                      selectionFeedback();
+                      setIsTrailerViewerVisible(true);
+                    }
+                  }}
+                />
+                {canTrackShow ? (
+                  <View className={isDesktop ? "shrink-0" : "ml-auto min-w-0 shrink"}>
+                    <ShowActionBar
+                      statusLabel={
+                        !trackingLoaded
+                          ? "Loading"
+                          : displayIsInWatchlist
+                            ? tracking?.watchingWithOthers
+                              ? "Watching with others"
+                              : activeTrackingOption.label
+                            : "Not Tracked"
+                      }
+                      addLabel={show.mediaType === "movie" ? "Add to library" : "Add to watchlist"}
+                      isTracked={displayIsInWatchlist}
+                      isFavorite={isFavorite}
+                      canAddToList
+                      isBusy={!canTrackShow || isStatusMenuBusy}
+                      isRepairingTracking={isRepairingTracking}
+                      onToggleWatchlist={() => {
+                        void handleToggleLibrary();
+                      }}
+                      onToggleFavorite={() => {
+                        void handleToggleFavorite();
+                      }}
+                      onEditStatus={handleOpenStatusMenu}
+                      onAddToList={() => setIsAddToListModalVisible(true)}
+                      onShare={openShowShare}
+                      onRepairTracking={() => {
+                        void handleRepairTracking();
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </View>
             ) : null
           }
         />

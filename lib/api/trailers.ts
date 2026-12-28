@@ -2,7 +2,6 @@ import { fromTmdb } from "../recommendations/fetchers";
 import type { SourceCandidate } from "../recommendations/session";
 import { pickTrailerArt, type TrailerImageSource } from "../trailers/art";
 import { detailsBucket, matchesType, showBucket, trailerBucket } from "../trailers/filter";
-import { rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
 import { freshVideos, returningSeason, whatReturns, type ReturningRow, type SeasonFacts } from "../trailers/returning";
 import {
   trailerScope,
@@ -14,8 +13,10 @@ import {
   type TrailerVideo,
 } from "../trailers/types";
 import { getCached, setCached } from "./cache";
+import { requestAniList } from "./anilist";
 import { normalizeTmdbShowDetails } from "./normalize";
-import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb, type TmdbShowDetails } from "./tmdb";
+import { getTmdbCandidateList, getTmdbShowDetails, requestTmdb, searchTmdb, type TmdbShowDetails } from "./tmdb";
+import { isYoutubeKey, rankTrailerVideos, youtubeWatchUrl, type TrailerVideoSource } from "../trailers/pick";
 import type { NormalizedShow } from "./types";
 
 const TRAILER_TTL_MS = 6 * 60 * 60 * 1000;
@@ -354,4 +355,246 @@ export async function loadReturningTrailer(
     };
   }
   return null;
+}
+
+const ANILIST_TRAILER_BY_ID_QUERY = `
+  query ($id: Int) {
+    Media(id: $id, type: ANIME) {
+      trailer { id site }
+    }
+  }
+`;
+
+const ANILIST_TRAILER_BY_MAL_QUERY = `
+  query ($idMal: Int) {
+    Media(idMal: $idMal, type: ANIME) {
+      trailer { id site }
+    }
+  }
+`;
+
+type AniListTrailerResponse = {
+  data?: {
+    Media?: {
+      trailer?: {
+        id?: string | null;
+        site?: string | null;
+      } | null;
+    } | null;
+  } | null;
+};
+
+const ANIME_TMDB_MAX_DATE_DIFF_MS = 3 * DAY_MS;
+
+function normalizeTitleForMatch(value: string) {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+/g, "");
+}
+
+function parseIsoDayUtc(value?: string | null): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? "");
+  if (!match) return null;
+  const ts = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isFinite(ts) ? ts : null;
+}
+
+function parseYear(value?: string | null): number | null {
+  const match = /^(\d{4})/.exec(value ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * Picks a TMDB candidate for an AniList anime only when both normalized title
+ * and release date agree closely (within 3 days when full dates exist, or exact
+ * year when only a year is known). Avoids false-positive trailer matches.
+ */
+export function matchTmdbAnimeCandidate(
+  show: Pick<NormalizedShow, "title" | "originalTitle" | "alternativeTitles" | "firstAired" | "anilistFormat">,
+  candidates: readonly NormalizedShow[],
+): NormalizedShow | null {
+  const expectedMediaType: TrailerMediaType = show.anilistFormat === "MOVIE" ? "movie" : "tv";
+  const wantedTitles = new Set(
+    [show.title, show.originalTitle, ...(show.alternativeTitles ?? [])]
+      .map((entry) => (entry ? normalizeTitleForMatch(entry) : ""))
+      .filter(Boolean),
+  );
+  if (!wantedTitles.size) return null;
+
+  const showDay = parseIsoDayUtc(show.firstAired);
+  const showYear = parseYear(show.firstAired);
+
+  for (const candidate of candidates) {
+    if (candidate.mediaType !== expectedMediaType || typeof candidate.tmdbId !== "number") continue;
+    const candidateTitles = [candidate.title, candidate.originalTitle]
+      .map((entry) => (entry ? normalizeTitleForMatch(entry) : ""))
+      .filter(Boolean);
+    if (!candidateTitles.some((title) => wantedTitles.has(title))) continue;
+
+    const candDay = parseIsoDayUtc(candidate.firstAired);
+    if (showDay !== null && candDay !== null) {
+      if (Math.abs(candDay - showDay) <= ANIME_TMDB_MAX_DATE_DIFF_MS) return candidate;
+      continue;
+    }
+    const candYear = parseYear(candidate.firstAired);
+    if (showYear !== null && candYear !== null && showYear === candYear) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Extracts a clean YouTube key from an AniList `trailer` object (trimming
+ * stray whitespace like Attack on Titan's trailing tab and accepting lowercase `"youtube"`).
+ */
+export function extractAniListYoutubeKey(
+  trailer: { id?: string | null; site?: string | null } | null | undefined,
+): string | null {
+  if (!trailer) return null;
+  if (trailer.site?.trim().toLowerCase() !== "youtube") return null;
+  const key = trailer.id?.trim() ?? "";
+  return isYoutubeKey(key) ? key : null;
+}
+
+function animeTrailerIdentity(show: NormalizedShow): { key: string; routeId: string } | null {
+  if (typeof show.anilistId === "number") {
+    return { key: `anime:anilist:${show.anilistId}`, routeId: `anilist:${show.anilistId}` };
+  }
+  if (typeof show.malId === "number") {
+    return { key: `anime:mal:${show.malId}`, routeId: `jikan:${show.malId}` };
+  }
+  return null;
+}
+
+async function resolveTmdbAnimeFallback(
+  show: NormalizedShow,
+  identity: { key: string; routeId: string },
+  signal?: AbortSignal,
+): Promise<TrailerFeedItem | null> {
+  const expectedType: TrailerMediaType = show.anilistFormat === "MOVIE" ? "movie" : "tv";
+  let matchedTmdbId = typeof show.tmdbId === "number" ? show.tmdbId : null;
+  if (matchedTmdbId === null && show.title.trim()) {
+    const searched = await searchTmdb(show.title.trim(), expectedType, 1, undefined, { signal });
+    if (signal?.aborted) return null;
+    const matched = matchTmdbAnimeCandidate(show, searched.items);
+    matchedTmdbId = typeof matched?.tmdbId === "number" ? matched.tmdbId : null;
+  }
+  if (matchedTmdbId === null) return null;
+  const tmdbItem = await resolveTrailer(
+    { ...show, mediaType: expectedType, tmdbId: matchedTmdbId },
+    signal,
+    "anime",
+  );
+  if (signal?.aborted || !tmdbItem) return null;
+  return {
+    ...tmdbItem,
+    key: identity.key,
+    mediaBucket: "anime",
+    routeId: identity.routeId,
+    show: { ...tmdbItem.show, ...show, mediaType: "anime", tmdbId: matchedTmdbId },
+    art: tmdbItem.art ?? { poster: show.posterUrl },
+  };
+}
+
+async function resolveAnimeTrailer(show: NormalizedShow, signal?: AbortSignal): Promise<TrailerFeedItem | null> {
+  const identity = animeTrailerIdentity(show);
+  if (!identity) return null;
+
+  const cacheKey = `detail-anime-trailer:${identity.key}`;
+  const cached = getCached<TrailerFeedItem | "none">(cacheKey);
+  if (cached) return cached === "none" ? null : cached;
+
+  let hadTransientFailure = false;
+
+  // 1. Primary: AniList's native `trailer { id site }` field.
+  try {
+    const query = typeof show.anilistId === "number" ? ANILIST_TRAILER_BY_ID_QUERY : ANILIST_TRAILER_BY_MAL_QUERY;
+    const variables = typeof show.anilistId === "number" ? { id: show.anilistId } : { idMal: show.malId };
+    const response = await requestAniList<AniListTrailerResponse>(query, variables, { signal, optional: true });
+    if (signal?.aborted) return null;
+    const key = extractAniListYoutubeKey(response?.data?.Media?.trailer);
+    if (key) {
+      const availability = await checkYoutubeEmbed(key, signal);
+      if (signal?.aborted) return null;
+      if (availability === "ok" || availability === "unknown") {
+        const item: TrailerFeedItem = {
+          key: identity.key,
+          mediaBucket: "anime",
+          routeId: identity.routeId,
+          show,
+          videos: [{ key, name: "Official Trailer", kind: "trailer", official: true }],
+          foreign: true,
+          // Always populate `art` so TrailerPage skips TMDB artwork backfills on anime.
+          art: { poster: show.posterUrl },
+          runtimeMinutes: show.episodeRuntime,
+        };
+        setCached(cacheKey, item, TRAILER_TTL_MS);
+        return item;
+      }
+    }
+  } catch {
+    if (signal?.aborted) return null;
+    hadTransientFailure = true;
+  }
+
+  // 2. Fallback: TMDB videos when already linked or strictly matched by title + date.
+  try {
+    const item = await resolveTmdbAnimeFallback(show, identity, signal);
+    if (signal?.aborted) return null;
+    if (item) {
+      setCached(cacheKey, item, TRAILER_TTL_MS);
+      return item;
+    }
+  } catch {
+    if (signal?.aborted) return null;
+    hadTransientFailure = true;
+  }
+
+  if (!hadTransientFailure) setCached(cacheKey, "none", TRAILER_TTL_MS);
+  return null;
+}
+
+/**
+ * Resolves a playable trailer for any Show Details title (TMDB movie, TMDB TV
+ * including anime tracked as TV, or AniList/MAL anime). Never caches transient
+ * network failures as "none".
+ */
+export async function resolveTitleTrailer(
+  show: NormalizedShow,
+  signal?: AbortSignal,
+): Promise<TrailerFeedItem | null> {
+  if (show.mediaType === "anime") {
+    return resolveAnimeTrailer(show, signal);
+  }
+  if (typeof show.tmdbId !== "number") return null;
+  try {
+    return await resolveTrailer(show, signal);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds untried fallback videos when the initial trailer cannot be embedded at
+ * playback time. For AniList anime, skips the AniList cache and explicitly tries
+ * the strict TMDB fallback so playback failure isn't stuck on the same cached key.
+ */
+export async function resolveTitleTrailerAlternates(
+  show: NormalizedShow,
+  tried: readonly string[],
+  signal?: AbortSignal,
+): Promise<TrailerVideo[]> {
+  if (show.mediaType === "anime") {
+    const identity = animeTrailerIdentity(show);
+    if (!identity) return [];
+    try {
+      const tmdbItem = await resolveTmdbAnimeFallback(show, identity, signal);
+      return (tmdbItem?.videos ?? []).filter((video) => !tried.includes(video.key));
+    } catch {
+      return [];
+    }
+  }
+  const resolved = await resolveTitleTrailer(show, signal);
+  return (resolved?.videos ?? []).filter((video) => !tried.includes(video.key));
 }

@@ -125,7 +125,8 @@ export function TrailersScreen() {
   const picture = (view === "feed" && feed.status === "ready") || playingLiked;
   // With a trailer in front, turning the phone fills the screen with it, and turning it back brings the page back.
   const sideways = IN_HAND && picture && size !== null && size.width > size.height && size.height < SIDEWAYS_UNDER;
-  useFillsScreen({ turns: focused && pathname === "/trailers" && picture, fills: focused && sideways });
+  const onTrailersRoute = focused && pathname === "/trailers";
+  useFillsScreen({ turns: onTrailersRoute && picture, fills: onTrailersRoute && sideways });
   const chrome = useMemo(
     () => ({
       top: insets.top + BAR,

@@ -20,6 +20,7 @@ import { NoticeBar } from "@/components/Notice";
 import { Sidebar } from "@/components/Sidebar";
 import { nativeInlineOptions, nativePageOptions } from "@/components/TabStack";
 import { RecentSearchProvider } from "@/hooks/use-recent-searches";
+import { useScreenFilled, useScreenTurning } from "@/hooks/use-fills-screen";
 import { TabReselectProvider } from "@/hooks/use-tab-reselect";
 import { WatchlistPushProvider } from "@/components/WatchlistPush";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
@@ -69,6 +70,8 @@ function RootLayoutContent() {
   }, [token]);
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === "web" && width >= DESKTOP_SIDEBAR_BREAKPOINT;
+  const screenFilled = useScreenFilled();
+  const screenTurning = useScreenTurning();
   const pathname = usePathname();
   const isShellPath =
     SHELL_PATHS.has(pathname) || pathname.startsWith("/list/") || pathname.startsWith("/show/") || pathname.startsWith("/person/");
@@ -92,9 +95,12 @@ function RootLayoutContent() {
                   gestureEnabled: true,
                   fullScreenGestureEnabled: false,
                   animationMatchesGesture: Platform.OS === "ios",
-                  // Trailers may turn with the phone (useFillsScreen). Nothing else does.
-                  // An iPhone has one rule for the whole app instead, in modules/turning.
-                  orientation: Platform.OS === "android" ? "portrait" : undefined,
+                  // Trailers (tab or Details overlay) may turn with the phone (useFillsScreen).
+                  // Nothing else does. An iPhone uses modules/turning plus statusBarHidden here.
+                  orientation: Platform.OS === "android" ? (screenTurning ? "default" : "portrait") : undefined,
+                  statusBarHidden: Platform.OS === "ios" ? screenFilled : undefined,
+                  statusBarAnimation: Platform.OS === "ios" ? "fade" : undefined,
+                  autoHideHomeIndicator: Platform.OS === "ios" ? screenFilled : undefined,
                   contentStyle: Platform.OS === "ios" ? { backgroundColor: "#09090b" } : undefined,
                 }}
               >

@@ -109,25 +109,6 @@ export function ShowActionBar({
     <View className="relative z-30">
       <View className="flex-row items-center gap-2">
         <Pressable
-          onPress={isTracked ? onEditStatus : onToggleWatchlist}
-          disabled={isBusy}
-          accessibilityRole="button"
-          accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : addLabel}
-          className={`min-h-11 min-w-0 shrink flex-row items-center gap-2 rounded-full px-4 py-2 ${
-            isTracked ? "border border-white/[0.12] bg-bg-elevated" : "bg-primary active:bg-red-600"
-          }`}
-          style={({ pressed }) => ({
-            opacity: isBusy ? 0.45 : pressed && isTracked ? 0.86 : 1,
-          })}
-        >
-          {!isTracked && <Ionicons name="add" size={18} color="#fff" />}
-          <Text numberOfLines={1} className={`min-w-0 shrink text-[15px] font-semibold ${isTracked ? "text-zinc-50" : "text-white"}`}>
-            {isTracked ? statusLabel : addLabel}
-          </Text>
-          {isTracked && <Ionicons name="chevron-down" size={16} color="#a1a1aa" />}
-        </Pressable>
-
-        <Pressable
           ref={moreButtonRef}
           onPress={() => {
             if (isMoreVisible) {
@@ -148,6 +129,25 @@ export function ShowActionBar({
           })}
         >
           <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
+        </Pressable>
+
+        <Pressable
+          onPress={isTracked ? onEditStatus : onToggleWatchlist}
+          disabled={isBusy}
+          accessibilityRole="button"
+          accessibilityLabel={isTracked ? `Tracking status: ${statusLabel}` : addLabel}
+          className={`min-h-11 min-w-0 shrink flex-row items-center gap-2 rounded-full px-4 py-2 ${
+            isTracked ? "border border-white/[0.12] bg-bg-elevated" : "bg-primary active:bg-red-600"
+          }`}
+          style={({ pressed }) => ({
+            opacity: isBusy ? 0.45 : pressed && isTracked ? 0.86 : 1,
+          })}
+        >
+          {!isTracked && <Ionicons name="add" size={18} color="#fff" />}
+          <Text numberOfLines={1} className={`min-w-0 shrink text-[15px] font-semibold ${isTracked ? "text-zinc-50" : "text-white"}`}>
+            {isTracked ? statusLabel : addLabel}
+          </Text>
+          {isTracked && <Ionicons name="chevron-down" size={16} color="#a1a1aa" />}
         </Pressable>
       </View>
 

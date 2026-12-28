@@ -32,16 +32,19 @@ export function TrailerCaption({
   credit,
   onOpen,
   onCredit,
+  standalone = false,
 }: {
   item: TrailerFeedItem;
   wide: boolean;
   width: number;
   credit: { title: string; channel: string } | null;
-  onOpen: () => void;
+  onOpen?: () => void;
   onCredit?: () => void;
+  /** Shown inside Show Details: omit feed reasons, synopsis and the Open Details link. */
+  standalone?: boolean;
 }) {
   const { show, art, reason, returning } = item;
-  const why = returning ? returningText(returning) : reason ? reasonText(reason) : null;
+  const why = standalone ? null : returning ? returningText(returning) : reason ? reasonText(reason) : null;
   const [logoFailed, setLogoFailed] = useState(false);
   const logo = logoFailed ? undefined : art?.logo;
   const maxWidth = Math.min(width, wide ? 340 : 250);
@@ -58,55 +61,67 @@ export function TrailerCaption({
     show.mediaType === "movie" ? runtimeLabel(item.runtimeMinutes) : null,
     show.genres?.[0] ?? null,
   ].filter(Boolean);
-  const blurb = show.overview?.trim() || item.tagline;
+  const blurb = standalone ? null : show.overview?.trim() || item.tagline;
 
-  return (
-    <View style={{ width }}>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={`${show.title}. ${why ? `${why}. ` : ""}Open details`}
-        onPress={onOpen}
-        className="active:opacity-75"
-      >
-        {why ? (
-          <View className="mb-2.5 flex-row items-start gap-1.5">
-            <Ionicons name={returning ? "tv" : "sparkles"} size={13} color={returning ? "#ef4444" : "#fbbf24"} style={{ marginTop: 3 }} />
-            <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
-              {why}
-            </Text>
-          </View>
-        ) : null}
-        {logo ? (
-          <Image
-            accessible={false}
-            source={{ uri: logo.url }}
-            resizeMode="contain"
-            fadeDuration={0}
-            onError={() => setLogoFailed(true)}
-            style={{ width: logoWidth, height: logoWidth / logo.aspect }}
-          />
-        ) : (
-          <Text
-            accessibilityRole="header"
-            className={`font-display text-white ${wide ? "text-[32px] leading-[38px]" : "text-[26px] leading-[31px]"}`}
-            style={shadow}
-            numberOfLines={2}
-          >
-            {show.title}
+  const heading = (
+    <>
+      {why ? (
+        <View className="mb-2.5 flex-row items-start gap-1.5">
+          <Ionicons name={returning ? "tv" : "sparkles"} size={13} color={returning ? "#ef4444" : "#fbbf24"} style={{ marginTop: 3 }} />
+          <Text className="flex-1 text-[13px] leading-[18px] font-label text-white/90" style={shadow} numberOfLines={2}>
+            {why}
           </Text>
-        )}
+        </View>
+      ) : null}
+      {logo ? (
+        <Image
+          accessible={false}
+          source={{ uri: logo.url }}
+          resizeMode="contain"
+          fadeDuration={0}
+          onError={() => setLogoFailed(true)}
+          style={{ width: logoWidth, height: logoWidth / logo.aspect }}
+        />
+      ) : (
+        <Text
+          accessibilityRole="header"
+          className={`font-display text-white ${wide ? "text-[32px] leading-[38px]" : "text-[26px] leading-[31px]"}`}
+          style={shadow}
+          numberOfLines={2}
+        >
+          {show.title}
+        </Text>
+      )}
+      {meta.length ? (
         <View className="mt-3 flex-row items-center gap-1">
           <Text className="shrink text-[13px] font-label text-white" style={shadow} numberOfLines={1}>
             {meta.join("  ·  ")}
           </Text>
-          <Ionicons name="chevron-forward" size={14} color="#ffffff" />
+          {!standalone && onOpen ? <Ionicons name="chevron-forward" size={14} color="#ffffff" /> : null}
         </View>
-        {blurb ? (
-          <Text className="mt-1.5 text-[14px] leading-[20px] text-white/75" style={shadow} numberOfLines={2}>
-            {blurb}
-          </Text>
-        ) : null}
-      </Pressable>
+      ) : null}
+      {blurb ? (
+        <Text className="mt-1.5 text-[14px] leading-[20px] text-white/75" style={shadow} numberOfLines={2}>
+          {blurb}
+        </Text>
+      ) : null}
+    </>
+  );
+
+  return (
+    <View style={{ width }}>
+      {standalone || !onOpen ? (
+        <View>{heading}</View>
+      ) : (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`${show.title}. ${why ? `${why}. ` : ""}Open details`}
+          onPress={onOpen}
+          className="active:opacity-75"
+        >
+          {heading}
+        </Pressable>
+      )}
       {credit ? (
         <Pressable
           accessibilityRole="link"
