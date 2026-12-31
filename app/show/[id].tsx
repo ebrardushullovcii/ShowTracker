@@ -70,6 +70,12 @@ import {
 import { RelatedHeading, RelatedPosterCard, RelatedRail, RelatedTitlesSection } from "@/components/RelatedTitlesSection";
 import { AddToListModal } from "@/components/AddToListModal";
 import { ShowDetailsTabs } from "@/components/ShowDetailsTabs";
+import { ArtViewer, type ArtSession } from "@/components/media/ArtViewer";
+import { MediaTab } from "@/components/media/MediaTab";
+import type { SceneProgress } from "@/components/media/StillsPanel";
+import { hasMedia } from "@/lib/media/select";
+import type { GalleryVideo } from "@/lib/media/types";
+import type { TrailerFeedItem } from "@/lib/trailers/types";
 import {
   getAniListAnimeRelations,
   getAniListCredits,
@@ -883,11 +889,33 @@ export function ShowDetailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [isAddToListModalVisible, setIsAddToListModalVisible] = useState(false);
   const [isTrailerViewerVisible, setIsTrailerViewerVisible] = useState(false);
-  const closeTrailerViewer = useCallback(() => setIsTrailerViewerVisible(false), []);
+  /** A video from the Media tab. Without one the viewer plays the title's trailer. */
+  const [mediaVideo, setMediaVideo] = useState<TrailerFeedItem | null>(null);
+  const [artSession, setArtSession] = useState<ArtSession | null>(null);
+  const closeArtViewer = useCallback(() => setArtSession(null), []);
+  const closeTrailerViewer = useCallback(() => {
+    setIsTrailerViewerVisible(false);
+    setMediaVideo(null);
+  }, []);
   const titleTrailer = useTitleTrailer(providerShow, parsedId, !shortcut);
   useEffect(() => {
     setIsTrailerViewerVisible(false);
+    setArtSession(null);
   }, [id]);
+  /** TMDB's language code, so posters and videos in the title's own language are asked for too. */
+  const [originalLanguage, setOriginalLanguage] = useState<string>();
+  const openMediaVideo = useCallback((video: GalleryVideo) => {
+    if (!providerShow) return;
+    setMediaVideo({
+      key: `media:${video.key}`,
+      routeId: id ?? providerShow.id,
+      show: providerShow,
+      videos: [{ key: video.key, name: video.name, kind: video.type === "Teaser" ? "teaser" : "trailer", official: video.official }],
+      art: { poster: providerShow.posterUrl },
+      runtimeMinutes: providerShow.episodeRuntime,
+    });
+    setIsTrailerViewerVisible(true);
+  }, [id, providerShow]);
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
   const [movieWatchCount, setMovieWatchCount] = useState<number | null>(null);
   const [episodeWatchCounts, setEpisodeWatchCounts] = useState<Record<string, number>>({});
@@ -1329,6 +1357,55 @@ export function ShowDetailScreen() {
     return map;
   }, [watchedSeasonProgress, uncredited]);
   const hasLoadedWatchedSeasonProgress = watchedSeasonProgress !== undefined;
+
+  // Which episodes were watched, for the stills in the Media tab. Seasons are normally
+  // loaded as they are opened, so the others are asked for when that tab wants them.
+  const [mediaProgressFailed, setMediaProgressFailed] = useState(false);
+  const missingWatched = (isInWatchlist ? watchedSeasonProgress ?? [] : [])
+    .filter((entry) => entry.watchedEpisodes > 0 && !seasonWatchedKeys[entry.season])
+    .map((entry) => entry.season);
+  const missingWatchedKey = `${watchedKeysLoad}:${missingWatched.join(",")}`;
+  const missingWatchedRef = useRef(missingWatched);
+  missingWatchedRef.current = missingWatched;
+  const mediaProgressLoad = useRef(0);
+  const loadMediaProgress = useCallback(async () => {
+    const turn = (mediaProgressLoad.current += 1);
+    setMediaProgressFailed(false);
+    if (trackingArgs === "skip" || !missingWatchedRef.current.length) return;
+    await bringingBackRef.current?.catch(() => false);
+    const generation = seasonLoadGenerationRef.current;
+    try {
+      const loaded = await loadSeasonKeysTogether({
+        seasons: missingWatchedRef.current,
+        askTogether: (numbers) => convex.query(api.shows.getWatchedEpisodesForSeasons, { ...trackingArgs, seasons: numbers }),
+        askOne: (season) => getWatchedEpisodesForSeasonAction({ ...trackingArgs, season }),
+      });
+      if (turn !== mediaProgressLoad.current) return;
+      if (generation !== seasonLoadGenerationRef.current) {
+        // Progress was reset meanwhile, so this says nothing any more.
+        setMediaProgressFailed(true);
+        return;
+      }
+      setSeasonWatchedKeys((prev) => ({ ...Object.fromEntries(loaded), ...prev }));
+      setSeasonWatchedKeyErrors((prev) => Object.fromEntries(Object.entries(prev).filter(([season]) => !loaded.has(Number(season)))));
+    } catch (loadError) {
+      console.warn("Could not load watched episodes for stills", loadError);
+      if (turn === mediaProgressLoad.current) setMediaProgressFailed(true);
+    }
+  }, [convex, getWatchedEpisodesForSeasonAction, trackingArgs]);
+  const mediaProgress = useMemo<SceneProgress>(() => ({
+    status: !canTrackShow ? "ready"
+      : !trackingLoaded || !hasLoadedWatchedSeasonProgress ? "loading"
+      : missingWatchedKey.endsWith(":") ? "ready"
+      : mediaProgressFailed ? "failed" : "loading",
+    watched: { seen: progressKeys, marked: watchedEpisodeKeys, oneSeason: show?.mediaType === "anime" },
+    missing: missingWatchedKey,
+    load: loadMediaProgress,
+  }), [canTrackShow, hasLoadedWatchedSeasonProgress, loadMediaProgress, mediaProgressFailed, missingWatchedKey, progressKeys, show?.mediaType, trackingLoaded, watchedEpisodeKeys]);
+  // The rows in the list of episodes go by the same dates.
+  const prepareMediaSeason = useCallback((season: NormalizedSeason) =>
+    show?.mediaType === "tv" ? applyDates(mergeVerifiedSeason(season, verified).episodes ?? []) : season.episodes ?? [],
+  [applyDates, show?.mediaType, verified]);
 
   const getSeasonWatchedCount = useCallback(
     (seasonNumber: number) => {
@@ -2004,6 +2081,7 @@ export function ShowDetailScreen() {
       setError(null);
       setTrackingError(null);
       setShow(null);
+      setOriginalLanguage(undefined);
       setCredits(null);
       setIsLoadingCredits(false);
       setSeasons([]);
@@ -2037,6 +2115,7 @@ export function ShowDetailScreen() {
 
           const normalized = normalizeTmdbShowDetails(tmdbMediaType, details);
           setShow(normalized);
+          setOriginalLanguage((details as { original_language?: string }).original_language);
           setCredits(normalizeTmdbCredits(tmdbMediaType, details));
 
           if (parsedId.mediaType === "tv") {
@@ -2087,6 +2166,7 @@ export function ShowDetailScreen() {
 
             const normalized = normalizeTmdbShowDetails(tmdbMediaType, details);
             setShow(normalized);
+            setOriginalLanguage((details as { original_language?: string }).original_language);
             setCredits(normalizeTmdbCredits(tmdbMediaType, details));
 
             if (tmdbMatch.mediaType === "tv") {
@@ -4418,9 +4498,11 @@ export function ShowDetailScreen() {
         {wrapped}
         <TrailerViewer
           visible={isTrailerViewerVisible}
-          item={titleTrailer.item}
+          item={mediaVideo ?? titleTrailer.item}
+          onlyThis={mediaVideo !== null}
           onClose={closeTrailerViewer}
         />
+        <ArtViewer session={artSession} onClose={closeArtViewer} />
       </>
     );
   };
@@ -4562,6 +4644,7 @@ export function ShowDetailScreen() {
                   onPress={() => {
                     if (titleTrailer.item) {
                       selectionFeedback();
+                      setMediaVideo(null);
                       setIsTrailerViewerVisible(true);
                     }
                   }}
@@ -4730,6 +4813,16 @@ export function ShowDetailScreen() {
             key={show.id}
             credits={credits}
             isLoadingCredits={isLoadingCredits}
+            renderMedia={hasMedia(show) ? () => (
+              <MediaTab
+                show={show}
+                originalLanguage={originalLanguage}
+                progress={mediaProgress}
+                prepareSeason={prepareMediaSeason}
+                onOpenArt={setArtSession}
+                onOpenVideo={openMediaVideo}
+              />
+            ) : null}
             renderOverview={(inCard) => (
               <>
                 <Text className="mb-4 max-w-3xl text-[16px] leading-[24px] text-text-secondary">

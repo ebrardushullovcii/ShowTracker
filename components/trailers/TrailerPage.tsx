@@ -93,6 +93,8 @@ type TrailerPageProps = {
   onUnplayable?: (item: TrailerFeedItem) => void;
   /** Provided when opened as a standalone overlay from Show Details. */
   onClose?: () => void;
+  /** A certain video was asked for, like a clip or a featurette, and not just the title's trailer. */
+  clip?: boolean;
 };
 
 /** A finger that rests this long plays the trailer at double speed until it lifts. */
@@ -170,6 +172,7 @@ export const TrailerPage = memo(function TrailerPage({
   actions,
   onUnplayable,
   onClose,
+  clip = false,
 }: TrailerPageProps) {
   const standalone = typeof onClose === "function";
   const { width, height, wide, frame, poster, side, sideways } = layout;
@@ -668,21 +671,23 @@ export const TrailerPage = memo(function TrailerPage({
       <PopIcon icon="heart" on={liked} size={26} />
     </Pressable>
   ) : null;
+  // The video that was asked for, by its own name: not every one is a trailer.
+  const what = clip && original ? `“${original.name}”` : `the ${show.title} trailer`;
   const trouble = failure ? (
     <View className="flex-row items-center gap-3 rounded-2xl bg-black/60 py-3 pl-4 pr-3">
       <Text className="flex-1 text-[14px] leading-[19px] font-label text-white">
         {failure === "player"
           ? "The player didn't load. Check your connection."
           : gone
-            ? "This trailer was taken down."
-            : "This one only plays on YouTube."}
+            ? clip ? `${what} was taken down.` : "This trailer was taken down."
+            : clip ? `${what} only plays on YouTube.` : "This one only plays on YouTube."}
       </Text>
       {failure === "player" ? (
         <PillButton label="Try again" accessibilityLabel="Try loading the trailer again" onPress={retryPlayer} />
       ) : video ? (
         <PillButton
-          label={gone ? "Find another" : "Watch there"}
-          accessibilityLabel={gone ? `Search YouTube for the ${show.title} trailer` : `Watch the ${show.title} trailer on YouTube`}
+          label={gone ? (clip ? "Search YouTube" : "Find another") : "Watch there"}
+          accessibilityLabel={gone ? `Search YouTube for ${what}` : `Watch ${what} on YouTube`}
           onPress={() => openYoutube(video)}
         />
       ) : null}
@@ -719,7 +724,7 @@ export const TrailerPage = memo(function TrailerPage({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={failure ? `${show.title} trailer` : wantPlaying ? `Pause the ${show.title} trailer` : `Play the ${show.title} trailer`}
+        accessibilityLabel={failure ? (clip ? what : `${show.title} trailer`) : `${wantPlaying ? "Pause" : "Play"} ${what}`}
         accessibilityHint={
           standalone
             ? "Double tap a side to skip 10 seconds. Touch and hold for double speed."

@@ -64,10 +64,13 @@ function useAppActive() {
 export function TrailerViewer({
   visible,
   item,
+  onlyThis = false,
   onClose,
 }: {
   visible: boolean;
   item: TrailerFeedItem | null;
+  /** This very video was asked for, so no other one stands in when it cannot be played. */
+  onlyThis?: boolean;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -318,14 +321,16 @@ export function TrailerViewer({
       save: () => {},
       open: () => {},
       youtube: (_item, video) => openOutside(youtubeWatchUrl(video.key)),
-      search: (target) => openOutside(youtubeSearchUrl(target.show.title)),
+      search: (target) => openOutside(onlyThis
+        ? `https://www.youtube.com/results?search_query=${encodeURIComponent(`${target.show.title} ${target.videos[0]?.name ?? ""}`.trim())}`
+        : youtubeSearchUrl(target.show.title)),
       isGone: async (video) => (await checkYoutubeEmbed(video.key)) === "gone",
       soundBlocked,
       toggleSound,
-      alternates: async (target, tried) => resolveTitleTrailerAlternates(target.show, tried),
+      alternates: async (target, tried) => (onlyThis ? [] : resolveTitleTrailerAlternates(target.show, tried)),
       details: async () => null,
     }),
-    [openOutside, soundBlocked, toggleSound],
+    [onlyThis, openOutside, soundBlocked, toggleSound],
   );
 
   const layout = useMemo(
@@ -412,6 +417,7 @@ export function TrailerViewer({
               pauseSignal={pauseSignal}
               actions={actions}
               onClose={requestClose}
+              clip={onlyThis}
             />
 
             {full || sideways ? null : (
@@ -436,7 +442,7 @@ export function TrailerViewer({
                 >
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Close trailer"
+                    accessibilityLabel={onlyThis ? "Close video" : "Close trailer"}
                     onPress={requestClose}
                     hitSlop={8}
                     className="h-11 min-w-[44px] flex-row items-center justify-center rounded-full bg-black/45 px-2.5 active:opacity-60"
