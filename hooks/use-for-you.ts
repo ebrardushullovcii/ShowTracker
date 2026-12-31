@@ -3,21 +3,27 @@ import { usePathname } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { showNotice } from "@/components/Notice";
+import { useFranchiseLinks } from "@/hooks/use-franchise-links";
 import { usePassedTitles } from "@/hooks/use-passed-titles";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
 import type { NormalizedShow } from "@/lib/api/types";
 import { deviceStorage } from "@/lib/auth/token-storage";
+import { catchUp, knownIn, newsSince, type KnownSeed } from "@/lib/recommendations/catch-up";
 import { forYouFetchers } from "@/lib/recommendations/fetchers";
+import { franchiseMatches } from "@/lib/recommendations/franchise";
+import { createPageRuns } from "@/lib/recommendations/page-runs";
 import { createForYouSession, type ForYouItem, type ForYouTab } from "@/lib/recommendations/session";
-import type { SeedRelation, TasteProfile } from "@/lib/recommendations/taste-profile";
+import type { TasteProfile } from "@/lib/recommendations/taste-profile";
 
 const HREF = "/recommendations";
-/** Pages that lie over this one. Coming back from them is not coming back to it. */
+/** Pages that lie over this one. Coming back from them is no new visit, unless something was watched or added there. */
 const DETAIL = /^\/(show|person|list|share)\//;
 /** Away this long, it is another visit. */
 const STALE_MS = 4 * 60 * 60 * 1000;
 /** They may still be adding things. Wait until they pause. */
 const PREPARE_AFTER_MS = 2500;
+/** What they marked just before closing Details can take this long to come round. */
+const SETTLES_MS = 5000;
 const ANIME_RATE_LIMIT_COOLDOWN_MS = 90_000;
 
 type Page = {
@@ -26,7 +32,7 @@ type Page = {
   hasMore: boolean;
   builtAt: number;
   /** What the viewer had told us by then. */
-  known: ReadonlyMap<string, SeedRelation>;
+  known: ReadonlyMap<string, KnownSeed>;
   /** Made because of something they added since the page before it. */
   forNews: boolean;
 };
@@ -36,11 +42,7 @@ export function trackedKey(item: { mediaType: "tv" | "anime" | "movie"; tmdbId?:
   return typeof item.tmdbId === "number" ? `${item.mediaType}:${item.tmdbId}` : null;
 }
 
-const knownIn = (profile: TasteProfile) => new Map(profile.seeds.map((seed) => [seed.key, seed.relation]));
-
-/** Something was added, finished or liked. One more episode of a show is no news. */
-const hasNews = (page: Page, profile: TasteProfile | undefined) =>
-  !!profile?.seeds.some((seed) => page.known.get(seed.key) !== seed.relation);
+const hasNews = (page: Page, profile: TasteProfile | undefined) => newsSince(page.known, profile).size > 0;
 
 /** Which part of the library leads. Moves on with every page, so no two are the same. */
 async function nextTurn(tab: ForYouTab) {
@@ -54,12 +56,13 @@ async function nextTurn(tab: ForYouTab) {
 /**
  * The For You page. It takes in what the viewer adds or likes: the titles they
  * have not scrolled to yet follow at once, and the top is made anew when they
- * come back from another tab or after some hours. What is already on screen
- * never changes under them.
+ * come back from another tab or after some hours, or from a title they watched
+ * or added. What is already on screen never changes under them.
  */
 export function useForYou(tab: ForYouTab, atTop: () => boolean) {
   const { profile, trackedIds, isLoading: isLibraryLoading } = useTasteProfile();
   const { look: noteLook, open, turnPage, flush } = usePassedTitles();
+  const loadFranchise = useFranchiseLinks();
   const focused = useIsFocused();
   const pathname = usePathname();
   const inFront = focused && pathname === HREF;
@@ -79,9 +82,10 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
     [trackedIds]
   );
   const hasTaste = profile ? profile.seeds.length > 0 : undefined;
-  const latest = useRef({ profile, trackedKeys, isAnimeRateLimited, page, inFront, atTop });
+  const latest = useRef({ profile, trackedIds, trackedKeys, isAnimeRateLimited, page, inFront, atTop });
   latest.current = {
     profile,
+    trackedIds,
     trackedKeys: isLibraryLoading ? latest.current.trackedKeys : trackedKeys,
     isAnimeRateLimited,
     page,
@@ -91,6 +95,8 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
   const pages = useRef(new Map<ForYouTab, Page>());
   /** Made while the viewer was elsewhere. */
   const ready = useRef<Page | null>(null);
+  /** What was looked at, and since when things are news, as far as only a page nobody has seen yet took it in. */
+  const owed = useRef<{ looked: Set<string>; since: number }>({ looked: new Set(), since: Infinity });
   const run = useRef<{ make: (why: "refresh" | "return" | "ahead") => Promise<void>; more: () => Promise<void> } | null>(null);
 
   useEffect(() => {
@@ -101,6 +107,7 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
 
   const show = useCallback((next: Page) => {
     ready.current = null;
+    owed.current = { looked: new Set(), since: Infinity };
     setOffered(null);
     setPage(next);
     setNote(next.forNews ? "Updated with what you added and liked" : "");
@@ -109,7 +116,8 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    let making = false;
+    const runs = createPageRuns();
+    let aheadKnows: Page["known"] = new Map();
     let loadingMore = false;
     ready.current = null;
     setOffered(null);
@@ -120,10 +128,16 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
 
     const make = async (why: "first" | "refresh" | "return" | "ahead") => {
       const { profile } = latest.current;
-      if (making || !profile) return;
-      making = true;
+      if (!profile) return;
+      const own = why === "ahead"
+        ? runs.start("ahead", newsSince(aheadKnows, profile).size > 0)
+        : runs.start("foreground");
+      if (!own) return;
+      const { signal } = own;
+      if (why === "ahead") aheadKnows = knownIn(profile);
       const before = pages.current.get(tab);
-      const forNews = why !== "refresh" && !!before && hasNews(before, profile);
+      const news = before && newsSince(before.known, profile);
+      const forNews = why !== "refresh" && !!news?.size;
       if (why === "refresh") {
         setRefreshing(true);
       } else if (why !== "ahead") {
@@ -133,8 +147,15 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
       }
       if (why !== "ahead") setError(null);
       try {
-        const [turn, { passed, before: looked, since }] = await Promise.all([nextTurn(tab), turnPage()]);
+        const turned = turnPage().then(({ passed, before: looked, since }) => {
+          // Kept even when this page is given up: the next one still has to know.
+          looked.forEach((key) => owed.current.looked.add(key));
+          owed.current.since = Math.min(owed.current.since, since);
+          return passed;
+        });
+        const [turn, passed, links] = await Promise.all([nextTurn(tab), turned, loadFranchise()]);
         if (signal.aborted) return;
+        const { looked, since } = owed.current;
         const session = createForYouSession({
           profile,
           tab,
@@ -142,10 +163,12 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
           now: Date.now(),
           fetchers: forYouFetchers,
           isTracked: (item: NormalizedShow) => latest.current.trackedKeys.has(trackedKey(item) ?? ""),
+          franchise: franchiseMatches(links, latest.current.trackedIds ?? []),
           passed,
           // Asking for others means others. Coming back, a strong one may still be there.
           held: why === "refresh" ? looked : undefined,
           since,
+          news,
           animeAllowed: () => !latest.current.isAnimeRateLimited,
         });
         const round = await session.nextRound(signal);
@@ -185,8 +208,8 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
         if (before) setPage(before);
         else setError("Failed to load recommendations. Please try again.");
       } finally {
-        making = false;
-        if (!signal.aborted) {
+        own.end();
+        if (!signal.aborted && why !== "ahead") {
           setRefreshing(false);
           setIsLoading(false);
         }
@@ -196,7 +219,7 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
     const more = async () => {
       const current = pages.current.get(tab);
       const { profile } = latest.current;
-      if (loadingMore || making || !current?.hasMore || !profile) return;
+      if (loadingMore || runs.waiting() || !current?.hasMore || !profile) return;
       loadingMore = true;
       setIsLoadingMore(true);
       try {
@@ -232,57 +255,76 @@ export function useForYou(tab: ForYouTab, atTop: () => boolean) {
     }
     return () => {
       controller.abort();
+      runs.stopAll();
       run.current = null;
     };
     // The library changes with every episode marked. The page is made anew at
     // the moments below, not underneath the viewer.
-  }, [hasTaste, show, tab, turnPage]);
+  }, [hasTaste, loadFranchise, show, tab, turnPage]);
 
   // On another tab, or with the app away. Opening a title from here is neither.
-  const away = !inFront && !DETAIL.test(pathname);
-  const leftAt = useRef<number | null>(null);
-  const cameBack = useCallback(() => {
-    const current = latest.current.page;
-    if (!current) return;
-    const stale = Date.now() - current.builtAt > STALE_MS;
-    const next = ready.current;
-    if (!next && !stale && !hasNews(current, latest.current.profile)) return;
-    if (!latest.current.atTop()) {
-      if (next) setOffered(next);
-      else void run.current?.make("ahead");
-    } else if (next) {
+  const inDetails = !inFront && DETAIL.test(pathname);
+  const away = !inFront && !inDetails;
+  const left = useRef<"away" | "details" | null>(null);
+  /** Until then, news still belongs to the title they just closed. */
+  const settlesAt = useRef(0);
+  const cameBack = useCallback((from: "away" | "details" | "late") => {
+    const { page: current, profile, atTop } = latest.current;
+    if (!current) return false;
+    // One made before the last thing they told us is out of date itself.
+    const next = ready.current && !hasNews(ready.current, profile) ? ready.current : null;
+    const move = catchUp({
+      from,
+      news: hasNews(current, profile),
+      stale: Date.now() - current.builtAt > STALE_MS,
+      ready: next !== null,
+      atTop: atTop(),
+    });
+    if (move === "offer") setOffered(next);
+    else if (move === "prepare") void run.current?.make("ahead");
+    else if (move === "remake") void run.current?.make("return");
+    else if (move === "show" && next) {
       pages.current.set(tab, next);
       show(next);
-    } else void run.current?.make("return");
+    }
+    return move !== "nothing";
   }, [show, tab]);
 
   useEffect(() => {
     if (away) {
-      leftAt.current ??= Date.now();
+      left.current = "away";
       void flush();
-    } else if (inFront && leftAt.current !== null) {
-      leftAt.current = null;
-      cameBack();
+    } else if (inDetails) {
+      left.current ??= "details";
+    } else if (inFront && left.current !== null) {
+      const from = left.current;
+      left.current = null;
+      const caughtUp = cameBack(from);
+      settlesAt.current = caughtUp ? 0 : Date.now() + SETTLES_MS;
     }
-  }, [away, cameBack, flush, inFront]);
+  }, [away, cameBack, flush, inDetails, inFront]);
+  useEffect(() => {
+    if (inFront && Date.now() < settlesAt.current && cameBack("late")) settlesAt.current = 0;
+  }, [cameBack, inFront, profile]);
   useEffect(() => {
     // A glance at the notifications is "inactive". Only "background" is leaving.
-    let left = false;
+    let hidden = false;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "background") left = true;
-      if (state !== "active" || !left) return;
-      left = false;
-      if (latest.current.inFront) cameBack();
+      if (state === "background") hidden = true;
+      if (state !== "active" || !hidden) return;
+      hidden = false;
+      if (latest.current.inFront) cameBack("away");
     });
     return () => subscription.remove();
   }, [cameBack]);
 
-  // What they add elsewhere is worked into the next page before they are back for it.
+  // What they add elsewhere, or on a title's own page, is worked into the next
+  // page before they are back for it.
   useEffect(() => {
-    if (!away || !page || !hasNews(ready.current ?? page, profile)) return;
+    if (inFront || !page || !hasNews(ready.current ?? page, profile)) return;
     const timer = setTimeout(() => void run.current?.make("ahead"), PREPARE_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [away, page, profile]);
+  }, [inFront, page, profile]);
 
   const canRefresh = hasTaste === true && !isLoading && !refreshing && !isLoadingMore && !(tab === "anime" && isAnimeRateLimited);
   const refresh = useCallback(() => {

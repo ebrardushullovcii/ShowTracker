@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useFranchiseLinks } from "@/hooks/use-franchise-links";
 import { useSeenTrailers } from "@/hooks/use-seen-trailers";
 import { useTasteProfile } from "@/hooks/use-taste-profile";
 import { loadFreshTitles, loadReturningSoon, loadReturningTrailer, resolveTrailer } from "@/lib/api/trailers";
 import type { NormalizedShow } from "@/lib/api/types";
 import { deviceStorage } from "@/lib/auth/token-storage";
 import { forYouFetchers } from "@/lib/recommendations/fetchers";
+import { franchiseMatches, type FranchiseLink } from "@/lib/recommendations/franchise";
 import { createForYouSession } from "@/lib/recommendations/session";
 import { trackedTitleStates, watchedTitleKeys } from "@/lib/trailers/candidates";
 import type { TrailerFeedSnapshot } from "@/lib/trailers/feed";
@@ -38,6 +40,8 @@ export type TrailerFeedStatus = "loading" | "ready" | "empty" | "error";
 export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean, types: readonly TrailerType[] | null) {
   const taste = useTasteProfile();
   const { lists: seen, elsewhere, markSeen, markRefused } = useSeenTrailers(inFront);
+  const loadFranchise = useFranchiseLinks();
+  const franchise = useRef<FranchiseLink[]>([]);
   const [notesRead, setNotesRead] = useState(false);
   const returningMemo = useRef<ReturningMemo>(new Map());
   const weakFits = useRef(new Map<string, number>());
@@ -47,8 +51,9 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean, ty
   useEffect(() => {
     let cancelled = false;
     const stored = (key: string) => Promise.resolve(deviceStorage.getItem(key)).catch(() => null);
-    void Promise.all([stored(RETURNING_STORAGE_KEY), stored(WEAK_FITS_STORAGE_KEY)]).then(([returningText, weakText]) => {
+    void Promise.all([stored(RETURNING_STORAGE_KEY), stored(WEAK_FITS_STORAGE_KEY), loadFranchise()]).then(([returningText, weakText, links]) => {
       if (cancelled) return;
+      franchise.current = links;
       weakFits.current = decodeWeakFits(weakText, Date.now());
       returningMemo.current = decodeReturning(returningText, dayNumber(Date.now()));
       setNotesRead(true);
@@ -56,7 +61,7 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean, ty
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadFranchise]);
 
   // The library and the seen list are read once, when the feeds start. A
   // title marked watched mid-visit must not pull a page out from under a swipe.
@@ -83,7 +88,9 @@ export function useTrailerFeeds(scope: TrailerScope | null, inFront: boolean, ty
           turn: 0,
           now,
           fetchers: { ...forYouFetchers, seedRecommendations: pace(forYouFetchers.seedRecommendations, { burst: 44, lanes: 8 }) },
+          seen: recentlySeen,
           isTracked: (show: NormalizedShow) => tracked.has(trailerTitleKey(show) ?? ""),
+          franchise: franchiseMatches(franchise.current, library, recentlySeen),
           since: now - NEWS_DAYS * 86_400_000,
           // Its anime picks carry no TMDB id to find a trailer with. Anime
           // tracked or listed on TMDB still counts and still comes through.

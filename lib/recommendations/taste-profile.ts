@@ -40,6 +40,10 @@ export type TasteSeed = {
   confident: boolean;
   // When the viewer last added, watched or liked it.
   at?: number;
+  // How far they are with it. Missing for what is not in the library.
+  stage?: "planned" | "started" | "finished";
+  // A favourite they gave up on all the same.
+  dropped?: boolean;
 };
 
 export type TasteProfile = {
@@ -112,6 +116,11 @@ function completion(row: TrackedRow) {
   if (row.status === "completed") return 1;
   if (row.totalEpisodes && row.totalEpisodes > 0) return Math.min(1, watched / row.totalEpisodes);
   return watched > 0 ? 0.5 : 0;
+}
+
+function stageOf(row: TrackedRow): TasteSeed["stage"] {
+  if (row.status === "completed" || (row.mediaType === "movie" && row.watchedEpisodesCount > 0)) return "finished";
+  return row.status === "plan_to_watch" && row.watchedEpisodesCount <= 0 ? "planned" : "started";
 }
 
 // Finishing a long series says more than finishing a short one, and both say
@@ -228,6 +237,8 @@ export function buildTasteProfile(
         relation,
         confident: favorite || like !== undefined || share >= CONFIDENT_SHARE,
         at: Math.max(at ?? 0, like?.likedAt ?? 0) || undefined,
+        stage: stageOf(row),
+        ...(row.status === "dropped" ? { dropped: true } : null),
       });
     }
     if (typeof row.year === "number" && row.year > 1900) years[row.mediaType].push(row.year);

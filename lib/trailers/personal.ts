@@ -73,6 +73,8 @@ const FIRST_RETURNING = 2;
 /** Looking for them waits for a second swipe. One found on an earlier visit does not. */
 const SEARCH_FROM_SWIPE = 2;
 const RETURNING_EVERY = 5;
+/** What is to come has no rounds. Franchise titles join its picks this often, as many as a round would bring. */
+const FRANCHISE_EVERY = 30;
 /** The latest likes and saves looked into on arrival. */
 const NEWS_ON_ARRIVAL = 6;
 /** Of three trailers in a row, one may follow from something just liked or saved. */
@@ -114,7 +116,7 @@ function withReason({ show, reason, bucket }: Judged, tracked: ReadonlyMap<strin
   // A title already on the watchlist needs no argument.
   const known = tracked.has(trailerTitleKey(show) ?? "");
   const candidate = { show, mediaBucket: bucket };
-  return known || reason?.kind !== "seed" ? candidate : { ...candidate, reason: { title: reason.title, relation: reason.relation } };
+  return known || !reason || reason.kind === "trending" ? candidate : { ...candidate, reason: { title: reason.title, relation: reason.relation } };
 }
 
 export type PersonalTrailerSource = TrailerCandidateSource & {
@@ -171,9 +173,11 @@ export function createPersonalTrailerSource({
   const recentKinds: Bucket[] = [];
   const recentLeads: (string | undefined)[] = [];
   let sinceNews = Infinity;
-  // Hardly anything the engine finds by itself is still to come. There it only adds what is like their likes.
+  // Hardly anything the engine finds by itself is still to come. There it only
+  // adds what is like their likes, and what belongs with their own titles.
   let picksDone = !ranker || scope === "upcoming";
   let given = 0;
+  let franchiseDue = 0;
   /** The next new season goes here, or as soon after it as there is one. */
   let returningDue = FIRST_RETURNING;
   /** Of those, how many were discoveries rather than new seasons. */
@@ -186,7 +190,7 @@ export function createPersonalTrailerSource({
   let recalled: Promise<void> | null = null;
 
   const belongs = (released: string | undefined) => trailerScope(released, Date.now()) === scope;
-  const inScope = (show: NormalizedShow) => belongs(show.firstAired);
+  const inScope = (show: NormalizedShow, bucket: Bucket) => belongs(show.firstAired) && matchesType(types, bucket);
 
   const claim = (show: NormalizedShow, bucket: Bucket) => {
     if (!matchesType(types, bucket)) return false;
@@ -298,7 +302,16 @@ export function createPersonalTrailerSource({
     }
   };
 
-  const leadOf = ({ reason }: Judged) => (reason?.kind === "seed" ? reason.title : undefined);
+  /** A film or revival still to come of something they watch. Costs no request. */
+  const recallFranchise = (taste: TasteRanker) => {
+    if (scope !== "upcoming" || given < franchiseDue) return;
+    franchiseDue = given + FRANCHISE_EVERY;
+    for (const item of taste.take(PAGE, { wanted: inScope, franchiseOnly: true })) {
+      if (claim(item.show, item.bucket)) picks.push(scored(item));
+    }
+  };
+
+  const leadOf = ({ reason }: Judged) => (reason && reason.kind !== "trending" ? reason.title : undefined);
 
   // The best fit that is not one more of what was just shown.
   const takeBest = (list: Scored[], least = 0) => {
@@ -386,6 +399,7 @@ export function createPersonalTrailerSource({
 
       const size = page > 1 ? PAGE : FIRST_PAGE[scope];
       if (scope === "out") startRound(ranker);
+      recallFranchise(ranker);
       if (page === 1) {
         // One a previous visit found can make the first page, if it is there in time.
         void returning?.recall();
@@ -434,9 +448,10 @@ export function createPersonalTrailerSource({
       /** Does this title follow from what they just told us, and how strongly? */
       const judge = (show: NormalizedShow, bucket: Bucket, genres: readonly string[], score: number, reason: ForYouReason | null) => {
         const like = resembled(told, show, genres);
-        const led = reason?.kind === "seed" && leads.has(reason.title);
+        const led = !!reason && reason.kind !== "trending" && leads.has(reason.title);
         if (!like && !led) return null;
-        const because: ForYouReason = led ? reason : { kind: "seed", title: like!.told.title, relation: like!.told.relation };
+        // Being the revival of something says more than resembling what they just liked.
+        const because: ForYouReason = led || reason?.kind === "franchise" ? reason! : { kind: "seed", title: like!.told.title, relation: like!.told.relation };
         return { candidate: withReason({ show, bucket, reason: because }, tracked), value: (like?.value ?? SAME_SORT) + score };
       };
 

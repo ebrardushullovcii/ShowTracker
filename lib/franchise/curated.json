@@ -1,0 +1,454 @@
+{
+  "version": 1,
+  "description": "Curated, live-verified TMDB franchise relationships for ShowTracker (2024-2027 revivals, spin-offs, split-ID continuations, and TV<->Movie canon continuations).",
+  "denylist": {
+    "keys": [
+      "tv:345549",
+      "movie:413262",
+      "movie:288560",
+      "movie:36905",
+      "tv:132719",
+      "movie:698940",
+      "movie:1584793",
+      "tv:338160",
+      "tv:90746",
+      "tv:304530",
+      "tv:336714",
+      "tv:259383",
+      "tv:65242",
+      "tv:1824",
+      "tv:136342",
+      "movie:1380804",
+      "tv:334601",
+      "movie:714194",
+      "tv:72812",
+      "movie:14164"
+    ],
+    "pairs": [
+      ["tv:1434", "tv:1433"],
+      ["tv:1433", "tv:1434"],
+      ["tv:4229", "tv:2405"],
+      ["tv:2405", "tv:4229"],
+      ["movie:10588", "movie:8871"],
+      ["movie:8871", "movie:10588"],
+      ["tv:15260", "tv:10870"],
+      ["tv:10870", "tv:15260"]
+    ]
+  },
+  "franchises": [
+    {
+      "name": "My Hero Academia",
+      "links": [
+        { "from": "tv:65930", "to": "tv:280110", "relation": "spinoff", "inverse": "original", "note": "My Hero Academia -> My Hero Academia: Vigilantes" },
+        { "from": "tv:65930", "to": "movie:1159311", "relation": "related_movie", "inverse": "original", "note": "My Hero Academia -> You're Next" },
+        { "from": "tv:65930", "to": "movie:768744", "relation": "related_movie", "inverse": "original", "note": "My Hero Academia -> World Heroes' Mission" },
+        { "from": "tv:65930", "to": "movie:592350", "relation": "related_movie", "inverse": "original", "note": "My Hero Academia -> Heroes Rising" },
+        { "from": "tv:65930", "to": "movie:505262", "relation": "related_movie", "inverse": "original", "note": "My Hero Academia -> Two Heroes" }
+      ]
+    },
+    {
+      "name": "Peaky Blinders",
+      "links": [
+        { "from": "tv:60574", "to": "movie:875828", "relation": "continuation_movie", "inverse": "original", "note": "Peaky Blinders -> Peaky Blinders: The Immortal Man" }
+      ]
+    },
+    {
+      "name": "Family Guy",
+      "links": [
+        { "from": "tv:1434", "to": "movie:1827764", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> The Peter Clause (2026 Hulu special)" },
+        { "from": "tv:1434", "to": "movie:1788735", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> Happy Hell-o-ween (2026 Hulu special)" },
+        { "from": "tv:1434", "to": "tv:15632", "relation": "spinoff", "inverse": "original", "note": "Family Guy -> The Cleveland Show" },
+        { "from": "tv:1434", "to": "movie:65215", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> Stewie Griffin: The Untold Story" },
+        { "from": "tv:1434", "to": "movie:653528", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> Blue Harvest" },
+        { "from": "tv:1434", "to": "movie:625651", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> Something, Something, Something, Dark Side" },
+        { "from": "tv:1434", "to": "movie:278427", "relation": "special_movie", "inverse": "original", "note": "Family Guy -> It's a Trap!" }
+      ]
+    },
+    {
+      "name": "The Big Bang Theory",
+      "links": [
+        { "from": "tv:1418", "to": "tv:71728", "relation": "spinoff", "inverse": "original", "note": "The Big Bang Theory -> Young Sheldon" },
+        { "from": "tv:71728", "to": "tv:243875", "relation": "spinoff", "inverse": "original", "note": "Young Sheldon -> Georgie & Mandy's First Marriage" },
+        { "from": "tv:1418", "to": "tv:243875", "relation": "spinoff", "inverse": "original", "note": "The Big Bang Theory -> Georgie & Mandy's First Marriage" },
+        { "from": "tv:1418", "to": "tv:287620", "relation": "spinoff", "inverse": "original", "note": "The Big Bang Theory -> Stuart Fails to Save the Universe" }
+      ]
+    },
+    {
+      "name": "Kitchen Nightmares",
+      "links": [
+        { "from": "tv:11294", "to": "tv:235884", "relation": "more_seasons", "inverse": "original", "note": "Kitchen Nightmares (2007) -> Kitchen Nightmares (2023)" },
+        { "from": "tv:2178", "to": "tv:11294", "relation": "remake", "inverse": "original", "note": "Ramsay's Kitchen Nightmares (UK) -> Kitchen Nightmares (US 2007)" }
+      ]
+    },
+    {
+      "name": "The Amazing World of Gumball",
+      "links": [
+        { "from": "tv:37606", "to": "tv:291904", "relation": "revival", "inverse": "original", "note": "The Amazing World of Gumball -> The Wonderfully Weird World of Gumball" }
+      ]
+    },
+    {
+      "name": "Regular Show",
+      "links": [
+        { "from": "tv:31132", "to": "tv:256695", "relation": "revival", "inverse": "original", "note": "Regular Show -> Regular Show: The Lost Tapes" },
+        { "from": "tv:31132", "to": "movie:354857", "relation": "special_movie", "inverse": "original", "note": "Regular Show -> Regular Show: The Movie" }
+      ]
+    },
+    {
+      "name": "Malcolm in the Middle",
+      "links": [
+        { "from": "tv:2004", "to": "tv:279471", "relation": "revival", "inverse": "original", "note": "Malcolm in the Middle -> Malcolm in the Middle: Life's Still Unfair" }
+      ]
+    },
+    {
+      "name": "Ted",
+      "links": [
+        { "from": "movie:72105", "to": "movie:214756", "relation": "sequel", "inverse": "prequel", "note": "Ted -> Ted 2" },
+        { "from": "movie:72105", "to": "tv:201834", "relation": "prequel", "inverse": "original", "note": "Ted (2012) -> ted (2024 TV prequel)" },
+        { "from": "tv:201834", "to": "tv:291074", "relation": "spinoff", "inverse": "original", "note": "ted -> ted: the animated series" },
+        { "from": "movie:72105", "to": "tv:291074", "relation": "spinoff", "inverse": "original", "note": "Ted (2012) -> ted: the animated series" },
+        { "from": "tv:201834", "to": "movie:214756", "relation": "related_movie", "inverse": "prequel", "note": "ted -> Ted 2" }
+      ]
+    },
+    {
+      "name": "Wizards of Waverly Place",
+      "links": [
+        { "from": "tv:3498", "to": "tv:245026", "relation": "revival", "inverse": "original", "note": "Wizards of Waverly Place -> Wizards Beyond Waverly Place" },
+        { "from": "tv:3498", "to": "movie:26736", "relation": "special_movie", "inverse": "original", "note": "Wizards of Waverly Place -> Wizards of Waverly Place: The Movie" }
+      ]
+    },
+    {
+      "name": "Victorious & iCarly",
+      "links": [
+        { "from": "tv:31251", "to": "tv:286183", "relation": "spinoff", "inverse": "original", "note": "Victorious -> Hollywood Arts" },
+        { "from": "tv:31251", "to": "tv:45666", "relation": "spinoff", "inverse": "original", "note": "Victorious -> Sam & Cat" },
+        { "from": "tv:5371", "to": "tv:119243", "relation": "revival", "inverse": "original", "note": "iCarly (2007) -> iCarly (2021)" },
+        { "from": "tv:5371", "to": "tv:45666", "relation": "spinoff", "inverse": "original", "note": "iCarly -> Sam & Cat" }
+      ]
+    },
+    {
+      "name": "Dragon Ball",
+      "links": [
+        { "from": "tv:12609", "to": "tv:12971", "relation": "sequel", "inverse": "prequel", "note": "Dragon Ball -> Dragon Ball Z" },
+        { "from": "tv:12971", "to": "tv:62715", "relation": "sequel", "inverse": "prequel", "note": "Dragon Ball Z -> Dragon Ball Super" },
+        { "from": "tv:12971", "to": "tv:236994", "relation": "sequel", "inverse": "prequel", "note": "Dragon Ball Z -> Dragon Ball DAIMA" },
+        { "from": "tv:12971", "to": "tv:12697", "relation": "sequel", "inverse": "prequel", "note": "Dragon Ball Z -> Dragon Ball GT" },
+        { "from": "tv:12971", "to": "tv:61709", "relation": "remake", "inverse": "original", "note": "Dragon Ball Z -> Dragon Ball Z Kai" },
+        { "from": "tv:62715", "to": "tv:312359", "relation": "revival", "inverse": "original", "note": "Dragon Ball Super -> Dragon Ball Super: Beerus" },
+        { "from": "tv:62715", "to": "tv:236994", "relation": "prequel", "inverse": "sequel", "note": "Dragon Ball Super -> Dragon Ball DAIMA" },
+        { "from": "tv:62715", "to": "movie:503314", "relation": "continuation_movie", "inverse": "original", "note": "Dragon Ball Super -> Dragon Ball Super: Broly" },
+        { "from": "tv:62715", "to": "movie:610150", "relation": "continuation_movie", "inverse": "original", "note": "Dragon Ball Super -> Dragon Ball Super: Super Hero" }
+      ]
+    },
+    {
+      "name": "A Certain Magical Index",
+      "links": [
+        { "from": "tv:30980", "to": "tv:30977", "relation": "spinoff", "inverse": "original", "note": "Index -> A Certain Scientific Railgun" },
+        { "from": "tv:30980", "to": "tv:90546", "relation": "spinoff", "inverse": "original", "note": "Index -> A Certain Scientific Accelerator" },
+        { "from": "tv:30980", "to": "tv:284580", "relation": "spinoff", "inverse": "original", "note": "Index -> A Certain Dark Item" },
+        { "from": "tv:30977", "to": "tv:284580", "relation": "spinoff", "inverse": "spinoff", "note": "Railgun -> A Certain Dark Item" },
+        { "from": "tv:30977", "to": "tv:90546", "relation": "spinoff", "inverse": "spinoff", "note": "Railgun -> A Certain Scientific Accelerator" }
+      ]
+    },
+    {
+      "name": "Stranger Things",
+      "links": [
+        { "from": "tv:66732", "to": "tv:224263", "relation": "spinoff", "inverse": "original", "note": "Stranger Things -> Stranger Things: Tales from '85" }
+      ]
+    },
+    {
+      "name": "Money Heist",
+      "links": [
+        { "from": "tv:71446", "to": "tv:146176", "relation": "spinoff", "inverse": "original", "note": "Money Heist -> Berlin" },
+        { "from": "tv:71446", "to": "tv:112836", "relation": "remake", "inverse": "original", "note": "Money Heist -> Money Heist: Korea" }
+      ]
+    },
+    {
+      "name": "Chainsaw Man",
+      "links": [
+        { "from": "tv:114410", "to": "movie:1218925", "relation": "continuation_movie", "inverse": "original", "note": "Chainsaw Man -> Chainsaw Man - The Movie: Reze Arc" }
+      ]
+    },
+    {
+      "name": "Demon Slayer",
+      "links": [
+        { "from": "tv:85937", "to": "movie:1311031", "relation": "continuation_movie", "inverse": "original", "note": "Demon Slayer -> Infinity Castle" },
+        { "from": "tv:85937", "to": "movie:635302", "relation": "continuation_movie", "inverse": "original", "note": "Demon Slayer -> Mugen Train" }
+      ]
+    },
+    {
+      "name": "Kaguya-sama: Love Is War",
+      "links": [
+        { "from": "tv:83121", "to": "movie:997317", "relation": "continuation_movie", "inverse": "original", "note": "Kaguya-sama -> The First Kiss That Never Ends" }
+      ]
+    },
+    {
+      "name": "Daredevil & The Punisher",
+      "links": [
+        { "from": "tv:61889", "to": "tv:202555", "relation": "revival", "inverse": "original", "note": "Marvel's Daredevil -> Daredevil: Born Again" },
+        { "from": "tv:61889", "to": "tv:67178", "relation": "spinoff", "inverse": "original", "note": "Marvel's Daredevil -> Marvel's The Punisher" },
+        { "from": "tv:67178", "to": "movie:1439930", "relation": "continuation_movie", "inverse": "original", "note": "Marvel's The Punisher -> The Punisher: One Last Kill" },
+        { "from": "tv:202555", "to": "movie:1439930", "relation": "spinoff", "inverse": "original", "note": "Daredevil: Born Again -> The Punisher: One Last Kill" },
+        { "from": "tv:202555", "to": "tv:67178", "relation": "spinoff", "inverse": "spinoff", "note": "Daredevil: Born Again <-> Marvel's The Punisher" },
+        { "from": "tv:61889", "to": "tv:62285", "relation": "spinoff", "inverse": "original", "note": "Marvel's Daredevil -> Marvel's The Defenders" },
+        { "from": "tv:38472", "to": "tv:62285", "relation": "spinoff", "inverse": "original", "note": "Marvel's Jessica Jones -> Marvel's The Defenders" },
+        { "from": "tv:62126", "to": "tv:62285", "relation": "spinoff", "inverse": "original", "note": "Marvel's Luke Cage -> Marvel's The Defenders" },
+        { "from": "tv:62127", "to": "tv:62285", "relation": "spinoff", "inverse": "original", "note": "Marvel's Iron Fist -> Marvel's The Defenders" }
+      ]
+    },
+    {
+      "name": "Breaking Bad",
+      "links": [
+        { "from": "tv:1396", "to": "tv:60059", "relation": "spinoff", "inverse": "original", "note": "Breaking Bad -> Better Call Saul" },
+        { "from": "tv:1396", "to": "movie:559969", "relation": "continuation_movie", "inverse": "original", "note": "Breaking Bad -> El Camino: A Breaking Bad Movie" },
+        { "from": "tv:60059", "to": "movie:559969", "relation": "related_movie", "inverse": "spinoff", "note": "Better Call Saul -> El Camino" }
+      ]
+    },
+    {
+      "name": "Game of Thrones",
+      "links": [
+        { "from": "tv:1399", "to": "tv:94997", "relation": "prequel", "inverse": "original", "note": "Game of Thrones -> House of the Dragon" },
+        { "from": "tv:1399", "to": "tv:224372", "relation": "prequel", "inverse": "original", "note": "Game of Thrones -> A Knight of the Seven Kingdoms" },
+        { "from": "tv:94997", "to": "tv:224372", "relation": "sequel", "inverse": "prequel", "note": "House of the Dragon -> A Knight of the Seven Kingdoms" }
+      ]
+    },
+    {
+      "name": "The Boys",
+      "links": [
+        { "from": "tv:76479", "to": "tv:205715", "relation": "spinoff", "inverse": "original", "note": "The Boys -> Gen V" },
+        { "from": "tv:76479", "to": "tv:152483", "relation": "spinoff", "inverse": "original", "note": "The Boys -> The Boys Presents: Diabolical" },
+        { "from": "tv:76479", "to": "tv:259878", "relation": "prequel", "inverse": "original", "note": "The Boys -> Vought Rising" }
+      ]
+    },
+    {
+      "name": "Dexter",
+      "links": [
+        { "from": "tv:1405", "to": "tv:131927", "relation": "revival", "inverse": "original", "note": "Dexter -> Dexter: New Blood" },
+        { "from": "tv:131927", "to": "tv:259909", "relation": "sequel", "inverse": "prequel", "note": "Dexter: New Blood -> Dexter: Resurrection" },
+        { "from": "tv:1405", "to": "tv:259909", "relation": "revival", "inverse": "original", "note": "Dexter -> Dexter: Resurrection" },
+        { "from": "tv:1405", "to": "tv:219937", "relation": "prequel", "inverse": "original", "note": "Dexter -> Dexter: Original Sin" }
+      ]
+    },
+    {
+      "name": "The Office",
+      "links": [
+        { "from": "tv:2316", "to": "tv:253941", "relation": "spinoff", "inverse": "original", "note": "The Office (US) -> The Paper" },
+        { "from": "tv:2996", "to": "tv:2316", "relation": "remake", "inverse": "original", "note": "The Office (UK) -> The Office (US)" }
+      ]
+    },
+    {
+      "name": "Suits",
+      "links": [
+        { "from": "tv:37680", "to": "tv:259453", "relation": "spinoff", "inverse": "original", "note": "Suits -> Suits LA" },
+        { "from": "tv:37680", "to": "tv:85950", "relation": "spinoff", "inverse": "original", "note": "Suits -> Pearson" }
+      ]
+    },
+    {
+      "name": "Avatar: The Last Airbender",
+      "links": [
+        { "from": "tv:246", "to": "tv:33880", "relation": "sequel", "inverse": "prequel", "note": "Avatar: The Last Airbender -> The Legend of Korra" },
+        { "from": "tv:33880", "to": "tv:284833", "relation": "sequel", "inverse": "prequel", "note": "The Legend of Korra -> Avatar: Seven Havens" },
+        { "from": "tv:246", "to": "tv:284833", "relation": "sequel", "inverse": "prequel", "note": "Avatar: The Last Airbender -> Avatar: Seven Havens" },
+        { "from": "tv:246", "to": "movie:980431", "relation": "continuation_movie", "inverse": "original", "note": "Avatar: The Last Airbender -> Avatar Aang: The Last Airbender" },
+        { "from": "tv:246", "to": "tv:82452", "relation": "remake", "inverse": "original", "note": "Avatar (2005) -> Avatar (2024 live-action)" }
+      ]
+    },
+    {
+      "name": "Jujutsu Kaisen",
+      "links": [
+        { "from": "tv:95479", "to": "movie:810693", "relation": "prequel", "inverse": "original", "note": "JUJUTSU KAISEN -> Jujutsu Kaisen 0" },
+        { "from": "tv:95479", "to": "movie:1539104", "relation": "continuation_movie", "inverse": "original", "note": "JUJUTSU KAISEN -> JUJUTSU KAISEN: Execution" }
+      ]
+    },
+    {
+      "name": "SPY x FAMILY",
+      "links": [
+        { "from": "tv:120089", "to": "movie:1062807", "relation": "related_movie", "inverse": "original", "note": "SPY x FAMILY -> SPY x FAMILY CODE: White" }
+      ]
+    },
+    {
+      "name": "Attack on Titan",
+      "links": [
+        { "from": "tv:1429", "to": "movie:1333100", "relation": "special_movie", "inverse": "original", "note": "Attack on Titan -> Attack on Titan: THE LAST ATTACK" },
+        { "from": "tv:1429", "to": "tv:63510", "relation": "spinoff", "inverse": "original", "note": "Attack on Titan -> Attack on Titan: Junior High" }
+      ]
+    },
+    {
+      "name": "Naruto",
+      "links": [
+        { "from": "tv:46260", "to": "tv:31910", "relation": "sequel", "inverse": "prequel", "note": "Naruto -> Naruto Shippuden" },
+        { "from": "tv:31910", "to": "tv:70881", "relation": "sequel", "inverse": "prequel", "note": "Naruto Shippuden -> Boruto: Naruto Next Generations" },
+        { "from": "tv:46260", "to": "tv:70881", "relation": "sequel", "inverse": "prequel", "note": "Naruto -> Boruto: Naruto Next Generations" },
+        { "from": "tv:31910", "to": "movie:317442", "relation": "continuation_movie", "inverse": "original", "note": "Naruto Shippuden -> The Last: Naruto the Movie" },
+        { "from": "tv:31910", "to": "movie:347201", "relation": "continuation_movie", "inverse": "original", "note": "Naruto Shippuden -> Boruto: Naruto the Movie" },
+        { "from": "tv:70881", "to": "movie:347201", "relation": "related_movie", "inverse": "sequel", "note": "Boruto -> Boruto: Naruto the Movie" }
+      ]
+    },
+    {
+      "name": "One Piece",
+      "links": [
+        { "from": "tv:37854", "to": "tv:111110", "relation": "remake", "inverse": "original", "note": "One Piece (1999) -> ONE PIECE (2023 live-action)" },
+        { "from": "tv:37854", "to": "tv:241709", "relation": "remake", "inverse": "original", "note": "One Piece (1999) -> THE ONE PIECE" },
+        { "from": "tv:37854", "to": "movie:900667", "relation": "related_movie", "inverse": "original", "note": "One Piece -> One Piece Film Red" },
+        { "from": "tv:37854", "to": "movie:568012", "relation": "related_movie", "inverse": "original", "note": "One Piece -> One Piece: Stampede" },
+        { "from": "tv:37854", "to": "movie:374205", "relation": "related_movie", "inverse": "original", "note": "One Piece -> One Piece Film: GOLD" },
+        { "from": "tv:37854", "to": "movie:176983", "relation": "related_movie", "inverse": "original", "note": "One Piece -> One Piece Film: Z" }
+      ]
+    },
+    {
+      "name": "SK8 the Infinity",
+      "links": [
+        { "from": "tv:110309", "to": "movie:1385332", "relation": "special_movie", "inverse": "original", "note": "SK8 the Infinity -> SK8 the Infinity EXTRA PART" }
+      ]
+    },
+    {
+      "name": "Scrubs",
+      "links": [
+        { "from": "tv:4556", "to": "tv:295778", "relation": "revival", "inverse": "original", "note": "Scrubs (2001) -> Scrubs (2026)" }
+      ]
+    },
+    {
+      "name": "Doctor Who",
+      "links": [
+        { "from": "tv:121", "to": "tv:57243", "relation": "revival", "inverse": "original", "note": "Doctor Who (1963) -> Doctor Who (2005)" },
+        { "from": "tv:57243", "to": "tv:239770", "relation": "more_seasons", "inverse": "original", "note": "Doctor Who (2005) -> Doctor Who (2024)" }
+      ]
+    },
+    {
+      "name": "Adventure Time",
+      "links": [
+        { "from": "tv:15260", "to": "tv:131378", "relation": "spinoff", "inverse": "original", "note": "Adventure Time -> Adventure Time: Fionna and Cake" },
+        { "from": "tv:15260", "to": "tv:94810", "relation": "sequel", "inverse": "original", "note": "Adventure Time -> Adventure Time: Distant Lands" }
+      ]
+    },
+    {
+      "name": "The Walking Dead",
+      "links": [
+        { "from": "tv:1402", "to": "tv:206586", "relation": "spinoff", "inverse": "original", "note": "The Walking Dead -> The Ones Who Live" },
+        { "from": "tv:1402", "to": "tv:211684", "relation": "spinoff", "inverse": "original", "note": "The Walking Dead -> Daryl Dixon" },
+        { "from": "tv:1402", "to": "tv:194583", "relation": "spinoff", "inverse": "original", "note": "The Walking Dead -> Dead City" },
+        { "from": "tv:1402", "to": "tv:62286", "relation": "spinoff", "inverse": "original", "note": "The Walking Dead -> Fear the Walking Dead" }
+      ]
+    },
+    {
+      "name": "Yellowstone",
+      "links": [
+        { "from": "tv:73586", "to": "tv:290856", "relation": "spinoff", "inverse": "original", "note": "Yellowstone -> Marshals" },
+        { "from": "tv:73586", "to": "tv:225891", "relation": "spinoff", "inverse": "original", "note": "Yellowstone -> The Madison" },
+        { "from": "tv:73586", "to": "tv:157744", "relation": "prequel", "inverse": "original", "note": "Yellowstone -> 1923" },
+        { "from": "tv:73586", "to": "tv:118357", "relation": "prequel", "inverse": "original", "note": "Yellowstone -> 1883" }
+      ]
+    },
+    {
+      "name": "WandaVision",
+      "links": [
+        { "from": "tv:85271", "to": "tv:138501", "relation": "spinoff", "inverse": "original", "note": "WandaVision -> Agatha All Along" },
+        { "from": "tv:85271", "to": "tv:213375", "relation": "spinoff", "inverse": "original", "note": "WandaVision -> VisionQuest" },
+        { "from": "tv:138501", "to": "tv:213375", "relation": "sequel", "inverse": "prequel", "note": "Agatha All Along -> VisionQuest" }
+      ]
+    },
+    {
+      "name": "Star Wars TV",
+      "links": [
+        { "from": "tv:82856", "to": "movie:1228710", "relation": "continuation_movie", "inverse": "original", "note": "The Mandalorian -> The Mandalorian and Grogu" },
+        { "from": "tv:82856", "to": "tv:115036", "relation": "spinoff", "inverse": "original", "note": "The Mandalorian -> The Book of Boba Fett" },
+        { "from": "tv:82856", "to": "tv:114461", "relation": "spinoff", "inverse": "original", "note": "The Mandalorian -> Ahsoka" },
+        { "from": "tv:4194", "to": "tv:105971", "relation": "spinoff", "inverse": "original", "note": "Star Wars: The Clone Wars -> The Bad Batch" },
+        { "from": "tv:4194", "to": "tv:60554", "relation": "sequel", "inverse": "prequel", "note": "Star Wars: The Clone Wars -> Star Wars Rebels" },
+        { "from": "tv:60554", "to": "tv:114461", "relation": "sequel", "inverse": "prequel", "note": "Star Wars Rebels -> Ahsoka" },
+        { "from": "tv:83867", "to": "movie:330459", "relation": "continuation_movie", "inverse": "prequel", "note": "Andor -> Rogue One: A Star Wars Story" }
+      ]
+    },
+    {
+      "name": "DC TV & Film",
+      "links": [
+        { "from": "movie:414906", "to": "tv:194764", "relation": "spinoff", "inverse": "original", "note": "The Batman -> The Penguin" },
+        { "from": "movie:436969", "to": "tv:110492", "relation": "spinoff", "inverse": "original", "note": "The Suicide Squad -> Peacemaker" }
+      ]
+    },
+    {
+      "name": "Cobra Kai & Karate Kid",
+      "links": [
+        { "from": "movie:1885", "to": "tv:77169", "relation": "sequel", "inverse": "original", "note": "The Karate Kid (1984) -> Cobra Kai" },
+        { "from": "tv:77169", "to": "movie:1011477", "relation": "continuation_movie", "inverse": "original", "note": "Cobra Kai -> Karate Kid: Legends" }
+      ]
+    },
+    {
+      "name": "Baki",
+      "links": [
+        { "from": "tv:56425", "to": "tv:80623", "relation": "sequel", "inverse": "prequel", "note": "Baki the Grappler -> BAKI" },
+        { "from": "tv:80623", "to": "tv:129600", "relation": "sequel", "inverse": "prequel", "note": "BAKI -> Baki Hanma" },
+        { "from": "tv:129600", "to": "tv:300054", "relation": "sequel", "inverse": "prequel", "note": "Baki Hanma -> BAKI-DOU: The Invincible Samurai" }
+      ]
+    },
+    {
+      "name": "Anime Sequels & Movies",
+      "links": [
+        { "from": "tv:46261", "to": "tv:248947", "relation": "sequel", "inverse": "prequel", "note": "Fairy Tail -> FAIRY TAIL 100 YEARS QUEST" },
+        { "from": "tv:71024", "to": "tv:123548", "relation": "sequel", "inverse": "prequel", "note": "Castlevania -> Castlevania: Nocturne" },
+        { "from": "tv:60863", "to": "movie:1012201", "relation": "continuation_movie", "inverse": "original", "note": "Haikyu!! -> The Dumpster Battle" },
+        { "from": "tv:64196", "to": "movie:1014505", "relation": "continuation_movie", "inverse": "original", "note": "Overlord -> The Sacred Kingdom" },
+        { "from": "tv:131041", "to": "movie:1104844", "relation": "spinoff", "inverse": "original", "note": "BLUE LOCK -> EPISODE NAGI" },
+        { "from": "tv:65844", "to": "movie:532067", "relation": "continuation_movie", "inverse": "original", "note": "KONOSUBA -> Legend of Crimson" },
+        { "from": "tv:65844", "to": "tv:203040", "relation": "spinoff", "inverse": "original", "note": "KONOSUBA -> An Explosion on This Wonderful World!" },
+        { "from": "tv:82684", "to": "movie:876792", "relation": "related_movie", "inverse": "original", "note": "That Time I Got Reincarnated as a Slime -> Scarlet Bond" },
+        { "from": "tv:82684", "to": "movie:1363974", "relation": "related_movie", "inverse": "original", "note": "That Time I Got Reincarnated as a Slime -> Tears of the Azure Sea" },
+        { "from": "tv:73223", "to": "movie:812225", "relation": "related_movie", "inverse": "original", "note": "Black Clover -> Sword of the Wizard King" },
+        { "from": "tv:45782", "to": "movie:413594", "relation": "continuation_movie", "inverse": "original", "note": "Sword Art Online -> Ordinal Scale" },
+        { "from": "tv:45782", "to": "tv:78204", "relation": "spinoff", "inverse": "original", "note": "Sword Art Online -> Alternative: Gun Gale Online" },
+        { "from": "tv:45782", "to": "movie:761898", "relation": "related_movie", "inverse": "original", "note": "Sword Art Online -> Progressive: Aria of a Starless Night" },
+        { "from": "tv:45782", "to": "movie:893712", "relation": "related_movie", "inverse": "original", "note": "Sword Art Online -> Progressive: Scherzo of Deep Night" },
+        { "from": "tv:65942", "to": "movie:532321", "relation": "special_movie", "inverse": "original", "note": "Re:ZERO -> Memory Snow" },
+        { "from": "tv:65942", "to": "movie:566451", "relation": "special_movie", "inverse": "original", "note": "Re:ZERO -> The Frozen Bond" },
+        { "from": "tv:65931", "to": "movie:483455", "relation": "related_movie", "inverse": "original", "note": "Bungo Stray Dogs -> Dead Apple" },
+        { "from": "tv:890", "to": "movie:18491", "relation": "continuation_movie", "inverse": "original", "note": "Neon Genesis Evangelion -> The End of Evangelion" },
+        { "from": "tv:42509", "to": "tv:78102", "relation": "sequel", "inverse": "original", "note": "Steins;Gate -> Steins;Gate 0" },
+        { "from": "tv:37863", "to": "tv:31911", "relation": "remake", "inverse": "original", "note": "Fullmetal Alchemist (2003) -> Brotherhood" },
+        { "from": "tv:45952", "to": "tv:46298", "relation": "remake", "inverse": "original", "note": "Hunter x Hunter (1999) -> Hunter x Hunter (2011)" },
+        { "from": "tv:28136", "to": "tv:210879", "relation": "remake", "inverse": "original", "note": "Rurouni Kenshin (1996) -> Rurouni Kenshin (2023)" },
+        { "from": "tv:35610", "to": "tv:103254", "relation": "sequel", "inverse": "original", "note": "InuYasha -> Yashahime: Princess Half-Demon" }
+      ]
+    },
+    {
+      "name": "Prestige Drama & Action Spin-offs",
+      "links": [
+        { "from": "tv:63333", "to": "movie:948713", "relation": "continuation_movie", "inverse": "original", "note": "The Last Kingdom -> Seven Kings Must Die" },
+        { "from": "tv:71912", "to": "tv:106541", "relation": "prequel", "inverse": "original", "note": "The Witcher -> Blood Origin" },
+        { "from": "tv:71912", "to": "movie:666243", "relation": "prequel", "inverse": "original", "note": "The Witcher -> Nightmare of the Wolf" },
+        { "from": "tv:71912", "to": "movie:1203329", "relation": "related_movie", "inverse": "original", "note": "The Witcher -> Sirens of the Deep" },
+        { "from": "tv:44217", "to": "tv:116135", "relation": "sequel", "inverse": "prequel", "note": "Vikings -> Vikings: Valhalla" },
+        { "from": "tv:91239", "to": "tv:196454", "relation": "prequel", "inverse": "original", "note": "Bridgerton -> Queen Charlotte" },
+        { "from": "tv:63351", "to": "tv:80968", "relation": "spinoff", "inverse": "original", "note": "Narcos -> Narcos: Mexico" },
+        { "from": "tv:54650", "to": "tv:97890", "relation": "sequel", "inverse": "original", "note": "Power -> Power Book II: Ghost" },
+        { "from": "tv:54650", "to": "tv:124394", "relation": "prequel", "inverse": "original", "note": "Power -> Power Book III: Raising Kanan" },
+        { "from": "tv:54650", "to": "tv:119845", "relation": "spinoff", "inverse": "original", "note": "Power -> Power Book IV: Force" },
+        { "from": "tv:18165", "to": "tv:46896", "relation": "spinoff", "inverse": "original", "note": "The Vampire Diaries -> The Originals" },
+        { "from": "tv:46896", "to": "tv:79460", "relation": "spinoff", "inverse": "original", "note": "The Originals -> Legacies" },
+        { "from": "tv:18165", "to": "tv:79460", "relation": "spinoff", "inverse": "original", "note": "The Vampire Diaries -> Legacies" },
+        { "from": "tv:75219", "to": "tv:89393", "relation": "spinoff", "inverse": "original", "note": "9-1-1 -> 9-1-1: Lone Star" },
+        { "from": "tv:75219", "to": "tv:284838", "relation": "spinoff", "inverse": "original", "note": "9-1-1 -> 9-1-1: Nashville" },
+        { "from": "tv:1416", "to": "tv:76773", "relation": "spinoff", "inverse": "original", "note": "Grey's Anatomy -> Station 19" },
+        { "from": "tv:1416", "to": "tv:3172", "relation": "spinoff", "inverse": "original", "note": "Grey's Anatomy -> Private Practice" },
+        { "from": "tv:95", "to": "tv:2426", "relation": "spinoff", "inverse": "original", "note": "Buffy the Vampire Slayer -> Angel" }
+      ]
+    },
+    {
+      "name": "Animation & Sitcom Classics",
+      "links": [
+        { "from": "tv:456", "to": "movie:35", "relation": "related_movie", "inverse": "original", "note": "The Simpsons -> The Simpsons Movie" },
+        { "from": "tv:32726", "to": "movie:504827", "relation": "related_movie", "inverse": "original", "note": "Bob's Burgers -> The Bob's Burgers Movie" },
+        { "from": "tv:2190", "to": "movie:9473", "relation": "related_movie", "inverse": "original", "note": "South Park -> Bigger, Longer & Uncut" },
+        { "from": "tv:60625", "to": "tv:202282", "relation": "spinoff", "inverse": "original", "note": "Rick and Morty -> Rick and Morty: The Anime" },
+        { "from": "tv:1877", "to": "movie:71689", "relation": "special_movie", "inverse": "original", "note": "Phineas and Ferb -> Across the 2nd Dimension" },
+        { "from": "tv:1877", "to": "movie:594328", "relation": "special_movie", "inverse": "original", "note": "Phineas and Ferb -> Candace Against the Universe" },
+        { "from": "tv:94954", "to": "tv:289892", "relation": "spinoff", "inverse": "spinoff", "note": "Hazbin Hotel <-> Helluva Boss" },
+        { "from": "tv:4313", "to": "tv:63623", "relation": "revival", "inverse": "original", "note": "Full House -> Fuller House" },
+        { "from": "tv:4602", "to": "tv:72027", "relation": "revival", "inverse": "original", "note": "That's So Raven -> Raven's Home" },
+        { "from": "tv:52", "to": "tv:135959", "relation": "revival", "inverse": "original", "note": "That '70s Show -> That '90s Show" },
+        { "from": "tv:141", "to": "tv:3452", "relation": "spinoff", "inverse": "original", "note": "Cheers -> Frasier (1993)" },
+        { "from": "tv:3452", "to": "tv:195241", "relation": "revival", "inverse": "original", "note": "Frasier (1993) -> Frasier (2023)" },
+        { "from": "tv:1100", "to": "tv:124010", "relation": "spinoff", "inverse": "original", "note": "How I Met Your Mother -> How I Met Your Father" },
+        { "from": "tv:1668", "to": "tv:1466", "relation": "spinoff", "inverse": "original", "note": "Friends -> Joey" }
+      ]
+    }
+  ]
+}

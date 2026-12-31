@@ -14,6 +14,8 @@ import type * as appUpdates from "../appUpdates.js";
 import type * as auth from "../auth.js";
 import type * as confirmedReleaseValidator from "../confirmedReleaseValidator.js";
 import type * as crons from "../crons.js";
+import type * as franchiseValidators from "../franchiseValidators.js";
+import type * as franchises from "../franchises.js";
 import type * as http from "../http.js";
 import type * as lib_accessPolicy from "../lib/accessPolicy.js";
 import type * as lib_approvedFunctions from "../lib/approvedFunctions.js";
@@ -54,6 +56,8 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   confirmedReleaseValidator: typeof confirmedReleaseValidator;
   crons: typeof crons;
+  franchiseValidators: typeof franchiseValidators;
+  franchises: typeof franchises;
   http: typeof http;
   "lib/accessPolicy": typeof lib_accessPolicy;
   "lib/approvedFunctions": typeof lib_approvedFunctions;

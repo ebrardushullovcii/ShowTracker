@@ -4,10 +4,12 @@ import type { NormalizedShow } from "../api/types";
 import {
   candidateKey,
   createForYouSession,
+  FRANCHISE_PER_ROUND,
   pickSeeds,
   type ForYouFetchers,
   type ForYouSessionOptions,
   type ForYouTab,
+  type FranchiseMatch,
   type SeedFetch,
   type SourceCandidate,
 } from "./session";
@@ -452,4 +454,134 @@ test("a title ranked for the caller is not offered again as a pick", async () =>
   const { items } = await session.scoreTitles([shared]);
   assert.equal(items[0].show.tmdbId, 500);
   assert.deepEqual(titles((await session.nextRound()).items), ["tv 100"]);
+});
+
+const match = (candidate: SourceCandidate, sourceKey = "tv:1", patch: Partial<FranchiseMatch> = {}): FranchiseMatch => ({
+  candidate,
+  sourceKey,
+  title: `Seed ${sourceKey}`,
+  relation: "revival",
+  rested: true,
+  ...patch,
+});
+const manyListed = (count: number) => ({ lists: { "tv:1": Array.from({ length: 20 }, (_, i) => title("tv", 1000 + i)), ...Object.fromEntries(
+  Array.from({ length: count }, (_, s) => [`tv:${s + 2}`, Array.from({ length: 20 }, (_, i) => title("tv", 2000 + s * 20 + i))])) } });
+const isFranchise = (entry: { reason: { kind: string } | null }) => entry.reason?.kind === "franchise";
+
+test("a franchise title joins the picks with its real reason, two to a round however long the backlog", async () => {
+  const world = manyListed(11);
+  const profile = profileOf(Array.from({ length: 12 }, (_, i) => seed(`tv:${i + 1}`)));
+  const franchise = Array.from({ length: 15 }, (_, i) => match(title("tv", 100 + i, { voteCount: 20, voteAverage: 6 }), `tv:${(i % 12) + 1}`));
+  const session = start(profile, world, { franchise });
+  const first = await session.nextRound();
+  assert.equal(first.items.length, 30);
+  assert.equal(first.items.filter(isFranchise).length, FRANCHISE_PER_ROUND);
+  assert.deepEqual(first.items.find(isFranchise)?.reason, { kind: "franchise", title: "Seed tv:1", relation: "revival" });
+  const second = await session.nextRound();
+  assert.equal(second.items.filter(isFranchise).length, FRANCHISE_PER_ROUND);
+  const keys = [...first.items, ...second.items].map((entry) => entry.key);
+  assert.equal(new Set(keys).size, keys.length);
+});
+
+test("franchise titles keep to the tab, the library, and what was passed over or just on the page", async () => {
+  const profile = profileOf([seed("tv:1")]);
+  const show = title("tv", 100);
+  const movie = title("movie", 200);
+  const anime = title("anime-tv", 300);
+  const franchise = [match(show), match(movie), match(anime)];
+  const only = async (options: Parameters<typeof start>[2]) => titles((await start(profile, {}, { franchise, ...options }).nextRound()).items);
+  assert.deepEqual(await only({ tab: "tv" }), ["tv 100"]);
+  assert.deepEqual(await only({ tab: "movie" }), ["movie 200"]);
+  assert.deepEqual(await only({ tab: "anime" }), ["anime-tv 300"]);
+  assert.deepEqual(await only({ tab: "tv", isTracked: (item) => item.tmdbId === 100 }), []);
+
+  const two = [match(show), match(title("tv", 101))];
+  const order = async (options: Parameters<typeof start>[2]) => titles((await start(profile, {}, { franchise: two, ...options }).nextRound()).items);
+  assert.deepEqual(await order({}), ["tv 100", "tv 101"]);
+  assert.deepEqual(await order({ passed: new Map([["tmdb:tv:100", 0.6]]) }), ["tv 101", "tv 100"]);
+  assert.deepEqual(await order({ held: new Set(["tmdb:tv:100"]) }), ["tv 101", "tv 100"]);
+});
+
+test("a scored title gets its franchise reason instead of a co-watched one, and is judged even when nobody could be asked", async () => {
+  const revival = title("tv", 100, { year: 2027, voteCount: 0, voteAverage: 0 });
+  const profile = profileOf([seed("tv:1", 0.5), seed("tv:2", 3)]);
+  const world: World = { lists: { "tv:100": [title("tv", 2)] } };
+  const plain = await start(profile, world).scoreTitles([revival]);
+  assert.deepEqual(plain.items[0].reason, { kind: "seed", title: "Seed tv:2", relation: "watched" });
+  const known = await start(profile, world, { franchise: [match(revival)] }).scoreTitles([revival]);
+  assert.deepEqual(known.items[0].reason, { kind: "franchise", title: "Seed tv:1", relation: "revival" });
+  assert.ok(known.items[0].score > plain.items[0].score);
+
+  const offline = await start(profile, { lists: { "tv:100": new Error("down") } }, { franchise: [match(revival)] }).scoreTitles([revival]);
+  assert.deepEqual([offline.failed, offline.items.length], [[], 1]);
+  assert.ok(offline.items[0].score > 0.09);
+});
+
+test("franchise titles alone can be taken without a request, by what is wanted; one seen lately keeps only its reason", async () => {
+  const calls: string[] = [];
+  const upcoming = title("movie", 100, { year: 2027 });
+  const seen = title("movie", 101, { year: 2027 });
+  const session = start(profileOf([seed("tv:1")]), {}, {
+    calls,
+    franchise: [match(title("tv", 102)), match(seen, "tv:1", { rested: false }), match(upcoming)],
+  });
+  const wanted = (show: NormalizedShow, bucket: string) => bucket === "movie" && show.firstAired! > "2026-12-22";
+  assert.deepEqual(titles(session.take(3, { wanted, franchiseOnly: true })), ["movie 100"]);
+  assert.deepEqual(session.take(3, { wanted, franchiseOnly: true }), []);
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await session.scoreTitles([seen])).items[0].reason, { kind: "franchise", title: "Seed tv:1", relation: "revival" });
+});
+
+const animeSeed = (anilistId: number, tmdbId: number, weight = 1, patch: Partial<TasteSeed> = {}) => seed(`anime:${anilistId}`, weight, { tmdbId, ...patch });
+
+test("anime tracked with the anime provider speaks for its franchise with its own weight and news", async () => {
+  const film = title("movie", 100);
+  const scoreWith = async (parent: TasteSeed, options = {}) => {
+    const session = start(profileOf([parent, seed("tv:9"), seed("tv:10"), seed("tv:11")]), {}, { franchise: [match(film, "tv:50", { title: "Chainsaw Man" })], ...options });
+    return (await session.scoreTitles([film])).items[0];
+  };
+  const [light, heavy] = [await scoreWith(animeSeed(7, 50, 0.5)), await scoreWith(animeSeed(7, 50, 6))];
+  assert.ok(heavy.score > light.score);
+  assert.equal(heavy.sources, 1);
+  assert.deepEqual(heavy.reason, { kind: "franchise", title: "Chainsaw Man", relation: "revival" });
+  const told = await scoreWith(animeSeed(7, 50, 0.5), { news: new Set(["anime:7"]) });
+  assert.deepEqual([light.news, told.news], [false, true]);
+  assert.ok(told.score > light.score);
+
+  const session = start(profileOf([animeSeed(7, 50), seed("tv:9")]), {}, { franchise: [match(film, "tv:50"), match(title("tv", 101), "tv:9")], news: new Set(["anime:7"]) });
+  assert.deepEqual(titles(session.take(5, { newsOnly: true })), ["movie 100"]);
+});
+
+test("a parent dropped or removed while the page is open stops speaking, whatever the relation", () => {
+  const franchise = [
+    match(title("tv", 100), "tv:1"),
+    match(title("movie", 101), "tv:50", { relation: "continuation_movie" }),
+    match(title("tv", 102), "tv:3", { relation: "spinoff" }),
+    // In the library, but past what the client was sent. It never was a seed.
+    match(title("tv", 103), "tv:999", { relation: "original" }),
+  ];
+  const [one, anime, three] = [seed("tv:1"), animeSeed(7, 50), seed("tv:3")];
+  const left = (next: TasteProfile) => {
+    const session = start(profileOf([one, anime, three]), {}, { franchise });
+    session.learn(next);
+    return [...session.rescore(franchise.map(({ candidate }) => candidateKey(candidate.show)))].filter(([, item]) => item.score > 0).map(([key]) => key);
+  };
+  assert.deepEqual(left(profileOf([one, anime, three])), ["tmdb:tv:100", "tmdb:movie:101", "tmdb:tv:102", "tmdb:tv:103"]);
+  assert.deepEqual(left(profileOf([one, three])), ["tmdb:tv:100", "tmdb:tv:102", "tmdb:tv:103"]);
+  assert.deepEqual(left(profileOf([anime, three], [one])), ["tmdb:movie:101", "tmdb:tv:102", "tmdb:tv:103"]);
+  assert.deepEqual(left(profileOf([one, three], [anime])), ["tmdb:tv:100", "tmdb:tv:102", "tmdb:tv:103"]);
+  // Dropped, and still among the favorites.
+  assert.deepEqual(left(profileOf([{ ...one, relation: "favorite", dropped: true }, anime, three])), ["tmdb:movie:101", "tmdb:tv:102", "tmdb:tv:103"]);
+
+  const session = start(profileOf([one, three]), {}, { franchise: [franchise[0]] });
+  session.learn(profileOf([three]));
+  assert.deepEqual(session.take(5), []);
+  session.learn(profileOf([one, three]));
+  assert.deepEqual(titles(session.take(5)), ["tv 100"]);
+});
+
+test("a film and a dropped anime series that share a number are not mixed up", () => {
+  const franchise = [match(title("movie", 100), "movie:50")];
+  const session = start(profileOf([seed("movie:50"), seed("tv:9")], [animeSeed(7, 50)]), {}, { franchise });
+  assert.deepEqual(titles(session.take(5)), ["movie 100"]);
 });

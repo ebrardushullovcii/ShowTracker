@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Link } from "expo-router";
 import { HeroDetailsButton, HeroSection } from "@/components/HeroSection";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
+import { franchiseReason } from "@/lib/recommendations/franchise";
 import { spotlight } from "@/lib/recommendations/spotlight";
 import { trackedKey, useForYou } from "@/hooks/use-for-you";
 import { LOOKED_AT } from "@/hooks/use-passed-titles";
@@ -63,6 +64,10 @@ function describeReason(reason: ForYouReason | null) {
   if (!reason) return null;
   if (reason.kind === "trending") {
     return { caption: "Trending now", label: "Trending now and close to your taste" };
+  }
+  if (reason.kind === "franchise") {
+    const text = franchiseReason(reason.relation, reason.title);
+    return { caption: text, label: text };
   }
   const because =
     reason.relation === "favorite"
@@ -294,7 +299,7 @@ export function RecommendationsScreen() {
                     <HeroSection
                       imageUrl={heroItem.show.backdropUrl}
                       eyebrow={eyebrow}
-                      eyebrowHighlight={heroItem.reason?.kind === "seed" ? heroItem.reason.title : undefined}
+                      eyebrowHighlight={heroItem.reason && heroItem.reason.kind !== "trending" ? heroItem.reason.title : undefined}
                       title={heroItem.show.title}
                       subtitle={heroItem.show.overview ?? undefined}
                       mobileHeight={254}

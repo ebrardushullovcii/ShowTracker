@@ -765,3 +765,63 @@ test("anime discovery only calls dedicated lists and checks details before conta
   }, undefined, ["tv"]), undefined);
   assert.deepEqual(urls.map((url) => url.pathname), ["/3/tv/100", "/3/tv/100"]);
 });
+
+const asFranchise = (item: ForYouItem, title: string, relation: "revival" | "continuation_movie"): ForYouItem => ({
+  ...item,
+  reason: { kind: "franchise", title, relation },
+});
+
+test("a film still to come of something they watch takes a pick's turn in Upcoming, with its reason and no engine round", async () => {
+  const titles = Array.from({ length: 60 }, (_, index) => fresh(index + 1));
+  const ranker = rankerOf(Object.fromEntries(titles.map((entry) => [entry.show.tmdbId!, 0.5])));
+  let rounds = 0;
+  ranker.nextRound = async () => {
+    rounds += 1;
+    return { items: [], failedSources: 0, animeRateLimited: false, done: true };
+  };
+  const backlog = [200, 201, 202, 203].map((id) => asFranchise(scored(fresh(id), 0.5), "Peaky Blinders", "continuation_movie"));
+  const asked: unknown[] = [];
+  ranker.take = (_limit, options) => {
+    if (!options?.franchiseOnly) return [];
+    asked.push(options.wanted?.(out(9).show, "movie"), options.wanted?.(fresh(9).show, "movie"), options.wanted?.(fresh(9, "tv").show, "tv"));
+    return backlog.splice(0, 2);
+  };
+  const source = createPersonalTrailerSource({ scope: "upcoming", types: ["movie"], fresh: onePage(titles), ranker, tracked: none });
+  const first = (await source.loadPage(1)).items;
+  assert.deepEqual(first.flatMap((item, index) => (item.show.tmdbId! >= 200 ? [index] : [])), [2, 5]);
+  assert.deepEqual(first[2].reason, { title: "Peaky Blinders", relation: "continuation_movie" });
+  assert.deepEqual(asked, [false, true, false]);
+  assert.equal(rounds, 0);
+
+  // The rest of the backlog waits for another thirty trailers.
+  const later: number[] = [];
+  for (let page = 2; later.length < 30; page += 1) later.push(...(await source.loadPage(page)).items.map((item) => item.show.tmdbId!));
+  assert.ok(later.findIndex((id) => id >= 200) >= 24);
+  assert.equal(later.filter((id) => id >= 200).length <= 2, true);
+});
+
+test("Out now shows a franchise pick with its reason, but not for a title already on the watchlist", async () => {
+  const revival = asFranchise(scored(out(100), 1), "Regular Show", "revival");
+  const listed = out(1);
+  const ranker = rankerOf({ 1: 0.5 }, [[revival]]);
+  const score = ranker.scoreTitles;
+  ranker.scoreTitles = async (candidates) => {
+    const { items, failed } = await score(candidates);
+    return { items: items.map((item) => asFranchise(item, "Regular Show", "revival")), failed };
+  };
+  const source = createPersonalTrailerSource({
+    scope: "out",
+    fresh: onePage([listed]),
+    ranker,
+    tracked: new Map<string, TrackedTitleState>([["movie:1", "watchlist"]]),
+  });
+  const shown = [];
+  for (let page = 1, more = true; more && page < 10; page += 1) {
+    const result = await source.loadPage(page);
+    shown.push(...result.items);
+    more = result.hasMore;
+  }
+  const reasons = new Map(shown.map((item) => [item.show.tmdbId, item.reason]));
+  assert.deepEqual(reasons.get(100), { title: "Regular Show", relation: "revival" });
+  assert.equal(reasons.has(1) && reasons.get(1) === undefined, true);
+});

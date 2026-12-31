@@ -1,23 +1,18 @@
 import { getAniListRecommendations } from "../api/anilist";
+import { getTmdbCollection } from "../api/collections";
 import {
   getTmdbAcclaimedCandidates,
   getTmdbSeedRecommendations,
   getTmdbTrendingCandidates,
   type TmdbCandidate,
-  type TmdbCandidateSignals,
 } from "../api/tmdb";
-import { anilistGenreKeys, ANIMATION, tmdbGenreKeys } from "./genres";
+import { anilistGenreKeys, ANIMATION, isJapaneseAnimation, tmdbGenreKeys } from "./genres";
 import type { ForYouFetchers, SourceCandidate } from "./session";
 
 const ANIME_REQUEST_TIMEOUT_MS = 12_000;
 const ANIME_PAGE_SIZE = 10;
-
-// Anime as viewers mean it: Japanese animation. Western cartoons and
-// animation from elsewhere stay with TV.
-function japaneseAnimation(signals: TmdbCandidateSignals) {
-  if (!signals.genreIds.includes(16)) return false;
-  return signals.originalLanguage ? signals.originalLanguage === "ja" : Boolean(signals.originCountry?.includes("JP"));
-}
+/** The rest of a film's series is an addition. A page does not wait long for it. */
+const SERIES_TIMEOUT_MS = 4_000;
 
 export function fromTmdb({ show, signals }: TmdbCandidate): SourceCandidate {
   return {
@@ -26,14 +21,19 @@ export function fromTmdb({ show, signals }: TmdbCandidate): SourceCandidate {
       genres: tmdbGenreKeys(signals.genreIds),
       voteAverage: signals.voteAverage,
       voteCount: signals.voteCount,
-      japaneseAnimation: japaneseAnimation(signals),
+      japaneseAnimation: isJapaneseAnimation(signals),
     },
   };
 }
 
-// The anime provider can hang without failing. Give up so the rest of the
-// page is not held back by it.
-async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, parent: AbortSignal | undefined, label: string) {
+// A provider can hang without failing. Give up so the rest of the page is not
+// held back by it.
+async function withTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  parent: AbortSignal | undefined,
+  label: string,
+  timeoutMs = ANIME_REQUEST_TIMEOUT_MS
+) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   parent?.addEventListener("abort", abort, { once: true });
@@ -44,8 +44,8 @@ async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, parent: 
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort();
-          reject(new Error(`${label} timed out after ${ANIME_REQUEST_TIMEOUT_MS}ms`));
-        }, ANIME_REQUEST_TIMEOUT_MS);
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -88,12 +88,22 @@ export const forYouFetchers: ForYouFetchers = {
             genres: tmdbGenreKeys(result.seed.genreIds),
             voteAverage: result.seed.voteAverage,
             voteCount: result.seed.voteCount,
-            japaneseAnimation: seed.mediaType === "tv" && japaneseAnimation(result.seed),
+            japaneseAnimation: seed.mediaType === "tv" && isJapaneseAnimation(result.seed),
           }
         : null,
+      collectionId: result.seed?.collectionId,
       candidates: result.candidates.map(fromTmdb),
       hasMore: page < result.totalPages,
     };
+  },
+  async movieSeries(collectionId, signal) {
+    const movies = await withTimeout(
+      (timeoutSignal) => getTmdbCollection(collectionId, timeoutSignal),
+      signal,
+      "Movie series",
+      SERIES_TIMEOUT_MS
+    );
+    return movies.map(fromTmdb);
   },
   async trending(mediaType, signal) {
     return (await getTmdbTrendingCandidates(mediaType, { signal })).map(fromTmdb);

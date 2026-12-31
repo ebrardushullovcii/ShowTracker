@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
 import { confirmedReleaseFields } from "./confirmedReleaseValidator";
+import { franchiseLinkFields } from "./franchiseValidators";
 import { sharedGameFields } from "./shareValidators";
 import { checklistGap, listingReceipt, listingWindow } from "./episodeListingValidators";
 
@@ -130,6 +131,12 @@ export default defineSchema({
     passed: v.string(),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
+  // Verified franchise relations, one row per source title, written by
+  // scripts/franchise-relations.mjs.
+  franchiseLinks: defineTable({
+    ...franchiseLinkFields,
+    updatedAt: v.number(),
+  }).index("by_sourceKey", ["sourceKey"]),
   userSocial: defineTable({
     userId: v.id("users"),
     followingCount: v.optional(v.number()),

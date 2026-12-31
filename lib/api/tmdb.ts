@@ -678,7 +678,7 @@ export type TmdbCandidate = {
 
 export type TmdbSeedRecommendations = {
   // Only the first page carries the seed itself.
-  seed: (TmdbCandidateSignals & { title: string; year?: number }) | null;
+  seed: (TmdbCandidateSignals & { title: string; year?: number; collectionId?: number }) | null;
   candidates: TmdbCandidate[];
   totalPages: number;
 };
@@ -724,6 +724,7 @@ export async function getTmdbSeedRecommendations(
         popularity?: number;
         original_language?: string;
         origin_country?: string[];
+        belongs_to_collection?: { id: number } | null;
         recommendations?: TmdbSearchResult;
       }
     >(`/${mediaType}/${id}`, { append_to_response: "recommendations" }, options);
@@ -738,6 +739,7 @@ export async function getTmdbSeedRecommendations(
         popularity: details.popularity ?? 0,
         originalLanguage: details.original_language,
         originCountry: details.origin_country,
+        collectionId: details.belongs_to_collection?.id,
       },
       candidates: toTmdbCandidates(details.recommendations?.results, mediaType),
       totalPages: details.recommendations?.total_pages ?? 1,
