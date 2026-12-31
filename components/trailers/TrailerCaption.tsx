@@ -1,11 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
+import { franchiseReason, isFranchiseRelation } from "@/lib/recommendations/franchise";
 import { trailerBucket } from "@/lib/trailers/filter";
 import { releaseLabel } from "@/lib/trailers/layout";
 import type { TrailerFeedItem, TrailerReason, TrailerReturn } from "@/lib/trailers/types";
 
 function reasonText({ title, relation }: TrailerReason) {
+  if (isFranchiseRelation(relation)) return franchiseReason(relation, title);
   if (relation === "favorite") return `Because ${title} is a favorite`;
   if (relation === "planned") return `Because ${title} is on your list`;
   if (relation === "liked") return `Because you liked ${title}`;

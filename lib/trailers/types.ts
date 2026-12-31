@@ -1,4 +1,5 @@
 import type { NormalizedShow } from "../api/types";
+import type { FranchiseRelation } from "../recommendations/franchise";
 
 export type TrailerVideo = {
   /** YouTube video id. */
@@ -17,7 +18,7 @@ export type TrailerArt = {
 };
 
 /** Why a title is in this viewer's feed. */
-export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" | "liked" };
+export type TrailerReason = { title: string; relation: "favorite" | "watched" | "planned" | "liked" | FranchiseRelation };
 
 /** The two feeds: what is still to come, and everything that can be watched today. */
 export type TrailerScope = "upcoming" | "out";

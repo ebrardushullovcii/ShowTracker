@@ -24,10 +24,8 @@ import {
 } from "react";
 import {
   AppState,
-  Image,
   Platform,
   Pressable,
-  ScrollView,
   Text,
   View,
   useWindowDimensions,
@@ -69,6 +67,7 @@ import {
   ContinueTrackingRail,
   type ContinueTrackingRailItem,
 } from "@/components/ContinueTrackingRail";
+import { RelatedHeading, RelatedPosterCard, RelatedRail, RelatedTitlesSection } from "@/components/RelatedTitlesSection";
 import { AddToListModal } from "@/components/AddToListModal";
 import { ShowDetailsTabs } from "@/components/ShowDetailsTabs";
 import {
@@ -110,10 +109,10 @@ import type {
   NormalizedSeason,
   NormalizedShow,
 } from "@/lib/api/types";
+import type { RelationTone } from "@/lib/recommendations/franchise";
 import type { UserTrackingStatus } from "@/lib/filters/tracking-filters";
 import { createShowRouteId, parseShowRouteId } from "@/lib/show-route";
 import { findPreviousUnwatchedEpisodes, loadSeasonKeysTogether } from "@/lib/show-seasons";
-import { toHttpsImageUrl } from "@/lib/image-url";
 import { isTrackingStatusSelectionUnchanged } from "@/lib/watching-with-others";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -560,6 +559,7 @@ function formatRelationTypeLabel(relationType?: string | null) {
     return null;
   }
   return relationType
+    .toLowerCase()
     .replace(/_/g, " ")
     .replace(/\b\w/g, (letter: string) => letter.toUpperCase());
 }
@@ -635,6 +635,12 @@ function getRelatedTimelineBucket(entry: RelatedAnimeEntry) {
     return 4;
   }
   return 3;
+}
+
+function relatedAnimeTone(entry: RelatedAnimeEntry): RelationTone {
+  const relationType = normalizeRelationType(entry.relationType);
+  if (relationType && SEQUEL_RELATION_TYPES.has(relationType)) return "revival";
+  return relationType && PREQUEL_RELATION_TYPES.has(relationType) ? "neutral" : "spinoff";
 }
 
 function isMainlineRelatedEntry(entry: RelatedAnimeEntry) {
@@ -922,7 +928,6 @@ export function ShowDetailScreen() {
   /** Adding an anime looks up its other seasons itself. */
   const isAddingAnimeRef = useRef(false);
   const [apiRelatedAnime, setApiRelatedAnime] = useState<AniListRelatedShow[]>([]);
-  const [isLoadingRelatedAnime, setIsLoadingRelatedAnime] = useState(false);
 
   const resetLocalTrackingProgress = useCallback(() => {
     seasonLoadGenerationRef.current += 1;
@@ -1562,12 +1567,10 @@ export function ShowDetailScreen() {
   useEffect(() => {
     if (typeof relatedAnimeLookupId !== "number") {
       setApiRelatedAnime([]);
-      setIsLoadingRelatedAnime(false);
       return;
     }
 
     let isCancelled = false;
-    setIsLoadingRelatedAnime(true);
 
     void getAniListAnimeRelations(relatedAnimeLookupId)
       .then((graph) => {
@@ -1578,11 +1581,6 @@ export function ShowDetailScreen() {
         if (isCancelled) return;
         console.warn("Failed to load related anime", relationError);
         setApiRelatedAnime([]);
-      })
-      .finally(() => {
-        if (!isCancelled) {
-          setIsLoadingRelatedAnime(false);
-        }
       });
 
     return () => {
@@ -4879,156 +4877,6 @@ export function ShowDetailScreen() {
             </View>
           )}
 
-          {/* Related Anime */}
-          {show.mediaType === "anime" && (relatedAnime.length > 0 || isLoadingRelatedAnime) && (
-            <View className="mb-6 rounded-xl border-2 border-border-default bg-bg-surface p-4">
-              <View className="mb-3 flex-row items-center justify-between">
-                <Text
-                  className="text-lg text-text-primary"
-                  style={{ fontFamily: "Manrope_800ExtraBold", letterSpacing: -0.4 }}
-                >
-                  Related Anime
-                </Text>
-                <View className="flex-row items-center gap-2">
-                  <View className="items-end gap-1.5">
-                    <Text className="text-xs text-text-secondary">
-                      {relatedAnime.length} linked
-                    </Text>
-                    {Platform.OS === "web" ? (
-                      <View className="flex-row items-center gap-1.5 rounded-full border border-border-default bg-bg-elevated px-2.5 py-1">
-                        <Ionicons name="swap-horizontal" size={12} color="#ef4444" />
-                        <Text className="text-[10px] font-bold uppercase tracking-[1px] text-text-secondary">
-                          Drag or shift-scroll
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  {typeof relationRootAnilistId === "number" ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Refresh related anime"
-                      disabled={isSyncingRelatedAnime}
-                      onPress={handleRefreshRelatedAnime}
-                      className={`h-9 w-9 items-center justify-center rounded-lg border border-border-default bg-bg-elevated ${
-                        isSyncingRelatedAnime ? "opacity-60" : "active:bg-bg-muted"
-                      }`}
-                    >
-                      {isSyncingRelatedAnime ? (
-                        <BrandLoader micro />
-                      ) : (
-                        <Ionicons name="refresh" size={17} color="#ef4444" />
-                      )}
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-
-              {isLoadingRelatedAnime && relatedAnime.length === 0 ? (
-                <View className="items-center py-5">
-                  <BrandLoader compact />
-                  <Text className="mt-2 text-xs text-text-secondary">
-                    Loading franchise links...
-                  </Text>
-                </View>
-              ) : (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator
-                  contentContainerStyle={{ gap: 12, paddingRight: 4 }}
-                  className="pb-2"
-                >
-                  {relatedAnime.map((entry) => {
-                    const routeId = getRelatedAnimeRouteId(entry);
-                    const relationLabel = formatRelationTypeLabel(entry.relationType);
-                    const seasonLabel = formatAnimeSeasonLabel(
-                      entry.animeSeason,
-                      entry.animeSeasonYear
-                    );
-                    const statusLabel = formatTrackingStatus(entry.status);
-                    const yearLabel = entry.firstAired?.slice(0, 4) ?? "TBA";
-                    const posterUrl = toHttpsImageUrl(entry.posterUrl);
-
-                    const cardContent = (
-                      <View className="w-36 gap-2">
-                        <View className="relative h-52 overflow-hidden rounded-lg border-2 border-border-default bg-bg-elevated">
-                          {posterUrl ? (
-                            <Image
-                              source={{ uri: posterUrl }}
-                              className="h-full w-full"
-                              resizeMode="cover"
-                            />
-                          ) : (
-                            <View className="h-full items-center justify-center px-2">
-                              <Text
-                                className="text-center text-xs font-semibold text-text-secondary"
-                                numberOfLines={3}
-                              >
-                                {entry.title}
-                              </Text>
-                            </View>
-                          )}
-                          {entry.isAutoTracked && (
-                            <View className="absolute left-2 top-2 rounded-md border border-primary/40 bg-primary/20 px-1.5 py-0.5">
-                              <Text className="text-[10px] font-black uppercase tracking-wide text-primary">
-                                Auto
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-
-                        <View className="gap-1 px-0.5">
-                          <Text className="text-xs font-semibold text-text-primary" numberOfLines={2}>
-                            {entry.title}
-                          </Text>
-                          <Text className="text-[11px] text-text-secondary" numberOfLines={1}>
-                            {seasonLabel ? `${seasonLabel} · ${yearLabel}` : yearLabel}
-                          </Text>
-                          <View className="flex-row flex-wrap gap-1">
-                            {relationLabel ? (
-                              <Badge label={relationLabel} variant="default" />
-                            ) : null}
-                            {statusLabel ? <Badge label={statusLabel} variant="default" /> : null}
-                          </View>
-                        </View>
-                      </View>
-                    );
-
-                    if (!routeId) {
-                      return (
-                        <View key={buildRelatedAnimeKey(entry)} className="opacity-80">
-                          {cardContent}
-                        </View>
-                      );
-                    }
-
-                    return (
-                      <Link
-                        key={buildRelatedAnimeKey(entry)}
-                        href={{ pathname: "/show/[id]", params: { id: routeId } }}
-                        asChild
-                      >
-                        <Pressable
-                          className="active:opacity-80"
-                          style={({ pressed }) =>
-                            pressed ? { opacity: 0.95, transform: [{ scale: 0.98 }] } : undefined
-                          }
-                        >
-                          {cardContent}
-                        </Pressable>
-                      </Link>
-                    );
-                  })}
-                </ScrollView>
-              )}
-
-              <Text className="mt-3 text-xs text-text-muted">
-                Ordered by franchise chronology (main story first, side stories after). Auto-
-                followed entries show the Auto label. Open any related title to change its
-                watch status.
-              </Text>
-            </View>
-          )}
-
           {show.mediaType !== "movie" && canTrackShow && (railWatchedKeysReady || hasRailInitialized) && (
             <ContinueTrackingRail
               items={continueTrackingRailItems}
@@ -5149,6 +4997,88 @@ export function ShowDetailScreen() {
                 })}
               </View>
             </View>
+          )}
+
+          {/* Related titles close the page, below Seasons. */}
+          {show.mediaType === "anime" && relatedAnime.length > 0 && (
+            <View className="mt-8">
+              <RelatedHeading title="Related Anime" count={relatedAnime.length}>
+                {typeof relationRootAnilistId === "number" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Refresh related anime"
+                    disabled={isSyncingRelatedAnime}
+                    onPress={handleRefreshRelatedAnime}
+                    hitSlop={6}
+                    className="h-8 w-8 items-center justify-center rounded-full active:bg-bg-surface"
+                  >
+                    {isSyncingRelatedAnime ? (
+                      <BrandLoader micro />
+                    ) : (
+                      <Ionicons name="refresh" size={16} color="#a1a1aa" />
+                    )}
+                  </Pressable>
+                ) : null}
+              </RelatedHeading>
+              <RelatedRail bleed={!isDesktop}>
+                {relatedAnime.map((entry) => {
+                  const routeId = getRelatedAnimeRouteId(entry);
+                  const relationLabel = formatRelationTypeLabel(entry.relationType);
+                  const statusLabel = formatTrackingStatus(entry.status);
+                  const card = (
+                    <RelatedPosterCard
+                      title={entry.title}
+                      posterUrl={entry.posterUrl}
+                      meta={
+                        formatAnimeSeasonLabel(entry.animeSeason, entry.animeSeasonYear) ??
+                        entry.firstAired?.slice(0, 4) ??
+                        "TBA"
+                      }
+                      pill={relationLabel ? { label: relationLabel, tone: relatedAnimeTone(entry) } : null}
+                      tracked={entry.isInWatchlist && entry.status !== "dropped"}
+                      corner={
+                        entry.isAutoTracked ? (
+                          <View className="rounded-md bg-bg-base/85 px-1.5 py-0.5">
+                            <Text className="text-[10px] font-title text-red-300">Auto</Text>
+                          </View>
+                        ) : null
+                      }
+                      footer={
+                        statusLabel ? (
+                          <View className="mt-1 self-start rounded-md bg-bg-elevated/90 px-1.5 py-0.5">
+                            <Text className="text-[10px] font-label text-text-secondary" numberOfLines={1}>
+                              {statusLabel}
+                            </Text>
+                          </View>
+                        ) : null
+                      }
+                    />
+                  );
+                  const key = buildRelatedAnimeKey(entry);
+                  if (!routeId) {
+                    return (
+                      <View key={key} className="opacity-80">
+                        {card}
+                      </View>
+                    );
+                  }
+                  return (
+                    <Link key={key} href={{ pathname: "/show/[id]", params: { id: routeId } }} asChild>
+                      <Pressable className="active:opacity-80">{card}</Pressable>
+                    </Link>
+                  );
+                })}
+              </RelatedRail>
+            </View>
+          )}
+          {show.mediaType !== "anime" && typeof show.tmdbId === "number" && (
+            <RelatedTitlesSection
+              key={`${show.mediaType}:${show.tmdbId}`}
+              mediaType={show.mediaType}
+              tmdbId={show.tmdbId}
+              title={show.title}
+              bleed={!isDesktop}
+            />
           )}
           </View>
         </View>

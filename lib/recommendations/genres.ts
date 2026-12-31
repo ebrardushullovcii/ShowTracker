@@ -67,6 +67,13 @@ export function tmdbGenreKeys(ids: readonly number[] | undefined) {
   return [...keys];
 }
 
+// Anime as viewers mean it: Japanese animation. Western cartoons and
+// animation from elsewhere stay with TV.
+export function isJapaneseAnimation(title: { genreIds?: readonly number[]; originalLanguage?: string; originCountry?: readonly string[] }) {
+  if (!title.genreIds?.includes(16)) return false;
+  return title.originalLanguage ? title.originalLanguage === "ja" : Boolean(title.originCountry?.includes("JP"));
+}
+
 export function anilistGenreKeys(names: readonly string[] | undefined) {
   // Everything AniList lists is animation, whatever else it is.
   const keys = new Set<string>([ANIMATION]);
