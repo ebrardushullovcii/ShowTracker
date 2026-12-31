@@ -36,6 +36,7 @@ export function SwipeAway({
   width,
   height,
   closesItself,
+  allowDown = true,
   onLeave,
   onGone,
   onEscape,
@@ -48,6 +49,8 @@ export function SwipeAway({
   height: number;
   /** `onLeave` finishes the closing too, so `onGone` is not called. */
   closesItself: boolean;
+  /** Off where a swipe down already means something else, like the page before. */
+  allowDown?: boolean;
   onLeave: () => void;
   onGone: () => void;
   onEscape: () => void;
@@ -105,14 +108,14 @@ export function SwipeAway({
       width,
     );
     const down = follow(
-      Gesture.Pan().enabled(enabled).activeOffsetY(SWIPE_STARTS).failOffsetX([-16, 16]),
+      Gesture.Pan().enabled(enabled && allowDown).activeOffsetY(SWIPE_STARTS).failOffsetX([-16, 16]),
       "down",
       y,
       // The longer side: the screen may turn upright while the page is on its way out.
       Math.max(width, height),
     );
     return { back, all: Gesture.Race(down, back) };
-  }, [closesItself, enabled, height, leaving, onGone, onLeave, sideways, solid, width, x, y]);
+  }, [allowDown, closesItself, enabled, height, leaving, onGone, onLeave, sideways, solid, width, x, y]);
 
   const cardStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: x.value }, { translateY: y.value }],

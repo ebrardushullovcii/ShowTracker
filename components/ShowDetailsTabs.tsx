@@ -8,13 +8,15 @@ import { SegmentedControl, type SegmentOption } from "@/components/SegmentedCont
 import { BrandLoader } from "@/components/BrandLoader";
 import type { ShowCastMember, ShowCredits, ShowCrewMember } from "@/lib/api/credits";
 
-type DetailsTab = "overview" | "cast" | "crew";
+type DetailsTab = "overview" | "cast" | "crew" | "media";
 
 type ShowDetailsTabsProps = {
   /** Renders the existing overview block; `inCard` trims margins inside the tab card. */
   renderOverview: (inCard: boolean) => ReactNode;
   credits: ShowCredits | null;
   isLoadingCredits: boolean;
+  /** The artwork and videos, or null when the title has none to offer. Drawn only while its tab is open. */
+  renderMedia: (() => ReactNode) | null;
 };
 
 const GRID_GAP = 10;
@@ -218,34 +220,45 @@ function CreditGrid<T>({
   );
 }
 
-export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: ShowDetailsTabsProps) {
+export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits, renderMedia }: ShowDetailsTabsProps) {
   const router = useRouter();
   const { creditsTab } = useLocalSearchParams<{ creditsTab?: string }>();
   const [activeTab, setActiveTab] = useState<DetailsTab>(
-    creditsTab === "cast" || creditsTab === "crew" ? creditsTab : "overview"
+    creditsTab === "cast" || creditsTab === "crew" || creditsTab === "media" ? creditsTab : "overview"
   );
+  const { width, fontScale } = useWindowDimensions();
   const cast = credits?.cast ?? [];
   const crew = credits?.crew ?? [];
   const hasCastTab = isLoadingCredits || cast.length > 0;
   const hasCrewTab = isLoadingCredits || crew.length > 0;
 
+  const hasMediaTab = renderMedia !== null;
+
   useEffect(() => {
-    if ((activeTab === "cast" && !hasCastTab) || (activeTab === "crew" && !hasCrewTab)) {
+    if (
+      (activeTab === "cast" && !hasCastTab) ||
+      (activeTab === "crew" && !hasCrewTab) ||
+      (activeTab === "media" && !hasMediaTab)
+    ) {
       setActiveTab("overview");
     }
-  }, [activeTab, hasCastTab, hasCrewTab]);
+  }, [activeTab, hasCastTab, hasCrewTab, hasMediaTab]);
 
-  if (!hasCastTab && !hasCrewTab) {
+  if (!hasCastTab && !hasCrewTab && !hasMediaTab) {
     return <>{renderOverview(false)}</>;
   }
 
   const characters = cast.some(isCharacterCredit);
+  // With four tabs the control moves counts to a second line below this width. A phone goes without them.
+  const roomy = width / fontScale;
+  const fourTabs = hasCastTab && hasCrewTab && hasMediaTab;
+  const showCounts = !fourTabs || roomy >= (characters ? 560 : 420);
   const tabs: SegmentOption<DetailsTab>[] = [{ value: "overview", label: "Overview" }];
   if (hasCastTab) {
     tabs.push({
       value: "cast",
-      label: characters ? "Characters" : "Cast",
-      count: cast.length || undefined,
+      label: characters && !(fourTabs && roomy < 360) ? "Characters" : "Cast",
+      count: (showCounts && cast.length) || undefined,
       accessibilityLabel: !cast.length
         ? undefined
         : characters
@@ -257,10 +270,11 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
     tabs.push({
       value: "crew",
       label: "Crew",
-      count: crew.length || undefined,
+      count: (showCounts && crew.length) || undefined,
       accessibilityLabel: crew.length ? `Crew, ${crew.length} member${crew.length === 1 ? "" : "s"}` : undefined,
     });
   }
+  if (hasMediaTab) tabs.push({ value: "media", label: "Media" });
   const credit = creditLine(crew);
 
   const loadingState = (
@@ -274,6 +288,7 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
     <View className="mb-5">
       <SegmentedControl
         tabs
+        compact
         className="mb-4"
         options={tabs}
         value={activeTab}
@@ -345,6 +360,8 @@ export function ShowDetailsTabs({ renderOverview, credits, isLoadingCredits }: S
           />
         )
       ) : null}
+
+      {activeTab === "media" ? renderMedia?.() : null}
     </View>
   );
 }
