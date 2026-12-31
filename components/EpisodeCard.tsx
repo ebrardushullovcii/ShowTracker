@@ -21,6 +21,7 @@ export interface EpisodeCardProps {
   isUpdating: boolean;
   availability: EpisodeAvailability;
   onToggle: () => void;
+  onOpenDetails: () => void;
   watchCount?: number;
 }
 
@@ -35,6 +36,7 @@ export function EpisodeCard({
   isUpdating,
   availability,
   onToggle,
+  onOpenDetails,
   watchCount,
 }: EpisodeCardProps) {
   const canToggle = availability.isReleased || !!availability.canMarkEarly || watched;
@@ -44,44 +46,55 @@ export function EpisodeCard({
   const status = watched ? "Watched" + count : availability.isReleased ? "Unwatched" : "Upcoming";
   const thumbUrl = toEpisodeThumbUrl(stillUrl);
 
+  const position = `Season ${seasonNumber}, episode ${episodeNumber}`;
+
   return (
-    <Pressable
-      onPress={onToggle}
-      disabled={isUpdating || !canToggle}
-      accessibilityRole="button"
-      accessibilityLabel={`Season ${seasonNumber}, episode ${episodeNumber}. ${title}. ${status}. ${availability.dateLabel}`}
-      accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
-      accessibilityHint={watched ? "Show rewatch and unwatch options" :
-        availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
-      className="bg-bg-surface pl-4 py-3.5 active:bg-bg-elevated"
-    >
-      <View className="flex-row items-center gap-3">
-        {thumbUrl ? (
-          <Image
-            source={{ uri: thumbUrl }}
-            className="h-[54px] w-[82px] rounded-[10px] bg-bg-elevated"
-            resizeMode="cover"
-            {...(Platform.OS === "web" ? { loading: "lazy", decoding: "async" } : {})}
-          />
+    <View className="flex-row items-stretch bg-bg-surface">
+      <Pressable
+        onPress={onOpenDetails}
+        accessibilityRole="button"
+        accessibilityLabel={`${position}. ${title}. ${status}. ${availability.dateLabel}`}
+        accessibilityHint="Opens episode details"
+        className="min-w-0 flex-1 py-3.5 pl-4 pr-3 active:bg-bg-elevated"
+      >
+        <View className="flex-row items-center gap-3">
+          {thumbUrl ? (
+            <Image
+              source={{ uri: thumbUrl }}
+              className="h-[54px] w-[82px] rounded-[10px] bg-bg-elevated"
+              resizeMode="cover"
+              {...(Platform.OS === "web" ? { loading: "lazy", decoding: "async" } : {})}
+            />
+          ) : null}
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text className="text-[13px] font-semibold text-text-secondary">
+              E{episodeNumber}
+              {runtime ? ` · ${runtime} min` : ""}
+              {watched ? count : ""}
+            </Text>
+            <Text className="text-[15px] font-title leading-5 text-text-primary">{title}</Text>
+            <Text className={availability.isReleased || watched ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
+              {availability.dateLabel}
+            </Text>
+          </View>
+        </View>
+        {overview ? (
+          <Text className="mt-2.5 text-[15px] leading-[22px] text-text-secondary">{overview}</Text>
         ) : null}
-        <View className="flex-1 gap-0.5">
-          <Text className="text-[13px] font-semibold text-text-secondary">
-            E{episodeNumber}
-            {runtime ? ` · ${runtime} min` : ""}
-            {watched ? count : ""}
-          </Text>
-          <Text className="text-[15px] font-title leading-5 text-text-primary">{title}</Text>
-          <Text className={availability.isReleased || watched ? "text-[13px] text-text-muted" : "text-[13px] text-warning"}>
-            {availability.dateLabel}
-          </Text>
-        </View>
-        <View className="w-[56px] items-center justify-center">
-          <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
-        </View>
-      </View>
-      {overview ? (
-        <Text className="mt-2.5 pr-4 text-[15px] leading-[22px] text-text-secondary">{overview}</Text>
-      ) : null}
-    </Pressable>
+      </Pressable>
+      <View className="h-8 w-px self-center rounded-full bg-white/[0.13]" />
+      <Pressable
+        onPress={onToggle}
+        disabled={isUpdating || !canToggle}
+        accessibilityRole="button"
+        accessibilityLabel={`${status}. ${position}`}
+        accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
+        accessibilityHint={watched ? "Show rewatch and unwatch options" :
+          availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
+        className="w-[66px] items-center justify-center active:bg-bg-elevated"
+      >
+        <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
+      </Pressable>
+    </View>
   );
 }

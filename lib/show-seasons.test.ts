@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NormalizedSeason } from "./api/types";
 import { isSeasonCompletedWithBackfill } from "./show-detail-helpers";
-import { findPreviousUnwatchedEpisodes, loadSeasonKeysTogether } from "./show-seasons";
+import { SeasonUnavailableError, findPreviousUnwatchedEpisodes, loadSeasonKeysTogether, shareInFlight } from "./show-seasons";
 
 const keysFor = (season: number) => season % 3 ? [`${season}:1`, `${season}:1`, `${season}:4`] : [];
 const answer = (seasons: number[]) => seasons.map(season => ({ season, keys: keysFor(season) }));
@@ -188,4 +188,44 @@ test("catch-up agrees with per-season watched sets for every watch and override 
       assert.deepEqual(prior, earlier.filter(e => !(overrides[e.id] ?? watched.includes(e))));
     }
   }
+});
+
+test("catch-up waits for a season that is already being loaded ahead", async () => {
+  const running = new Map<string, Promise<ReturnType<typeof episodes> | null>>();
+  let requests = 0;
+  let arrive = () => {};
+  const resolve = (season: NormalizedSeason) => shareInFlight(running, `${season.seasonNumber}`, async () => {
+    requests += 1;
+    await new Promise<void>((done) => { arrive = done; });
+    return episodes(season.seasonNumber);
+  });
+  const ahead = resolve({ seasonNumber: 1 });
+  const checking = findPreviousUnwatchedEpisodes({
+    seasons: [{ seasonNumber: 1, episodeCount: 4 }, { seasonNumber: 2, episodes: episodes(2) }],
+    target: episode(2, 1), loaded: new Map(), currentKeys: () => ({}), pendingOverrides: () => ({}),
+    resolveSeasonEpisodes: resolve, isReleased: () => true,
+  });
+  arrive();
+  assert.deepEqual((await checking).prior.map(e => e.id), ["1:1", "1:2", "1:3", "1:4"]);
+  assert.equal((await ahead)?.length, 4);
+  assert.equal(requests, 1);
+  assert.equal(running.size, 0);
+});
+
+test("a season that could not be loaded is not one without missing episodes", async () => {
+  await assert.rejects(findPreviousUnwatchedEpisodes({
+    seasons: [{ seasonNumber: 1, episodeCount: 4 }, { seasonNumber: 2, episodes: episodes(2) }],
+    target: episode(2, 1), loaded: new Map(), currentKeys: () => ({}), pendingOverrides: () => ({}),
+    resolveSeasonEpisodes: async () => null, isReleased: () => true,
+  }), SeasonUnavailableError);
+});
+
+test("a failed load is shared too, and can be tried again", async () => {
+  const running = new Map<string, Promise<number>>();
+  let broken = true;
+  const load = () => shareInFlight(running, "1", async () => { if (broken) throw new Error("Offline"); return 1; });
+  const [a, b] = await Promise.allSettled([load(), load()]);
+  assert.deepEqual([a.status, b.status], ["rejected", "rejected"]);
+  broken = false;
+  assert.equal(await load(), 1);
 });

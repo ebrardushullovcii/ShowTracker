@@ -51,6 +51,7 @@ type ContinueTrackingRailProps = {
   onLoadPrevious: () => void;
   onLoadNext: () => void;
   onToggleEpisode: (episode: NormalizedEpisode) => void;
+  onOpenEpisode: (episode: NormalizedEpisode) => void;
   fallbackImageUrl?: string | null;
   initialScrollIndex?: number;
   resetScrollKey: string;
@@ -61,9 +62,11 @@ const RAIL_CARD_WIDTH = 192;
 const RAIL_CARD_GAP = 12;
 const RAIL_CAUGHT_UP_CARD_WIDTH = 256;
 const RAIL_SIDE_PADDING = 16;
-// Reserve room for two title lines, three summary lines and the action row.
+// Reserve room for two title lines, a date and the watch button.
 // The windowed cards must not set the height as they mount and unmount.
-const RAIL_CARD_HEIGHT = 222;
+const RAIL_CARD_HEIGHT = 242;
+/** An airtime can take the date to a second line. */
+const RAIL_AIRTIME_HEIGHT = 16;
 const RAIL_CARD_TEXT_HEIGHT = 112;
 const RAIL_MIN_RENDERED_ITEMS = 10;
 const RAIL_OVERSCAN_PX = (RAIL_CARD_WIDTH + RAIL_CARD_GAP) * 4;
@@ -200,6 +203,7 @@ export function ContinueTrackingRail({
   onLoadPrevious,
   onLoadNext,
   onToggleEpisode,
+  onOpenEpisode,
   fallbackImageUrl,
   initialScrollIndex = 0,
   resetScrollKey,
@@ -367,6 +371,7 @@ export function ContinueTrackingRail({
     return null;
   }
 
+  const hasAirtime = items.some((item) => item.kind === "episode" && !!item.episode.scheduledAt);
   const autoPositionToAnchor = () => {
     if (hasAutoPositionedRef.current) {
       return;
@@ -426,7 +431,7 @@ export function ContinueTrackingRail({
         onScroll={handleScroll}
         onContentSizeChange={autoPositionToAnchor}
         contentContainerStyle={{
-          height: RAIL_CARD_HEIGHT + RAIL_CARD_TEXT_HEIGHT * extraFontScale,
+          height: RAIL_CARD_HEIGHT + (hasAirtime ? RAIL_AIRTIME_HEIGHT : 0) + RAIL_CARD_TEXT_HEIGHT * extraFontScale,
           paddingBottom: 4,
         }}
       >
@@ -478,84 +483,97 @@ export function ContinueTrackingRail({
                 ? realIndex === 0
                   ? "Start"
                   : "Watch"
-                : availability.canMarkEarly ? "Mark early" : null;
+                : availability.canMarkEarly ? "Mark early" : availability.stateLabel;
+
+          const name = episode.name || `Episode ${episode.episodeNumber}`;
+          const position = `Season ${episode.seasonNumber}, episode ${episode.episodeNumber}`;
+          const spokenStatus = watched
+            ? `Watched${watchCount && watchCount > 1 ? ` · ${watchCount}×` : ""}`
+            : availability.isReleased ? "Unwatched" : "Upcoming";
+          const watchDisabled = isUpdating || !canToggle;
+          // Letting go after dragging the rail with a mouse is not a click on a card.
+          const press = (act: (episode: NormalizedEpisode) => void) => () => {
+            if (isDesktopWeb && isDragClickSuppressedRef.current) return;
+            act(episode);
+          };
 
           return (
-            <Pressable
+            <View
               key={`${episode.seasonNumber}:${episode.episodeNumber}`}
-              onPress={() => {
-                if (isDesktopWeb && isDragClickSuppressedRef.current) {
-                  return;
-                }
-
-                onToggleEpisode(episode);
-              }}
-              disabled={isUpdating || !canToggle}
-              accessibilityRole="button"
-              accessibilityHint={!watched && availability.canMarkEarly ? "Confirm watching before airtime" : undefined}
-              className="overflow-hidden rounded-2xl bg-bg-surface active:scale-[0.985] active:bg-bg-elevated/70 disabled:opacity-45"
+              className="overflow-hidden rounded-2xl bg-bg-surface"
               style={{ width: RAIL_CARD_WIDTH, flexShrink: 0, marginRight }}
             >
-              <View
-                className="relative overflow-hidden bg-bg-elevated"
-                style={{ height: 112 + 16 * extraFontScale }}
+              <Pressable
+                onPress={press(onOpenEpisode)}
+                accessibilityRole="button"
+                accessibilityLabel={`${position}. ${name}. ${spokenStatus}. ${availability.dateLabel}`}
+                accessibilityHint="Opens episode details"
+                className="min-h-0 flex-1 active:bg-bg-elevated"
               >
-                {imageUrl ? (
-                  <Image
-                    source={{ uri: imageUrl }}
-                    style={StyleSheet.absoluteFill}
-                    resizeMode="cover"
-                    {...(Platform.OS === "web"
-                      ? { loading: "lazy", decoding: "async" }
-                      : {})}
-                  />
-                ) : null}
-                <View className="absolute inset-0 bg-black/45" />
-                <View className="flex-1 justify-between p-3">
-                  <View className="flex-row items-center justify-between gap-2">
+                <View
+                  className="relative overflow-hidden bg-bg-elevated"
+                  style={{ height: 112 + 16 * extraFontScale }}
+                >
+                  {imageUrl ? (
+                    <Image
+                      source={{ uri: imageUrl }}
+                      style={StyleSheet.absoluteFill}
+                      resizeMode="cover"
+                      {...(Platform.OS === "web"
+                        ? { loading: "lazy", decoding: "async" }
+                        : {})}
+                    />
+                  ) : null}
+                  <View className="absolute inset-0 bg-black/45" />
+                  <View className="flex-1 items-start justify-between p-3">
                     <View className="rounded-lg bg-black/70 px-2 py-1">
                       <Text className="text-xs font-black uppercase tracking-wide text-white">
                         S{String(episode.seasonNumber).padStart(2, "0")}E
                         {String(episode.episodeNumber).padStart(2, "0")}
                       </Text>
                     </View>
-                    <WatchCheck
-                      checked={watched}
-                      upcoming={!availability.isReleased}
-                      loading={isUpdating}
-                      size={28}
-                      variant="artwork"
-                    />
+                    <Text className="text-xs font-semibold uppercase tracking-wide text-white/80">
+                      {watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}
+                    </Text>
                   </View>
-                  <Text className="text-xs font-semibold uppercase tracking-wide text-white/80">
-                    {watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}
-                  </Text>
                 </View>
-              </View>
-
-              <View className="flex-1 p-3">
-                <Text className="text-sm font-semibold leading-5 text-text-primary" numberOfLines={2}>
-                  {episode.name || `Episode ${episode.episodeNumber}`}
-                </Text>
-                <View className="mt-auto flex-row items-center justify-between gap-2 pt-3">
-                  <Text className="flex-1 text-xs text-text-muted" numberOfLines={episode.scheduledAt ? 2 : 1}>
+                <View className="flex-1 gap-1 px-3 py-2.5">
+                  <Text className="text-sm font-semibold leading-5 text-text-primary" numberOfLines={2}>
+                    {name}
+                  </Text>
+                  <Text className="text-xs text-text-muted" numberOfLines={episode.scheduledAt ? 2 : 1}>
                     {availability.dateLabel}
                   </Text>
-                  {statusText && <Text
-                    className={`text-xs font-bold ${
-                      watched
-                        ? "text-success"
-                        : availability.isReleased
-                          ? "text-primary"
-                          : "text-warning"
-                    }`}
-                    numberOfLines={1}
-                  >
-                    {statusText}
-                  </Text>}
                 </View>
-              </View>
-            </Pressable>
+              </Pressable>
+              <View className="mx-3 h-px bg-white/[0.08]" />
+              <Pressable
+                onPress={press(onToggleEpisode)}
+                disabled={watchDisabled}
+                accessibilityRole="button"
+                accessibilityLabel={`${statusText}. ${position}`}
+                accessibilityState={{ disabled: watchDisabled, busy: isUpdating }}
+                accessibilityHint={watched ? "Show rewatch and unwatch options" :
+                  availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
+                className="min-h-11 flex-row items-center justify-between gap-2 px-3 active:bg-bg-elevated"
+              >
+                <Text
+                  className={`shrink text-[13px] font-bold ${
+                    watched
+                      ? "text-success"
+                      : !canToggle
+                        ? "text-text-muted"
+                        : availability.isReleased
+                          ? "text-red-400"
+                          : "text-warning"
+                  }`}
+                  numberOfLines={1}
+                >
+                  {statusText}
+                </Text>
+                <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
+              </Pressable>
+            </View>
           );
         })}
 

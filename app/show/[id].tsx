@@ -69,10 +69,13 @@ import {
 } from "@/components/ContinueTrackingRail";
 import { RelatedHeading, RelatedPosterCard, RelatedRail, RelatedTitlesSection } from "@/components/RelatedTitlesSection";
 import { AddToListModal } from "@/components/AddToListModal";
+import { EpisodeDrawer } from "@/components/episode/EpisodeDrawer";
+import { SheetDepthContext } from "@/components/sheetLayout";
 import { ShowDetailsTabs } from "@/components/ShowDetailsTabs";
 import { ArtViewer, type ArtSession } from "@/components/media/ArtViewer";
 import { MediaTab } from "@/components/media/MediaTab";
 import type { SceneProgress } from "@/components/media/StillsPanel";
+import { episodeKeyOf, episodeNeighbors, isSavedAsWatched, type ProgressStatus } from "@/lib/episodes/details";
 import { hasMedia } from "@/lib/media/select";
 import type { GalleryVideo } from "@/lib/media/types";
 import type { TrailerFeedItem } from "@/lib/trailers/types";
@@ -118,7 +121,7 @@ import type {
 import type { RelationTone } from "@/lib/recommendations/franchise";
 import type { UserTrackingStatus } from "@/lib/filters/tracking-filters";
 import { createShowRouteId, parseShowRouteId } from "@/lib/show-route";
-import { findPreviousUnwatchedEpisodes, loadSeasonKeysTogether } from "@/lib/show-seasons";
+import { SeasonUnavailableError, findPreviousUnwatchedEpisodes, loadSeasonKeysTogether, shareInFlight } from "@/lib/show-seasons";
 import { isTrackingStatusSelectionUnchanged } from "@/lib/watching-with-others";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -829,7 +832,8 @@ function cleanRichText(value?: string | null) {
 
 export function ShowDetailScreen() {
   const router = useRouter();
-  const { id, posterAction } = useLocalSearchParams<{ id: string; posterAction?: string }>();
+  const { id, posterAction, episode: episodeParam } =
+    useLocalSearchParams<{ id: string; posterAction?: string; episode?: string }>();
   const parsedId = useMemo(() => parseShowRouteId(id), [id]);
   const { width } = useWindowDimensions();
   const { isAuthenticated } = useConvexAuth();
@@ -883,7 +887,12 @@ export function ShowDetailScreen() {
   const [credits, setCredits] = useState<ShowCredits | null>(null);
   const [isLoadingCredits, setIsLoadingCredits] = useState(false);
   const [isMarkingShow, setIsMarkingShow] = useState(false);
-  const [trackingError, setTrackingError] = useState<string | null>(null);
+  const [trackingFailure, setTrackingFailure] = useState<{ message: string; episodeKey?: string } | null>(null);
+  const trackingError = trackingFailure?.message ?? null;
+  /** With the key of an episode, its drawer shows the message as well. No other one does. */
+  const setTrackingError = useCallback((message: string | null, episodeKey?: string) => {
+    setTrackingFailure(message === null ? null : { message, episodeKey });
+  }, []);
   const [trackingNotice, setTrackingNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -892,6 +901,22 @@ export function ShowDetailScreen() {
   /** A video from the Media tab. Without one the viewer plays the title's trailer. */
   const [mediaVideo, setMediaVideo] = useState<TrailerFeedItem | null>(null);
   const [artSession, setArtSession] = useState<ArtSession | null>(null);
+  /** The episode whose details lie over the page. */
+  const [openEpisode, setOpenEpisode] = useState<NormalizedEpisode | null>(null);
+  // Browser Back can reconstruct this page from its URL, so on the web the open episode is in there.
+  const episodeToRestore = useRef(Platform.OS === "web" ? episodeParam : undefined);
+  const rememberEpisode = useCallback((episode?: string) => {
+    episodeToRestore.current = undefined;
+    if (Platform.OS === "web") router.setParams({ episode });
+  }, [router]);
+  const closeEpisode = useCallback(() => {
+    setOpenEpisode(null);
+    rememberEpisode(undefined);
+  }, [rememberEpisode]);
+  const showEpisode = useCallback((episode: NormalizedEpisode) => {
+    setOpenEpisode(episode);
+    rememberEpisode(episodeKeyOf(episode));
+  }, [rememberEpisode]);
   const closeArtViewer = useCallback(() => setArtSession(null), []);
   const closeTrailerViewer = useCallback(() => {
     setIsTrailerViewerVisible(false);
@@ -901,6 +926,7 @@ export function ShowDetailScreen() {
   useEffect(() => {
     setIsTrailerViewerVisible(false);
     setArtSession(null);
+    setOpenEpisode(null);
   }, [id]);
   /** TMDB's language code, so posters and videos in the title's own language are asked for too. */
   const [originalLanguage, setOriginalLanguage] = useState<string>();
@@ -948,6 +974,7 @@ export function ShowDetailScreen() {
   const seasonWatchedKeyErrorsRef = useRef(seasonWatchedKeyErrors);
   const loadingSeasonsRef = useRef<Set<number>>(new Set());
   const inFlightSeasonsRef = useRef<Set<string>>(new Set());
+  const seasonRequestsRef = useRef(new Map<string, Promise<NormalizedSeason | null>>());
   const railAutoPrefetchKeyRef = useRef<string | null>(null);
   const seasonLoadGenerationRef = useRef(0);
   const prevInWatchlistRef = useRef<boolean | null>(null);
@@ -1170,7 +1197,7 @@ export function ShowDetailScreen() {
         animeSettingsUpdateTimeoutRef.current = null;
       }
     };
-  }, [isUpdatingAnimeSettings]);
+  }, [isUpdatingAnimeSettings, setTrackingError]);
 
   const trackingStatusOptions = useMemo(
     () =>
@@ -1926,6 +1953,7 @@ export function ShowDetailScreen() {
       });
     },
     [
+      setTrackingError,
       animeCompletionBehavior,
       getSeasonByNumber,
       nextMainlineRelatedEntry,
@@ -1936,57 +1964,75 @@ export function ShowDetailScreen() {
     ]
   );
 
+  /** The episodes of a season, loaded if need be. Null when they could not be, which says nothing about how many there are. */
   const resolveSeasonEpisodes = useCallback(async (season: NormalizedSeason) => {
     if (season.episodes !== undefined) return season.episodes;
-    if (!parsedId || parsedId.source !== "tmdb" || parsedId.mediaType !== "tv") {
-      return season.episodes ?? [];
-    }
-    const inFlightKey = `episodes:${season.seasonNumber}`;
-    if (seasonLoading[season.seasonNumber]) return season.episodes ?? [];
-    if (inFlightSeasonsRef.current.has(inFlightKey)) return season.episodes ?? [];
+    if (!parsedId || parsedId.source !== "tmdb" || parsedId.mediaType !== "tv") return null;
+    const { externalId } = parsedId;
+    const { seasonNumber } = season;
 
-    inFlightSeasonsRef.current.add(inFlightKey);
-    setSeasonLoading((prev) => ({ ...prev, [season.seasonNumber]: true }));
-    setSeasonErrors((prev) => ({ ...prev, [season.seasonNumber]: null }));
-
-    try {
-      const seasonDetails = await getTmdbSeasonDetails(
-        parsedId.externalId,
-        season.seasonNumber
-      );
-      const normalizedSeason = mergeVerifiedSeason(normalizeTmdbSeason(seasonDetails, parsedId.externalId), verified);
-      if (normalizedSeason.episodes === undefined) {
-        throw new Error("Season response is missing episodes.");
+    // Catch up can ask for a season while it is being loaded ahead. It has to wait for the same answer.
+    const loaded = await shareInFlight(seasonRequestsRef.current, `${externalId}:${seasonNumber}`, async () => {
+      setSeasonLoading((prev) => ({ ...prev, [seasonNumber]: true }));
+      setSeasonErrors((prev) => ({ ...prev, [seasonNumber]: null }));
+      try {
+        const normalizedSeason = normalizeTmdbSeason(await getTmdbSeasonDetails(externalId, seasonNumber), externalId);
+        const { episodes } = normalizedSeason;
+        if (episodes === undefined) {
+          throw new Error("Season response is missing episodes.");
+        }
+        setSeasons((prev) =>
+          prev.map((entry) => entry.seasonNumber === seasonNumber ? {
+            ...entry,
+            ...normalizedSeason,
+            episodes,
+            episodeCount: normalizedSeason.episodeCount ?? entry.episodeCount ?? episodes.length,
+          } : entry)
+        );
+        return normalizedSeason;
+      } catch (seasonError) {
+        console.error("Failed to load season details", seasonError);
+        setSeasonErrors((prev) => ({
+          ...prev,
+          [seasonNumber]: "Could not load episodes for this season.",
+        }));
+        return null;
+      } finally {
+        setSeasonLoading((prev) => ({ ...prev, [seasonNumber]: false }));
       }
-      const mergedSeason: NormalizedSeason = {
-        ...season,
-        ...normalizedSeason,
-        episodes: normalizedSeason.episodes,
-        episodeCount:
-          normalizedSeason.episodeCount ??
-          season.episodeCount ??
-          normalizedSeason.episodes?.length,
-      };
+    });
+    // By the dates known to whoever asked, not to whoever asked first.
+    return loaded && applyDates(mergeVerifiedSeason(loaded, verified).episodes ?? []);
+  }, [parsedId, applyDates, verified]);
 
-      setSeasons((prev) =>
-        prev.map((entry) =>
-          entry.seasonNumber === season.seasonNumber ? mergedSeason : entry
-        )
-      );
-
-      return applyDates(normalizedSeason.episodes);
-    } catch (seasonError) {
-      console.error("Failed to load season details", seasonError);
-      setSeasonErrors((prev) => ({
-        ...prev,
-        [season.seasonNumber]: "Could not load episodes for this season.",
-      }));
-      return null;
-    } finally {
-      inFlightSeasonsRef.current.delete(inFlightKey);
-      setSeasonLoading((prev) => ({ ...prev, [season.seasonNumber]: false }));
+  const canLoadSeasons = parsedId?.source === "tmdb" && parsedId.mediaType === "tv";
+  const besideEpisode = useMemo(
+    () => (openEpisode ? episodeNeighbors(seasons, openEpisode, canLoadSeasons) : { previous: null, next: null }),
+    [canLoadSeasons, openEpisode, seasons]
+  );
+  const loadSeasonByNumber = useCallback((seasonNumber: number) => {
+    const season = getSeasonByNumber(seasonNumber);
+    if (season) void resolveSeasonEpisodes(season);
+  }, [getSeasonByNumber, resolveSeasonEpisodes]);
+  // At either end of a season the one beyond is loaded ahead, so stepping on is instant.
+  useEffect(() => {
+    for (const beside of [besideEpisode.previous, besideEpisode.next]) {
+      if (beside?.kind === "season" && !seasonErrors[beside.seasonNumber]) loadSeasonByNumber(beside.seasonNumber);
     }
-  }, [parsedId, seasonLoading, applyDates, verified]);
+  }, [besideEpisode, loadSeasonByNumber, seasonErrors]);
+
+  useEffect(() => {
+    const wanted = parseEpisodeKey(episodeToRestore.current ?? "");
+    const season = wanted && getSeasonByNumber(wanted.season);
+    if (!season) return;
+    if (!season.episodes) {
+      if (canLoadSeasons && !seasonErrors[season.seasonNumber]) loadSeasonByNumber(season.seasonNumber);
+      return;
+    }
+    episodeToRestore.current = undefined;
+    const found = season.episodes.find((entry) => entry.episodeNumber === wanted.episode);
+    if (found) setOpenEpisode(found);
+  }, [canLoadSeasons, getSeasonByNumber, loadSeasonByNumber, seasonErrors]);
 
   // Auto-expand earliest season with unwatched episodes. When every season is
   // watched, keep the list collapsed and load only the last season so the quick
@@ -2367,7 +2413,7 @@ export function ShowDetailScreen() {
 
     void loadShow();
     return () => { isCancelled = true; };
-  }, [parsedId]);
+  }, [parsedId, setTrackingError]);
 
   useEffect(() => {
     if (!isAuthenticated || !trackingLoaded || !isInWatchlist || showLookupArgs === "skip") {
@@ -2637,11 +2683,11 @@ export function ShowDetailScreen() {
   ) => {
     if (!show) return;
     if (!canTrackShow) {
-      setTrackingError("This title cannot be tracked yet.");
+      setTrackingError("This title cannot be tracked yet.", episodeKeyOf(episode));
       return;
     }
 
-    const key = `${episode.seasonNumber}:${episode.episodeNumber}`;
+    const key = episodeKeyOf(episode);
     if (pendingEpisodeKeys[key]) return;
 
     const wasWatched = watchedEpisodeKeys.has(key);
@@ -2729,7 +2775,7 @@ export function ShowDetailScreen() {
           return next;
         });
       }
-      setTrackingError("Could not update episode status.");
+      setTrackingError("Could not update episode status.", key);
       throw mutationError;
     } finally {
       setPendingEpisodeKeys((prev) => ({ ...prev, [key]: false }));
@@ -2744,8 +2790,10 @@ export function ShowDetailScreen() {
       shouldPromptNextSeason?: boolean;
     }
   ) => {
+    // The one that was asked for comes last. The others are catching up to it.
+    const askedFor = episodes.length ? episodeKeyOf(episodes[episodes.length - 1]) : undefined;
     if (!show || !canTrackShow) {
-      setTrackingError("This title cannot be tracked yet.");
+      setTrackingError("This title cannot be tracked yet.", askedFor);
       return false;
     }
 
@@ -2841,7 +2889,7 @@ export function ShowDetailScreen() {
         }
         return next;
       });
-      setTrackingError("Could not update episode status.");
+      setTrackingError("Could not update episode status.", askedFor);
       return false;
     } finally {
       setPendingEpisodeKeys((prev) => {
@@ -2961,7 +3009,7 @@ export function ShowDetailScreen() {
         });
         for (const keys of loaded.values()) for (const key of keys) confirmed.add(key);
       } catch {
-        setTrackingError("Could not load your watched episodes. Please try again.");
+        setTrackingError("Could not load your watched episodes. Please try again.", episodeKeyOf(episode));
         return;
       }
       if (generation !== seasonLoadGenerationRef.current) return;
@@ -2995,7 +3043,19 @@ export function ShowDetailScreen() {
       return;
     }
 
-    const previousCheck = await getPreviousUnwatchedEpisodes(episode);
+    let previousCheck: Awaited<ReturnType<typeof getPreviousUnwatchedEpisodes>>;
+    try {
+      previousCheck = await getPreviousUnwatchedEpisodes(episode);
+    } catch (checkError) {
+      console.warn("Could not check earlier episodes", checkError);
+      setTrackingError(
+        checkError instanceof SeasonUnavailableError
+          ? `Could not load season ${checkError.seasonNumber} to check earlier episodes. Please try again.`
+          : "Could not check earlier episodes. Please try again.",
+        key
+      );
+      return;
+    }
     if (!previousCheck || previousCheck.targetAlreadyWatched) return;
     const { prior: missingPreviousEpisodes, watchedKeys: latestWatchedKeys } = previousCheck;
     if (missingPreviousEpisodes.length > 0) {
@@ -3187,6 +3247,11 @@ export function ShowDetailScreen() {
     try {
       for (const season of seasons) {
         const episodes = await resolveSeasonEpisodes(season);
+        if (!episodes && parsedId?.source === "tmdb") {
+          setTrackingError(`Could not load season ${season.seasonNumber}. Please try again.`);
+          setIsMarkingShow(false);
+          return;
+        }
         if (!episodes?.length) continue;
         const releasedEpisodes = episodes.filter(episode => canIncludeInBulk(episode));
         if (!releasedEpisodes.length) continue;
@@ -3407,7 +3472,7 @@ export function ShowDetailScreen() {
 
   const handleUnwatchEpisodeAndLater = async (target: Extract<WatchActionTarget, { kind: "episode" }>) => {
     if (!show || !canTrackShow) {
-      setTrackingError("This title cannot be tracked yet.");
+      setTrackingError("This title cannot be tracked yet.", episodeKeyOf(target.episode));
       return;
     }
 
@@ -3724,6 +3789,7 @@ export function ShowDetailScreen() {
       return;
     }
 
+    const askedFor = watchActionTarget.kind === "episode" ? episodeKeyOf(watchActionTarget.episode) : undefined;
     setIsWatchActionRunning(true);
     let didSucceed = false;
 
@@ -3843,14 +3909,15 @@ export function ShowDetailScreen() {
       if (mutationError instanceof ConvexError && mutationError.data === "WATCH_RANGE_CHANGED") {
         setWatchActionTarget(null);
         reloadLocalTrackingProgress();
-        setTrackingError("Your watch history changed. Review the episodes and try again.");
+        setTrackingError("Your watch history changed. Review the episodes and try again.", askedFor);
         return;
       }
       console.error("Failed to apply watch action", mutationError);
       setTrackingError(
         mutationError instanceof IncompleteClearError
           ? mutationError.message
-          : "Could not update watch status. Please try again."
+          : "Could not update watch status. Please try again.",
+        askedFor
       );
     } finally {
       setIsWatchActionRunning(false);
@@ -4484,6 +4551,46 @@ export function ShowDetailScreen() {
   const detailScreenEdges: ComponentProps<typeof ScreenWrapper>["edges"] =
     isOverlayDetailRoute ? [] : ["top"];
 
+  const routeDepth = isOverlayDetailRoute ? 1 : 0;
+  const renderEpisodeDrawer = () => {
+    if (!show || !openEpisode) return null;
+    const key = episodeKeyOf(openEpisode);
+    // Dates and airtimes can change while it is open.
+    const episode = getSeasonByNumber(openEpisode.seasonNumber)?.episodes
+      ?.find((entry) => entry.episodeNumber === openEpisode.episodeNumber) ?? openEpisode;
+    const { seasonNumber } = episode;
+    const progress: ProgressStatus =
+      !canTrackShow || key in pendingOverrides ? "ready"
+      : !trackingLoaded ? "loading"
+      : !isInWatchlist || seasonWatchedKeys[seasonNumber] !== undefined ? "ready"
+      : seasonWatchedKeyErrors[seasonNumber] !== undefined ? "failed" : "loading";
+    return (
+      <EpisodeDrawer
+        show={show}
+        episode={episode}
+        originalLanguage={originalLanguage}
+        depth={routeDepth}
+        watched={watchedEpisodeKeys.has(key)}
+        savedAsWatched={isSavedAsWatched(key, seasonWatchedKeys[seasonNumber])}
+        progress={progress}
+        isUpdating={!!pendingEpisodeKeys[key]}
+        watchCount={episodeWatchCounts[key]}
+        availability={detailAvailability(episode)}
+        previous={besideEpisode.previous}
+        next={besideEpisode.next}
+        failedSeasons={seasonErrors}
+        error={trackingFailure?.episodeKey === key ? trackingFailure.message : null}
+        onStep={showEpisode}
+        onLoadSeason={loadSeasonByNumber}
+        onReloadProgress={() => void loadWatchedKeysForSeason(seasonNumber)}
+        onWatchPress={(target) => void handleToggleEpisodeWatched(target)}
+        onOpenArt={setArtSession}
+        onOpenVideo={openMediaVideo}
+        onClose={closeEpisode}
+      />
+    );
+  };
+
   const wrapShowDetail = (content: ReactElement) => {
     const wrapped = isOverlayDetailRoute ? (
       <OverlayDetailFrame compactTitle={compactTitle} onClose={closeOverlayDetailRoute}>
@@ -4496,6 +4603,7 @@ export function ShowDetailScreen() {
     return (
       <>
         {wrapped}
+        {renderEpisodeDrawer()}
         <TrailerViewer
           visible={isTrailerViewerVisible}
           item={mediaVideo ?? titleTrailer.item}
@@ -4983,6 +5091,7 @@ export function ShowDetailScreen() {
                 void loadAdjacentRailSeason("next");
               }}
               onToggleEpisode={handleToggleEpisodeWatched}
+              onOpenEpisode={showEpisode}
               fallbackImageUrl={show.backdropUrl ?? show.posterUrl ?? null}
               initialScrollIndex={railAnchorMeta.initialScrollIndex}
               resetScrollKey={show.id}
@@ -5077,6 +5186,7 @@ export function ShowDetailScreen() {
                       onToggle={() => toggleSeason(season.seasonNumber)}
                       onMarkSeason={() => handleMarkSeasonWatched(season)}
                       onToggleEpisode={handleToggleEpisodeWatched}
+                      onOpenEpisode={showEpisode}
                       onEpisodeSwipeAction={(episode, action) => {
                         void handleEpisodeSwipeAction(episode, action);
                       }}
@@ -5181,6 +5291,8 @@ export function ShowDetailScreen() {
         <DetailTitleBar floating backHref="/home">{compactTitle}</DetailTitleBar>
       ) : null}
 
+      {/* The dialogs of a watch action. Over the episode drawer they lie one layer higher. */}
+      <SheetDepthContext.Provider value={routeDepth + (openEpisode ? 1 : 0)}>
       <Sheet
         visible={!!nextSeasonPrompt && !isCatchUpSheetMounted}
         onClose={() => setNextSeasonPrompt(null)}
@@ -5261,7 +5373,7 @@ export function ShowDetailScreen() {
               if (!earlyMark || watchedEpisodeKeys.has(getEpisodePositionKey(earlyMark))) return;
               const current = getSeasonByNumber(earlyMark.seasonNumber)?.episodes?.find(e => e.id === earlyMark.id);
               if (!current || current.scheduledAt !== earlyMark.scheduledAt) {
-                setTrackingError("The schedule changed. Check the episode and try again.");
+                setTrackingError("The schedule changed. Check the episode and try again.", episodeKeyOf(earlyMark));
                 return;
               }
               void runEpisodeToggle(current, "toggle").catch(() => {});
@@ -5425,6 +5537,8 @@ export function ShowDetailScreen() {
           </View>
         </SheetScrollView>
       </Sheet>
+
+      </SheetDepthContext.Provider>
 
       <Sheet visible={isFranchiseSettingsModalVisible} onClose={() => setIsFranchiseSettingsModalVisible(false)} label="Franchise settings" dismissible={!isUpdatingAnimeSettings}>
         <SheetHeader
