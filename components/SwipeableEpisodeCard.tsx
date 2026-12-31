@@ -9,6 +9,8 @@ type Action = "watch" | "unwatch" | "rewatch";
 type SwipeableEpisodeCardProps = EpisodeCardProps & {
   onSwipeAction?: (action: Action) => void;
   openRow: RefObject<(() => void) | null>;
+  /** Draws a line above it, from where the title starts. */
+  separated: boolean;
 };
 
 const actions = {
@@ -17,7 +19,7 @@ const actions = {
   unwatch: { icon: "remove-circle-outline", label: "Unwatch" },
 } as const;
 
-export function SwipeableEpisodeCard({ onSwipeAction, openRow, ...episode }: SwipeableEpisodeCardProps) {
+export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...episode }: SwipeableEpisodeCardProps) {
   const ref = useRef<SwipeableMethods>(null);
   const close = useCallback(() => ref.current?.close(), []);
   // A browser can dispatch click after a pointer drag, even when the pan wins.
@@ -50,6 +52,17 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, ...episode }: Swi
     [openRow, close]
   );
 
+  // While a row is swiped open, a tap on either side of any row only closes it.
+  function tap(act: () => void) {
+    if (pointer.current.dragged || pointer.current.startedOpen) {
+      pointer.current.startedOpen = false;
+      pointer.current.dragged = false;
+      return;
+    }
+    if (openRow.current) openRow.current();
+    else act();
+  }
+
   function renderAction(action: Action) {
     const { icon, label } = actions[action];
     const destructive = action === "unwatch";
@@ -77,7 +90,8 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, ...episode }: Swi
   }
 
   return (
-    <View className="border-t border-border-default" {...webGuard}>
+    <View className="bg-bg-surface" {...webGuard}>
+      {separated ? <View className={`mr-4 h-px bg-white/[0.06] ${episode.stillUrl ? "ml-[110px]" : "ml-4"}`} /> : null}
       <ReanimatedSwipeable
         ref={ref}
         enabled={canSwipe}
@@ -104,15 +118,8 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, ...episode }: Swi
       >
         <EpisodeCard
           {...episode}
-          onToggle={() => {
-            if (pointer.current.dragged || pointer.current.startedOpen) {
-              pointer.current.startedOpen = false;
-              pointer.current.dragged = false;
-              return;
-            }
-            if (openRow.current) openRow.current();
-            else episode.onToggle();
-          }}
+          onToggle={() => tap(episode.onToggle)}
+          onOpenDetails={() => tap(episode.onOpenDetails)}
         />
       </ReanimatedSwipeable>
     </View>

@@ -33,6 +33,7 @@ interface SeasonAccordionProps {
   onToggle: () => void;
   onMarkSeason: () => void;
   onToggleEpisode: (episode: NormalizedEpisode) => void;
+  onOpenEpisode: (episode: NormalizedEpisode) => void;
   onEpisodeSwipeAction?: (episode: NormalizedEpisode, action: "watch" | "unwatch" | "rewatch") => void;
   episodeWatchCounts?: Record<string, number>;
   initialEpisodeWindowIndex?: number | null;
@@ -129,6 +130,7 @@ export function SeasonAccordion({
   onToggle,
   onMarkSeason,
   onToggleEpisode,
+  onOpenEpisode,
   onEpisodeSwipeAction,
   episodeWatchCounts,
   initialEpisodeWindowIndex,
@@ -364,7 +366,7 @@ export function SeasonAccordion({
                 </View>
               ) : null}
 
-              {visibleEpisodes.map((episode) => {
+              {visibleEpisodes.map((episode, at) => {
                 const key = `${episode.seasonNumber}:${episode.episodeNumber}`;
                 const watched = watchedEpisodeKeys.has(key);
                 const isUpdating = pendingEpisodeKeys[key] || false;
@@ -375,6 +377,7 @@ export function SeasonAccordion({
                   <SwipeableEpisodeCard
                     key={episode.id}
                     openRow={openRow}
+                    separated={at > 0}
                     episodeNumber={episode.episodeNumber}
                     seasonNumber={episode.seasonNumber}
                     name={episode.name}
@@ -385,6 +388,7 @@ export function SeasonAccordion({
                     isUpdating={isUpdating}
                     availability={availability}
                     onToggle={() => onToggleEpisode(episode)}
+                    onOpenDetails={() => onOpenEpisode(episode)}
                     onSwipeAction={(action) => onEpisodeSwipeAction?.(episode, action)}
                     watchCount={watchCount}
                   />

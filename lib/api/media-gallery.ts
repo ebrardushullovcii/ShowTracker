@@ -109,7 +109,8 @@ async function matchEarlierSeason(anilistId: number, signal?: AbortSignal): Prom
   return null;
 }
 
-async function resolveTmdbTitle(show: NormalizedShow, signal?: AbortSignal): Promise<TmdbTitle | null> {
+/** The TMDB title a show's artwork and episodes are filed under, or null when nothing agrees. */
+export async function resolveTmdbTitle(show: NormalizedShow, signal?: AbortSignal): Promise<TmdbTitle | null> {
   const mediaType =
     show.mediaType === "movie" || (show.mediaType === "anime" && show.anilistFormat === "MOVIE") ? "movie" : "tv";
   if (typeof show.tmdbId === "number") return { mediaType, tmdbId: show.tmdbId, earlierSeason: false };

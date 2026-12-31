@@ -191,7 +191,7 @@ export function selectGallery(
 const STILLS_PER_EPISODE = 4;
 
 /** An episode's best stills. The one on its row in the episode list is no news, so it comes last, or steps in when there is no other. */
-export function selectStills(images: TmdbImage[] | null | undefined, episode: SceneEpisode): ArtImage[] {
+export function selectStills(images: TmdbImage[] | null | undefined, episode: SceneEpisode, limit: number = STILLS_PER_EPISODE): ArtImage[] {
   const own = episode.stillPath;
   const all = uniqueImages(images);
   const score = (image: TmdbImage) => {
@@ -201,7 +201,7 @@ export function selectStills(images: TmdbImage[] | null | undefined, episode: Sc
   const best = ranked(all, (image) => (image.file_path === own ? 1 : -score(image)));
   const picked = best.length || !own ? best : [{ file_path: own }];
   return picked
-    .slice(0, STILLS_PER_EPISODE)
+    .slice(0, limit)
     .map((image) => toArt(image, "still", `S${episode.seasonNumber}E${episode.episodeNumber} · ${episode.name}`));
 }
 

@@ -25,6 +25,24 @@ export async function loadSeasonKeysTogether(options: {
   return loaded;
 }
 
+/** Everyone who asks while it is on its way gets the one answer. A finished one is asked for anew. */
+export function shareInFlight<T>(running: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  const already = running.get(key);
+  if (already) return already;
+  const run = start().finally(() => {
+    if (running.get(key) === run) running.delete(key);
+  });
+  running.set(key, run);
+  return run;
+}
+
+/** An earlier season could not be loaded, so nobody can say what is missing from it. */
+export class SeasonUnavailableError extends Error {
+  constructor(readonly seasonNumber: number) {
+    super(`Season ${seasonNumber} could not be loaded.`);
+  }
+}
+
 export type PreviousUnwatchedResult = {
   prior: NormalizedEpisode[];
   watchedKeys: Set<string>;
@@ -77,9 +95,11 @@ export async function findPreviousUnwatchedEpisodes(options: {
 
       let episodes = resolved.get(season);
       if (!episodes) {
-        episodes = !earlier && season.episodes?.length
+        const answer = !earlier && season.episodes?.length
           ? season.episodes
-          : (await options.resolveSeasonEpisodes(season)) ?? [];
+          : await options.resolveSeasonEpisodes(season);
+        if (!answer) throw new SeasonUnavailableError(season.seasonNumber);
+        episodes = answer;
         resolved.set(season, episodes);
         didResolve = true;
       }
