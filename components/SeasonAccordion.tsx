@@ -5,7 +5,8 @@ import { Ionicons } from "@expo/vector-icons";
 import type { NormalizedEpisode } from "@/lib/api/types";
 import { WatchCheck } from "@/components/WatchCheck";
 import { BrandLoader } from "@/components/BrandLoader";
-import { SwipeableEpisodeCard } from "@/components/SwipeableEpisodeCard";
+import { SwipeableEpisodeCard, type EpisodeSwipeAction, type SwipeWatchSnapshot } from "@/components/SwipeableEpisodeCard";
+import type { EpisodeRewatchState } from "@/lib/tracking/home-rewatch";
 
 interface EpisodeAvailability {
   isReleased: boolean;
@@ -34,9 +35,14 @@ interface SeasonAccordionProps {
   onMarkSeason: () => void;
   onToggleEpisode: (episode: NormalizedEpisode) => void;
   onOpenEpisode: (episode: NormalizedEpisode) => void;
-  onEpisodeSwipeAction?: (episode: NormalizedEpisode, action: "watch" | "unwatch" | "rewatch") => void;
+  onEpisodeSwipeAction?: (episode: NormalizedEpisode, action: EpisodeSwipeAction, snapshot?: SwipeWatchSnapshot) => void;
   episodeWatchCounts?: Record<string, number>;
+  episodeWatchedAt?: Record<string, number>;
   initialEpisodeWindowIndex?: number | null;
+  /** How far the rewatch on Home is in this season. */
+  rewatch?: { done: number; total: number };
+  rewatchStartedAt?: number | null;
+  episodeRewatchStates?: ReadonlyMap<string, EpisodeRewatchState>;
 }
 
 const LARGE_SEASON_PAGE_SIZE = 100;
@@ -133,7 +139,11 @@ export function SeasonAccordion({
   onOpenEpisode,
   onEpisodeSwipeAction,
   episodeWatchCounts,
+  episodeWatchedAt,
   initialEpisodeWindowIndex,
+  rewatch,
+  rewatchStartedAt,
+  episodeRewatchStates,
 }: SeasonAccordionProps) {
   // Check if all episodes are watched
   // When episodes are loaded, compare against released count
@@ -199,6 +209,7 @@ export function SeasonAccordion({
   // Button is enabled if episodes haven't been loaded yet, or if there are released episodes
   const canMarkSeason = episodes.length === 0 || releasedCount > 0;
 
+  const isRewatchPending = isFullyWatched && !!rewatch && rewatch.done < rewatch.total;
   const markDisabled = isMarking || isLoading || !canMarkSeason;
   return (
     <View className="overflow-hidden rounded-[20px] bg-bg-surface">
@@ -206,7 +217,7 @@ export function SeasonAccordion({
         <Pressable
           onPress={onToggle}
           accessibilityRole="button"
-          accessibilityLabel={`${isExpanded ? "Collapse" : "Expand"} ${displayName}, ${watchedCount} watched`}
+          accessibilityLabel={`${isExpanded ? "Collapse" : "Expand"} ${displayName}, ${rewatch ? `${rewatch.done} of ${rewatch.total} rewatched` : `${watchedCount} watched`}`}
           aria-expanded={isExpanded}
           accessibilityState={{ expanded: isExpanded }}
           className="min-h-[68px] flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-bg-elevated"
@@ -215,8 +226,9 @@ export function SeasonAccordion({
             <Text className="text-base font-title text-text-primary">{displayName}</Text>
             <Text className="text-[13px] text-text-secondary">
               {episodeCount ? `${episodeCount} episodes` : "Episode count unavailable"}
-              {watchedCount > 0 && ` · ${watchedCount} watched`}
+              {rewatch ? null : watchedCount > 0 && ` · ${watchedCount} watched`}
               {hasUnreleased && ` · ${episodes.length - releasedCount} upcoming`}
+              {rewatch ? <Text className="text-[#a5b4fc]">{` · ${rewatch.done}/${rewatch.total} rewatched`}</Text> : null}
             </Text>
           </View>
           <DisclosureChevron expanded={isExpanded} />
@@ -225,11 +237,11 @@ export function SeasonAccordion({
           onPress={onMarkSeason}
           disabled={markDisabled}
           accessibilityRole="button"
-          accessibilityLabel={`Mark ${displayName} ${isFullyWatched ? "unwatched" : "watched"}`}
+          accessibilityLabel={rewatch && isFullyWatched ? `${displayName} watch options` : `Mark ${displayName} ${isFullyWatched ? "unwatched" : "watched"}`}
           accessibilityState={{ disabled: markDisabled, busy: isMarking }}
           className="w-[56px] items-center justify-center active:bg-bg-elevated disabled:opacity-60"
         >
-          <WatchCheck checked={isFullyWatched} loading={isMarking} size={24} />
+          <WatchCheck checked={isFullyWatched && !isRewatchPending} rewatch={isFullyWatched && !!rewatch} loading={isMarking} size={24} />
         </Pressable>
       </View>
       {isExpanded && (
@@ -389,8 +401,11 @@ export function SeasonAccordion({
                     availability={availability}
                     onToggle={() => onToggleEpisode(episode)}
                     onOpenDetails={() => onOpenEpisode(episode)}
-                    onSwipeAction={(action) => onEpisodeSwipeAction?.(episode, action)}
+                    onSwipeAction={(action, snapshot) => onEpisodeSwipeAction?.(episode, action, snapshot)}
                     watchCount={watchCount}
+                    watchedAt={episodeWatchedAt?.[key]}
+                    rewatch={watched ? episodeRewatchStates?.get(key) : undefined}
+                    rewatchStartedAt={rewatchStartedAt}
                   />
                 );
               })}

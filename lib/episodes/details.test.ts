@@ -153,3 +153,12 @@ test("the title's own artwork is no still of an episode", () => {
   }
   assert.equal(episodeArt(episode(1, 1, { stillUrl: show.backdropUrl }), show, { stillPath: "/real.jpg", stills: [] }).still?.id, "/real.jpg");
 });
+
+test("during a rewatch the button marks an episode again, and afterwards offers its options", () => {
+  const base = { watched: true, progress: "ready" as const, isUpdating: false, availability: { isReleased: true, stateLabel: "Released" } };
+  assert.deepEqual(watchAction({ ...base, rewatch: "pending", watchCount: 2 }), { kind: "rewatch", label: "Mark rewatched", short: "Rewatch", disabled: false });
+  assert.deepEqual(watchAction({ ...base, rewatch: "done", watchCount: 2 }), { kind: "options", label: "Rewatched 2× · Options", short: "Rewatched 2×", disabled: false });
+  assert.equal(watchAction({ ...base, rewatch: "pending", isUpdating: true }).kind, "saving");
+  // Unwatched on another device meanwhile: it is an ordinary first watch again.
+  assert.equal(watchAction({ ...base, watched: false, rewatch: "pending" }).kind, "mark");
+});

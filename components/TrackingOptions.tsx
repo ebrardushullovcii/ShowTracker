@@ -27,6 +27,8 @@ type Props = {
   names?: string[];
   hasProgress: boolean;
   movie: boolean;
+  /** Start a rewatch on Home, or stop the one that is there. */
+  rewatch?: { running: boolean; detail: string; busy: boolean; onPress: () => void };
   onSelect: (status: UserTrackingStatus) => void;
   onShareWatch: (names: string[]) => void;
   onRemove: () => void;
@@ -149,7 +151,7 @@ function WatchTogether({
 }
 
 export function TrackingOptions(props: Props) {
-  const { options, current, inLibrary, movie, shared, onSelect, onRemove } = props;
+  const { options, current, inLibrary, movie, shared, rewatch, onSelect, onRemove } = props;
   return (
     <SheetScrollView
       keyboardShouldPersistTaps="handled"
@@ -158,6 +160,21 @@ export function TrackingOptions(props: Props) {
       contentContainerClassName="gap-3 px-dialog-gutter pb-dialog-gutter pt-1"
     >
       {!movie ? <WatchTogether {...props} /> : null}
+      {rewatch ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: rewatch.busy, busy: rewatch.busy }}
+          disabled={rewatch.busy}
+          onPress={rewatch.onPress}
+          className={`min-h-14 flex-row items-center gap-3 rounded-[20px] bg-[#1c203a] px-4 py-3 active:opacity-75 ${rewatch.busy ? "opacity-50" : ""}`}
+        >
+          <Ionicons name={rewatch.running ? "stop-circle-outline" : "repeat"} size={22} color="#a5b4fc" />
+          <View className="flex-1">
+            <Text className="text-base font-title text-white">{rewatch.running ? "Stop rewatching" : "Rewatch from the start"}</Text>
+            <Text className="mt-0.5 text-sm text-[#c7d2fe]">{rewatch.detail}</Text>
+          </View>
+        </Pressable>
+      ) : null}
       <View className="overflow-hidden rounded-[20px] bg-bg-elevated">
         {options.map(({ label, value, description }, index) => {
           const active = current === value && !(shared && value === "watching");

@@ -20,6 +20,20 @@ import { isEpisodeAtOrAfter } from "../lib/tracking/episode-order";
 import { parseShowRouteId } from "../lib/show-route";
 import { approvalStatus } from "./lib/accessPolicy";
 import { buildWatchedEpisodeRanges } from "../lib/tracking/watched-episode-ranges";
+import {
+  canShowRewatchOnHome,
+  isPendingInHomeRewatch,
+  lastWatchedAt,
+  measureRewatch,
+  newestWatches,
+  NO_HOME_REWATCH,
+  planHomeRewatch,
+  sameHomeRewatch,
+  settleHomeRewatch,
+  withoutLastWatch,
+  withRewatch,
+  type RewatchStart,
+} from "../lib/tracking/home-rewatch";
 import { deleteScheduleCacheBucket } from "./lib/scheduleCacheIndex";
 import { refreshWatchlistPush } from "./lib/watchlistPushSchedule";
 import { paginationOptsValidator, type GenericDocument, type WithoutSystemFields } from "convex/server";
@@ -209,6 +223,9 @@ const showLookupInput = {
   tvmazeId: v.optional(v.number()),
   mediaType: v.optional(v.union(v.literal("tv"), v.literal("anime"), v.literal("movie"))),
 };
+
+const rewatchSeasonLimits = v.array(v.object({ season: v.number(), maxEpisode: v.number() }));
+const episodePosition = v.object({ season: v.number(), episode: v.number() });
 
 const userShowStatusValidator = v.union(
   v.literal("watching"),
@@ -2524,13 +2541,7 @@ type TrackedWatchedEpisodeLike = Pick<
   | "watchHistory"
 >;
 
-function getEpisodeLastWatchedAt(entry: TrackedWatchedEpisodeLike) {
-  const watchHistory = entry.watchHistory ?? [];
-  if (watchHistory.length > 0) {
-    return watchHistory[watchHistory.length - 1];
-  }
-  return entry.watchedAt;
-}
+const getEpisodeLastWatchedAt: (entry: TrackedWatchedEpisodeLike) => number = lastWatchedAt;
 
 function isWatchedEpisodeWithinKnownShowBounds(
   show: ShowProgressMeta,
@@ -2671,7 +2682,54 @@ type TrackingRefreshOptions = {
   // and automatic repairs must never manufacture viewing activity.
   beforeEdit?: Doc<"userShows"> | null;
   removed?: Doc<"watchedEpisodes">[];
+  // Put the rewatch that was just logged on Home, if nothing new is left to watch.
+  startRewatch?: RewatchStart;
+  // Nothing was watched for the first time or unwatched. The status and who it is watched
+  // with are the viewer's own choice, so they stay as they are.
+  onlyRewatched?: boolean;
+  // A rewatch was taken back. Home goes back to the order it had before it.
+  undidRewatch?: boolean;
 };
+
+/** A signal that a rewatch moved along sits right after the last watch. Anything else replaced it. */
+function carriedSignalOrigin(viewer: Doc<"userShows">) {
+  return viewer.newEpisodeSignalAt !== undefined &&
+    viewer.newEpisodeSignalAt === (viewer.lastWatchedAt ?? viewer.addedAt) + 1
+    ? viewer.rewatchSignalRestoreAt : undefined;
+}
+
+/** Null when nobody knows how many episodes are out. */
+function getRemainingEpisodes(show: Doc<"shows">, userShow: Doc<"userShows">, now: number) {
+  const watchable = getWatchableEpisodeCountForShow(show);
+  return typeof watchable === "number"
+    ? Math.max(watchable - releasedWatchCount(userShow, now, show.releasedEpisodes), 0) : null;
+}
+
+function canStartHomeRewatch(show: Doc<"shows">, userShow: Doc<"userShows">, now: number) {
+  return canShowRewatchOnHome({
+    mediaType: show.mediaType,
+    status: userShow.status,
+    remainingEpisodes: getRemainingEpisodes(show, userShow, now),
+    active: userShow.homeRewatchActive,
+  });
+}
+
+function planHomeRewatchForShow(
+  show: Doc<"shows">, userShow: Doc<"userShows">, watchedEpisodes: Doc<"watchedEpisodes">[],
+  start: RewatchStart, now: number,
+) {
+  return planHomeRewatch({
+    ...start,
+    now,
+    rows: filterWatchedEpisodesWithinKnownShowBounds(watchedEpisodes, show),
+    excluded: [
+      ...(userShow.splitEpisodeAliases ?? []),
+      ...(userShow.earlyWatches?.filter((slot) => slot.at > now ||
+        (slot.dateOnly && slot.position !== undefined && slot.position > (show.releasedEpisodes ?? 0))) ?? []),
+      ...activePostponements(show, now),
+    ],
+  });
+}
 
 async function refreshUserShowTrackingAggregates(
   ctx: MutationCtx,
@@ -2785,18 +2843,20 @@ async function refreshUserShowTrackingAggregatesForDoc(
   let nextStatus = userShow.status;
 
   if (deriveStatus) {
-    nextStatus = getDerivedUserShowStatusFromProgress(
-      userShow.status,
-      {
-        mediaType: show.mediaType,
-        status: show.status,
-        totalEpisodes: show.totalEpisodes,
-        releasedEpisodes: show.releasedEpisodes,
-        totalSeasons: show.totalSeasons,
-      },
-      aggregates.watchedEpisodesCount,
-      { ...userShow, ...patch },
-    );
+    if (!options.onlyRewatched) {
+      nextStatus = getDerivedUserShowStatusFromProgress(
+        userShow.status,
+        {
+          mediaType: show.mediaType,
+          status: show.status,
+          totalEpisodes: show.totalEpisodes,
+          releasedEpisodes: show.releasedEpisodes,
+          totalSeasons: show.totalSeasons,
+        },
+        aggregates.watchedEpisodesCount,
+        { ...userShow, ...patch },
+      );
+    }
     const before = options.beforeEdit;
     // Restore a viewer's own released backlog after an explicit Undo, or
     // carry an existing catch-up signal across edits (including rewatch).
@@ -2818,6 +2878,57 @@ async function refreshUserShowTrackingAggregatesForDoc(
         }
       }
     }
+    // Watching an older episode again is newer than the signal of an episode that just came
+    // out. That episode is still waiting, so its signal stays in front. Only when no new
+    // episode was marked: that could be the very one the signal was for.
+    const onlyRewatched = before && (before.watchedEpisodeRanges !== undefined
+      ? before.watchedEpisodeRanges === watchedEpisodeRanges
+      : (before.watchedEpisodesCount ?? 0) === aggregates.watchedEpisodesCount);
+    if (before && onlyRewatched && (before.status === "watching" || before.status === "completed") &&
+        (nextStatus === "watching" || nextStatus === "completed") && show.mediaType !== "movie" &&
+        !options.removed && patch.newEpisodeSignalAt === undefined && aggregates.lastWatchedAt !== undefined &&
+        (before.newEpisodeSignalAt ?? 0) > (before.lastWatchedAt ?? before.addedAt) &&
+        releasedWatchCount({ ...userShow, ...patch }, now, show.releasedEpisodes) <=
+          releasedWatchCount(before, now, show.releasedEpisodes)) {
+      patch.newEpisodeSignalAt = Math.max(userShow.newEpisodeSignalAt ?? 0, aggregates.lastWatchedAt + 1);
+    }
+  }
+
+  // Where the signal was before a rewatch moved it along, for as long as that can be taken back.
+  const signalBefore = options.beforeEdit ?? userShow;
+  const sameEpisodes = userShow.watchedEpisodeRanges !== undefined
+    ? userShow.watchedEpisodeRanges === watchedEpisodeRanges
+    : (userShow.watchedEpisodesCount ?? 0) === aggregates.watchedEpisodesCount;
+  let signalOrigin = sameEpisodes || options.removed ? carriedSignalOrigin(signalBefore) : undefined;
+  if (options.undidRewatch && signalOrigin !== undefined) {
+    const last = aggregates.lastWatchedAt ?? userShow.addedAt;
+    if (last < signalOrigin) {
+      patch.newEpisodeSignalAt = signalOrigin;
+      signalOrigin = undefined;
+    } else {
+      patch.newEpisodeSignalAt = last + 1;
+    }
+  } else if (options.onlyRewatched && patch.newEpisodeSignalAt !== undefined &&
+      patch.newEpisodeSignalAt !== signalBefore.newEpisodeSignalAt &&
+      (signalBefore.newEpisodeSignalAt ?? 0) > (signalBefore.lastWatchedAt ?? signalBefore.addedAt)) {
+    signalOrigin ??= signalBefore.newEpisodeSignalAt;
+  }
+  const signalOriginChanged = signalOrigin !== userShow.rewatchSignalRestoreAt;
+  if (signalOriginChanged) patch.rewatchSignalRestoreAt = signalOrigin;
+
+  let rewatch = nextStatus === "watching" || nextStatus === "completed"
+    ? settleHomeRewatch(userShow.homeRewatch, watchedEpisodes, now) : NO_HOME_REWATCH;
+  if (options.startRewatch) {
+    const current = { ...userShow, ...patch, status: nextStatus };
+    if (canStartHomeRewatch(show, current, now)) {
+      rewatch = planHomeRewatchForShow(show, current, watchedEpisodes, options.startRewatch, now) ?? rewatch;
+    }
+  }
+  const rewatchChanged = !sameHomeRewatch(userShow, rewatch);
+  if (rewatchChanged) {
+    Object.assign(patch, rewatch);
+    // Home finds rewatches by their media type, which tracking rows from long ago lack.
+    if (rewatch.homeRewatchActive && !userShow.mediaType) patch.mediaType = show.mediaType;
   }
 
   if (nextStatus !== userShow.status) {
@@ -2842,7 +2953,7 @@ async function refreshUserShowTrackingAggregatesForDoc(
   }
 
   const shouldClearWatchingWithOthers =
-    nextStatus !== "watching" &&
+    !options.onlyRewatched && nextStatus !== "watching" &&
     (userShow.watchingWithOthers === true || (userShow.watchingWithNames?.length ?? 0) > 0);
   if (shouldClearWatchingWithOthers) {
     patch.watchingWithOthers = undefined;
@@ -2854,6 +2965,8 @@ async function refreshUserShowTrackingAggregatesForDoc(
     (patch.newEpisodeSignalAt !== undefined && patch.newEpisodeSignalAt !== userShow.newEpisodeSignalAt) ||
     JSON.stringify(userShow.earlyWatches) !== JSON.stringify(patch.earlyWatches) ||
     userShow.watchedEpisodeRanges !== watchedEpisodeRanges ||
+    rewatchChanged ||
+    signalOriginChanged ||
     shouldClearWatchingWithOthers;
   if (patched) {
     await ctx.db.patch(userShow._id, patch);
@@ -5079,6 +5192,7 @@ export const markUserShowAutoPausedForRepair = internalMutation({
       completedAt: undefined,
       droppedAt: undefined,
       autoPausedAt: args.autoPausedAt,
+      ...NO_HOME_REWATCH,
     });
     await upsertFeedProjectionForUserShow(ctx, args.userShowId);
 
@@ -5616,6 +5730,9 @@ export const getUserShowTracking = query({
         relationRootAnilistId: null,
         watchingWithOthers: false,
         watchingWithNames: [],
+        homeRewatchActive: false,
+        homeRewatchStartedAt: null as number | null,
+        canStartHomeRewatch: false,
       };
     }
 
@@ -5630,6 +5747,9 @@ export const getUserShowTracking = query({
         relationRootAnilistId: null,
         watchingWithOthers: false,
         watchingWithNames: [],
+        homeRewatchActive: false,
+        homeRewatchStartedAt: null as number | null,
+        canStartHomeRewatch: false,
       };
     }
 
@@ -5704,6 +5824,9 @@ export const getUserShowTracking = query({
         userShow?.relationRootAnilistId ?? show.rootAnilistId ?? show.anilistId ?? null,
       watchingWithOthers: userShow?.watchingWithOthers ?? false,
       watchingWithNames: userShow?.watchingWithNames ?? [],
+      homeRewatchActive: userShow?.homeRewatchActive === true,
+      homeRewatchStartedAt: userShow?.homeRewatchActive ? (userShow.homeRewatch?.startedAt ?? null) : null,
+      canStartHomeRewatch: userShow !== null && canStartHomeRewatch(show, userShow, Date.now()),
     };
   },
 });
@@ -5902,7 +6025,7 @@ export const getWatchedSeasonProgress = query({
     const watchedEpisodes = await ctx.db
       .query("watchedEpisodes")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
-      .take(5000);
+      .collect();
 
     const watchedBySeason = new Map<number, Set<number>>();
     for (const entry of filterWatchedEpisodesWithinKnownShowBounds(watchedEpisodes, show)) {
@@ -7040,6 +7163,10 @@ export const setWatchlistStatus = mutation({
       patch.droppedAt = undefined;
     }
 
+    if (args.status === "paused" || args.status === "dropped" || args.status === "plan_to_watch") {
+      Object.assign(patch, NO_HOME_REWATCH);
+    }
+
     // Clear autoPausedAt when manually changing status
     if (existing.autoPausedAt) {
       patch.autoPausedAt = undefined;
@@ -7640,6 +7767,16 @@ export const toggleEpisodeWatched = mutation({
     confirmedEarlyAt: v.optional(v.number()),
     confirmedSeasonSizes: v.optional(v.array(v.number())),
     confirmedDatedEpisodes: v.optional(v.array(v.number())),
+    // For "rewatch": also show the rewatch on Home, from this episode on.
+    showOnHome: v.optional(v.boolean()),
+    seasonLimits: v.optional(rewatchSeasonLimits),
+    // For "rewatch": only if it is still to do in the rewatch on Home. A repeated tap changes nothing.
+    onlyPendingInRewatch: v.optional(v.boolean()),
+    // The rewatch on Home this was asked for. If another one runs by now, nothing changes.
+    expectedStartedAt: v.optional(v.number()),
+    // The watch the viewer saw when asking to rewatch. A retry or stale screen changes nothing.
+    expectedWatchCount: v.optional(v.number()),
+    expectedWatchedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
@@ -7655,9 +7792,7 @@ export const toggleEpisodeWatched = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .collect();
 
-    const existingEpisode = watchedEpisodes.find(
-      (entry) => entry.season === args.season && entry.episode === args.episode
-    );
+    const existingEpisode = newestWatches(watchedEpisodes).get(`${args.season}:${args.episode}`);
 
     // Their screen can be behind. An episode that already is what they asked for stays as it is.
     if (args.action === "toggle" && args.watched !== undefined && args.watched === (existingEpisode !== undefined)) {
@@ -7666,6 +7801,46 @@ export const toggleEpisodeWatched = mutation({
         watchedEpisodes: userShow?.watchedEpisodesCount ?? 0,
         watchCount: existingEpisode?.watchCount ?? (args.watched ? 1 : 0),
       };
+    }
+
+    if (args.expectedStartedAt !== undefined && userShow?.homeRewatch?.startedAt !== args.expectedStartedAt) {
+      return {
+        watched: existingEpisode !== undefined,
+        watchCount: existingEpisode ? existingEpisode.watchCount ?? 1 : 0,
+        isRewatch: false,
+        watchedAt: existingEpisode && lastWatchedAt(existingEpisode),
+      };
+    }
+
+    if (args.action === "rewatch") {
+      // Rewatching only ever adds to an episode the viewer already has tracked. Asked for
+      // after another device removed the title or unwatched the episode, it must not recreate
+      // the title or take away the chance to undo the removal.
+      if (!userShow || !existingEpisode) {
+        return { watched: false, watchCount: 0, isRewatch: false, watchedAt: undefined as number | undefined };
+      }
+      const currentCount = existingEpisode.watchCount ?? 1;
+      const currentWatchedAt = lastWatchedAt(existingEpisode);
+      const { homeRewatchActive, homeRewatch } = userShow;
+      const staleWatch = (args.expectedWatchCount !== undefined && args.expectedWatchCount !== currentCount) ||
+        (args.expectedWatchedAt !== undefined && args.expectedWatchedAt !== currentWatchedAt);
+      const alreadyActive = args.showOnHome && homeRewatchActive === true;
+      const unguardedReplay = args.showOnHome &&
+        args.expectedWatchCount === undefined &&
+        args.expectedWatchedAt === undefined &&
+        !!homeRewatch &&
+        homeRewatch.from?.season === args.season &&
+        homeRewatch.from.episode === args.episode &&
+        currentWatchedAt >= homeRewatch.startedAt;
+      if (staleWatch || alreadyActive || unguardedReplay ||
+          (args.onlyPendingInRewatch && !isPendingInHomeRewatch(userShow, existingEpisode))) {
+        return {
+          watched: true,
+          watchCount: currentCount,
+          isRewatch: false,
+          watchedAt: currentWatchedAt as number | undefined,
+        };
+      }
     }
 
     let position: number | undefined;
@@ -7712,15 +7887,9 @@ export const toggleEpisodeWatched = mutation({
 
     if (existingEpisode) {
       if (args.action === "rewatch") {
-        const currentCount = existingEpisode.watchCount ?? 1;
-        const currentHistory = existingEpisode.watchHistory ?? [existingEpisode.watchedAt];
-        
-        await ctx.db.patch(existingEpisode._id, {
-          watchCount: currentCount + 1,
-          watchHistory: [...currentHistory, now],
-          watchedAt: now,
-          runtime: args.runtime ?? existingEpisode.runtime ?? args.show.episodeRuntime,
-        });
+        const rewatched = withRewatch(existingEpisode, now);
+
+        await ctx.db.patch(existingEpisode._id, rewatched);
 
         if (userShow) {
           await ctx.db.patch(userShow._id, {
@@ -7728,15 +7897,38 @@ export const toggleEpisodeWatched = mutation({
           });
         }
 
-        await refreshUserShowTrackingAggregates(ctx, userId, showId, { beforeEdit: userShow });
+        const episode = { season: args.season, episode: args.episode };
+        await refreshUserShowTrackingAggregates(ctx, userId, showId, {
+          beforeEdit: userShow,
+          onlyRewatched: true,
+          ...(args.showOnHome && args.season > 0 && {
+            startRewatch: { from: episode, anchor: episode, seasonLimits: args.seasonLimits },
+          }),
+        });
 
         return {
           watched: true,
-          watchCount: currentCount + 1,
+          watchCount: rewatched.watchCount,
           isRewatch: true,
+          watchedAt: rewatched.watchedAt as number | undefined,
         };
       } else {
-        await ctx.db.delete(existingEpisode._id);
+        const currentCount = existingEpisode.watchCount ?? 1;
+        const currentWatchedAt = lastWatchedAt(existingEpisode);
+        if ((args.expectedWatchCount !== undefined && args.expectedWatchCount !== currentCount) ||
+            (args.expectedWatchedAt !== undefined && args.expectedWatchedAt !== currentWatchedAt)) {
+          return {
+            watched: true,
+            watchedEpisodes: userShow?.watchedEpisodesCount ?? 0,
+            watchCount: currentCount,
+          };
+        }
+        const matchingEpisodes = watchedEpisodes.filter(
+          (entry) => entry.season === args.season && entry.episode === args.episode
+        );
+        for (const row of matchingEpisodes) {
+          await ctx.db.delete(row._id);
+        }
 
         // If status was "completed", always change to "watching" when unwatching
         // This handles cases where episode counts might be inaccurate due to data issues
@@ -7749,7 +7941,7 @@ export const toggleEpisodeWatched = mutation({
         }
 
         const refreshed = await refreshUserShowTrackingAggregates(ctx, userId, showId, {
-          beforeEdit: userShow, removed: [existingEpisode],
+          beforeEdit: userShow, removed: matchingEpisodes,
         });
 
         return {
@@ -7845,42 +8037,31 @@ export const batchRewatchEpisodes = mutation({
         runtime: v.optional(v.number()),
       })
     ),
+    // Only the ones still to do in the rewatch on Home. The others stay as they are.
+    onlyPendingInRewatch: v.optional(v.boolean()),
+    // The rewatch on Home this was asked for. If another one runs by now, nothing changes.
+    expectedStartedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await getCurrentUserId(ctx);
     const { showId, show, stored } = await ensureShowRecord(ctx, args.show);
     const now = Date.now();
 
-    let userShow = await ctx.db
+    const userShow = await ctx.db
       .query("userShows")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .unique();
 
-    await requireReleasedEpisodes(ctx, stored, userShow, args.episodes, undefined, args.timeZone);
+    // Rewatching only ever applies to a title the viewer still tracks. Asked for after
+    // another device removed the title, it must not recreate it or block Undo Removal.
     if (!userShow) {
-      const relationRootAnilistId = resolveAnimeRelationRoot(
-        show,
-        null,
-        args.show.rootAnilistId
-      );
-      const userShowId = await ctx.db.insert("userShows", {
-        userId,
-        showId,
-        status: "watching",
-        mediaType: args.show.mediaType,
-        watchedEpisodesCount: 0,
-        watchedTotalCount: 0,
-        watchedRuntimeMinutes: 0,
-        ...(typeof relationRootAnilistId === "number"
-          ? {
-              relationRootAnilistId,
-              isAutoTracked: false,
-            }
-          : {}),
-        addedAt: now,
-        lastWatchedAt: now,
-      });
-      userShow = await ctx.db.get(userShowId);
+      return {
+        processedCount: 0,
+        updatedCount: 0,
+        insertedCount: 0,
+        watchedEpisodes: 0,
+        status: "plan_to_watch" as const,
+      };
     }
 
     const watchedEpisodes = await ctx.db
@@ -7888,14 +8069,33 @@ export const batchRewatchEpisodes = mutation({
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
       .collect();
 
-    const existingByKey = new Map<string, Doc<"watchedEpisodes">>();
-    for (const entry of watchedEpisodes) {
-      existingByKey.set(`${entry.season}:${entry.episode}`, entry);
-    }
+    const existingByKey = newestWatches(watchedEpisodes);
+    const isOtherRewatch = args.expectedStartedAt !== undefined &&
+      userShow.homeRewatch?.startedAt !== args.expectedStartedAt;
 
     const uniqueEpisodes = Array.from(
       new Map(args.episodes.map((entry) => [`${entry.season}:${entry.episode}`, entry])).values()
-    );
+    ).filter((entry) => {
+      if (isOtherRewatch) return false;
+      if (!args.onlyPendingInRewatch) return true;
+      const existing = existingByKey.get(`${entry.season}:${entry.episode}`);
+      return !!existing && isPendingInHomeRewatch(userShow, existing);
+    });
+    if ((args.onlyPendingInRewatch || isOtherRewatch) && !uniqueEpisodes.length) {
+      return {
+        processedCount: 0,
+        updatedCount: 0,
+        insertedCount: 0,
+        watchedEpisodes: userShow.watchedEpisodesCount ?? 0,
+        status: userShow.status,
+      };
+    }
+
+    // As with a single one: what was already watched can be watched again.
+    await requireReleasedEpisodes(ctx, stored, userShow,
+      uniqueEpisodes.filter((entry) => !existingByKey.has(`${entry.season}:${entry.episode}`)), undefined, args.timeZone);
+    const onlyRewatched =
+      uniqueEpisodes.every((entry) => existingByKey.has(`${entry.season}:${entry.episode}`));
 
     let updatedCount = 0;
     let insertedCount = 0;
@@ -7905,15 +8105,7 @@ export const batchRewatchEpisodes = mutation({
       const existing = existingByKey.get(key);
 
       if (existing) {
-        const currentCount = existing.watchCount ?? 1;
-        const currentHistory = existing.watchHistory ?? [existing.watchedAt];
-
-        await ctx.db.patch(existing._id, {
-          watchCount: currentCount + 1,
-          watchHistory: [...currentHistory, now],
-          watchedAt: now,
-          runtime: entry.runtime ?? existing.runtime ?? args.show.episodeRuntime,
-        });
+        await ctx.db.patch(existing._id, withRewatch(existing, now));
         updatedCount += 1;
       } else {
         await ctx.db.insert("watchedEpisodes", {
@@ -7942,7 +8134,7 @@ export const batchRewatchEpisodes = mutation({
       [...watchedEpisodes, ...insertedEpisodesForAggregate],
       show
     ).watchedEpisodesCount;
-    const nextStatus = getDerivedUserShowStatusFromProgress(
+    const nextStatus = onlyRewatched && userShow ? userShow.status : getDerivedUserShowStatusFromProgress(
       userShow?.status,
       show,
       totalWatched,
@@ -7969,14 +8161,14 @@ export const batchRewatchEpisodes = mutation({
         }
       }
 
-      if (nextStatus === "completed") {
+      if (nextStatus === "completed" && !onlyRewatched) {
         updateData.completedAt = now;
       }
 
       await ctx.db.patch(userShow._id, updateData);
     }
 
-    const refreshed = await refreshUserShowTrackingAggregates(ctx, userId, showId, { beforeEdit: userShow });
+    const refreshed = await refreshUserShowTrackingAggregates(ctx, userId, showId, { beforeEdit: userShow, onlyRewatched });
 
     return {
       processedCount: uniqueEpisodes.length,
@@ -7985,6 +8177,167 @@ export const batchRewatchEpisodes = mutation({
       watchedEpisodes: refreshed?.watchedEpisodesCount ?? totalWatched,
       status: refreshed?.status ?? nextStatus,
     };
+  },
+});
+
+async function trackedTitle(ctx: QueryCtx, userId: Id<"users">, title: Parameters<typeof findShowByLookup>[1]) {
+  const show = await findShowByLookup(ctx, title);
+  const userShow = show && await ctx.db
+    .query("userShows")
+    .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
+    .unique();
+  return show && userShow ? { show, userShow } : null;
+}
+
+const watchesOf = (ctx: QueryCtx, { userId, showId }: Doc<"userShows">) => ctx.db
+  .query("watchedEpisodes")
+  .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", showId))
+  .collect();
+
+/** The titles being rewatched, for their own group on Home. Reads nothing when there are none. */
+export const getHomeRewatchingFeed = query({
+  args: {
+    limit: v.optional(v.number()),
+    mediaFilter: homeFeedMediaFilterValidator,
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const limit = Math.max(1, Math.min(args.limit ?? HOME_FEED_MAX_RESULTS, HOME_FEED_SECONDARY_MAX_RESULTS));
+    const pages = await Promise.all((args.mediaFilter ? [args.mediaFilter] : ["tv", "anime"] as const).map((mediaType) =>
+      ctx.db
+        .query("userShows")
+        .withIndex("by_user_media_homeRewatch_activityAt", (q) =>
+          q.eq("userId", userId as Id<"users">).eq("mediaType", mediaType).eq("homeRewatchActive", true))
+        .order("desc")
+        .take(limit)));
+    const rows = pages.flat()
+      .filter(({ status }) => status === "watching" || status === "completed")
+      .sort((a, b) => (b.homeRewatchActivityAt ?? 0) - (a.homeRewatchActivityAt ?? 0))
+      .slice(0, limit);
+    const items = await Promise.all(rows.map(async ({ showId, homeRewatch, homeRewatchActivityAt }) => {
+      const show = await ctx.db.get(showId);
+      const id = show && getShowRouteId(show);
+      if (!show || !id || !homeRewatch) return null;
+      return {
+        id,
+        title: show.title,
+        mediaType: show.mediaType,
+        posterUrl: show.posterUrl ?? null,
+        completedCount: homeRewatch.completedCount,
+        totalCount: homeRewatch.totalCount,
+        nextEpisode: homeRewatch.nextEpisode ?? null,
+        passNumber: homeRewatch.passNumber ?? null,
+        startedAt: homeRewatch.startedAt,
+        activityAt: homeRewatchActivityAt ?? homeRewatch.startedAt,
+      };
+    }));
+    return items.filter((item): item is NonNullable<typeof item> => item !== null);
+  },
+});
+
+/** Which episodes of a rewatch are done. Only asked for while there is one. */
+export const getActiveRewatchProgress = query({
+  args: showLookupInput,
+  handler: async (ctx, args) => {
+    const userId = await getCurrentUserId(ctx);
+    const tracked = hasLookupArgs(args) ? await trackedTitle(ctx, userId, args) : null;
+    const rewatch = tracked?.userShow.homeRewatchActive ? tracked.userShow.homeRewatch : undefined;
+    if (!tracked || !rewatch) return null;
+    const progress = measureRewatch(rewatch, await watchesOf(ctx, tracked.userShow));
+    if (!progress) return null;
+    return {
+      startedAt: rewatch.startedAt,
+      passNumber: rewatch.passNumber ?? null,
+      targetRanges: rewatch.targetRanges,
+      totalCount: progress.totalCount,
+      completedCount: progress.completedCount,
+      nextEpisode: progress.nextEpisode ?? null,
+      doneEpisodeKeys: progress.doneEpisodeKeys,
+      seasons: progress.seasons,
+    };
+  },
+});
+
+/** Puts a rewatch on Home without marking anything. From the first episode, unless told where. */
+export const startHomeRewatch = mutation({
+  args: {
+    show: v.object(showInput),
+    from: v.optional(episodePosition),
+    anchor: v.optional(episodePosition),
+    seasonLimits: v.optional(rewatchSeasonLimits),
+  },
+  handler: async (ctx, { show: title, ...start }): Promise<{
+    started: boolean;
+    active: boolean;
+    reason: "ok" | "not_tracked" | "already_active" | "not_caught_up" | "nothing_to_rewatch";
+  }> => {
+    const userId = await getCurrentUserId(ctx);
+    const tracked = await trackedTitle(ctx, userId, title);
+    if (!tracked) return { started: false, active: false, reason: "not_tracked" };
+    const { show, userShow } = tracked;
+    const now = Date.now();
+    if (userShow.homeRewatchActive) return { started: false, active: true, reason: "already_active" };
+    if (!canStartHomeRewatch(show, userShow, now)) return { started: false, active: false, reason: "not_caught_up" };
+    const special = start.from?.season === 0 || start.anchor?.season === 0;
+    const rewatch = special ? null : planHomeRewatchForShow(show, userShow, await watchesOf(ctx, userShow), start, now);
+    if (!rewatch) return { started: false, active: false, reason: "nothing_to_rewatch" };
+    await ctx.db.patch(userShow._id, { ...rewatch, mediaType: userShow.mediaType ?? show.mediaType });
+    return { started: true, active: true, reason: "ok" };
+  },
+});
+
+/** Takes a rewatch off Home, finished or not. Every watch stays counted. */
+export const stopHomeRewatch = mutation({
+  args: { show: v.object(showInput), expectedStartedAt: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const tracked = await trackedTitle(ctx, await getCurrentUserId(ctx), args.show);
+    const rewatch = tracked?.userShow.homeRewatch;
+    if (!rewatch || (args.expectedStartedAt !== undefined && rewatch.startedAt !== args.expectedStartedAt)) {
+      return { stopped: false };
+    }
+    await ctx.db.patch(tracked.userShow._id, NO_HOME_REWATCH);
+    return { stopped: true };
+  },
+});
+
+/** Takes back the last watch of an episode that was watched more than once. Never unwatches it. */
+export const undoEpisodeRewatch = mutation({
+  args: {
+    show: v.object(showInput),
+    season: v.number(),
+    episode: v.number(),
+    // How often it was watched when this was asked for, so asking twice takes back one.
+    expectedWatchCount: v.optional(v.number()),
+    // When the watch to take back was made. A later one can have brought the count back to the same.
+    expectedWatchedAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getCurrentUserId(ctx);
+    const tracked = await trackedTitle(ctx, userId, args.show);
+    if (!tracked) return { undone: false, watchCount: 0, watchedAt: undefined as number | undefined };
+    const { show, userShow } = tracked;
+    const rows = await ctx.db
+      .query("watchedEpisodes")
+      .withIndex("by_user_show_season_episode", (q) =>
+        q.eq("userId", userId).eq("showId", show._id).eq("season", args.season).eq("episode", args.episode))
+      .collect();
+    const latest = newestWatches(rows).get(`${args.season}:${args.episode}`);
+    const before = latest && withoutLastWatch(latest);
+    if (!before || (args.expectedWatchCount !== undefined && args.expectedWatchCount !== latest.watchCount) ||
+        (args.expectedWatchedAt !== undefined && args.expectedWatchedAt !== lastWatchedAt(latest))) {
+      return { undone: false, watchCount: latest ? latest.watchCount ?? 1 : 0, watchedAt: latest ? lastWatchedAt(latest) : undefined };
+    }
+    await ctx.db.patch(latest._id, before);
+    // A release signal from before this watch was dealt with. Taking the watch back must not
+    // bring the title up as new when everything that is out was watched.
+    if (userShow.newEpisodeSignalAt !== undefined &&
+        userShow.newEpisodeSignalAt <= (userShow.lastWatchedAt ?? userShow.addedAt) &&
+        getRemainingEpisodes(show, userShow, Date.now()) === 0) {
+      await ctx.db.patch(userShow._id, { newEpisodeSignalAt: undefined });
+    }
+    await refreshUserShowTrackingAggregates(ctx, userId, show._id, { deriveStatus: false, undidRewatch: true });
+    return { undone: true, watchCount: before.watchCount, watchedAt: before.watchedAt as number | undefined };
   },
 });
 
@@ -8592,6 +8945,7 @@ export const clearShowWatched = mutation({
       await ctx.db.delete(entry._id);
     }
 
+    if (userShow?.homeRewatch) await ctx.db.patch(userShow._id, NO_HOME_REWATCH);
     if (userShow && eligible.length === watchedEpisodes.length) {
       await ctx.db.patch(userShow._id, {
         status: "plan_to_watch",
@@ -8794,6 +9148,8 @@ export const clearRelatedAnimeWatched = mutation({
         showsCleared += 1;
       }
 
+      if (userShow.homeRewatch) await ctx.db.patch(userShow._id, NO_HOME_REWATCH);
+
       // The cap can stop halfway through a title. Its counts, ranges and feed row must still
       // match the episodes that are left, and paused or dropped titles stay that way.
       if (!remainingEpisodes || removedForShow > 0) {
@@ -8921,6 +9277,7 @@ export const pauseOtherRelatedAnimeEntries = mutation({
         completedAt: undefined,
         droppedAt: undefined,
         autoPausedAt: now,
+        ...NO_HOME_REWATCH,
       });
       await upsertFeedProjectionForUserShow(ctx, userShow._id);
       pausedCount += 1;
@@ -10031,7 +10388,7 @@ export const getEpisodeWatchHistory = query({
           .eq("episode", args.episode)
       )
       .collect();
-    const watchedEntry = watchedEntries[0];
+    const watchedEntry = newestWatches(watchedEntries).get(`${args.season}:${args.episode}`);
 
     if (!watchedEntry) {
       return null;
@@ -10268,14 +10625,15 @@ export const getEpisodeWatchCounts = query({
     const watchedEpisodes = await ctx.db
       .query("watchedEpisodes")
       .withIndex("by_user_show", (q) => q.eq("userId", userId).eq("showId", show._id))
-      .take(5000);
+      .collect();
 
-    return watchedEpisodes.flatMap((entry) =>
+    return Array.from(newestWatches(watchedEpisodes).values()).flatMap((entry) =>
       (entry.watchCount ?? 1) > 1
         ? [{
         season: entry.season,
         episode: entry.episode,
         count: entry.watchCount ?? 1,
+        lastWatchedAt: lastWatchedAt(entry),
           }]
         : []
     );
@@ -10449,6 +10807,7 @@ export const autoPauseInactiveShows = internalMutation({
           status: "paused",
           statusChangedAt: now,
           autoPausedAt: now,
+          ...NO_HOME_REWATCH,
         });
         await upsertFeedProjectionForUserShow(ctx, userShow._id);
         pausedCount++;

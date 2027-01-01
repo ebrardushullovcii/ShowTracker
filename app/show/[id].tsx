@@ -62,6 +62,8 @@ import { useBroughtBackElsewhere, useLibraryChanges } from "@/hooks/use-library-
 import { useAverageRuntime } from "@/hooks/use-average-runtime";
 import { DEFAULTS } from "@/lib/metadata-utils";
 import { confirmTrackingChange } from "@/lib/tracking-feedback";
+import { countRewatchScope, readRewatchRun, rewatchPassLabel, seasonsAround, skippedInRewatch, type RewatchStart } from "@/lib/tracking/home-rewatch";
+import type { EpisodeSwipeAction, SwipeWatchSnapshot } from "@/components/SwipeableEpisodeCard";
 import { SeasonAccordion } from "@/components/SeasonAccordion";
 import {
   ContinueTrackingRail,
@@ -159,6 +161,8 @@ type PreviousEpisodesPrompt = {
   missingEpisodes: NormalizedEpisode[];
   completedSeasonName: string;
   shouldPromptNextSeason: boolean;
+  /** The earlier ones were skipped in the rewatch on Home. They were all watched before. */
+  rewatch?: { startedAt: number };
 };
 
 type AnimeHomeRelationMode = "core_only" | "all_relations";
@@ -287,6 +291,9 @@ type WatchActionTarget =
       confirmedEpisodeKeys: string[];
       // Opened from the Unwatch swipe, so Rewatch is not offered.
       unwatchOnly: boolean;
+      // The watch state when this sheet opened, so stale actions cannot touch a newer watch.
+      expectedWatchCount?: number;
+      expectedWatchedAt?: number;
     }
   | {
       kind: "season";
@@ -295,6 +302,7 @@ type WatchActionTarget =
       season: NormalizedSeason;
       releasedEpisodes: NormalizedEpisode[];
       keepEpisodeKeys: string[];
+      rewatchGuard?: { onlyPendingInRewatch: true; expectedStartedAt: number };
     }
   | {
       kind: "show";
@@ -303,6 +311,7 @@ type WatchActionTarget =
       subtitle: string;
       releasedEpisodes: NormalizedEpisode[];
       keepEpisodeKeys: string[];
+      rewatchGuard?: { onlyPendingInRewatch: true; expectedStartedAt: number };
     };
 
 const seriesTrackingStatusOptions: {
@@ -945,6 +954,7 @@ export function ShowDetailScreen() {
   const [shareCollection, setShareCollection] = useState<ShareCollection | null>(null);
   const [movieWatchCount, setMovieWatchCount] = useState<number | null>(null);
   const [episodeWatchCounts, setEpisodeWatchCounts] = useState<Record<string, number>>({});
+  const [episodeWatchedAt, setEpisodeWatchedAt] = useState<Record<string, number>>({});
   const [hasRailInitialized, setHasRailInitialized] = useState(false);
   const [seasonWatchedKeys, setSeasonWatchedKeys] = useState<Record<number, Set<string>>>({});
   const [optimisticTrackingStatus, setOptimisticTrackingStatus] = useState<ShowTrackingStatus | null>(null);
@@ -996,6 +1006,7 @@ export function ShowDetailScreen() {
     setSeasonWatchedKeys({});
     setSeasonWatchedKeyErrors({});
     setEpisodeWatchCounts({});
+    setEpisodeWatchedAt({});
     setHasRailInitialized(false);
     setMovieWatchCount(null);
     setOptimisticTrackingStatus(null);
@@ -1035,6 +1046,10 @@ export function ShowDetailScreen() {
   const toggleEpisodeWatched = useMutation(api.shows.toggleEpisodeWatched);
   const batchMarkEpisodesWatched = useMutation(api.shows.batchMarkEpisodesWatched);
   const batchRewatchEpisodes = useMutation(api.shows.batchRewatchEpisodes);
+  const startHomeRewatch = useMutation(api.shows.startHomeRewatch);
+  const stopHomeRewatch = useMutation(api.shows.stopHomeRewatch);
+  const undoEpisodeRewatch = useMutation(api.shows.undoEpisodeRewatch);
+  const [isRewatchChanging, setIsRewatchChanging] = useState(false);
   const markSeasonWatched = useMutation(api.shows.markSeasonWatched);
   const unmarkSeasonWatched = useMutation(api.shows.unmarkSeasonWatched);
   const unmarkEpisodesWatchedFrom = useMutation(api.shows.unmarkEpisodesWatchedFrom);
@@ -1127,6 +1142,15 @@ export function ShowDetailScreen() {
   const trackingLoaded = tracking !== undefined || !canTrackShow;
   const isInWatchlist = trackingLoaded && tracking?.inWatchlist === true;
   
+  // The rewatch on Home, if there is one. Which episodes are done is only asked for then.
+  const hasRewatch = isInWatchlist && tracking?.homeRewatchActive === true;
+  const rewatchProgress = useQuery(api.shows.getActiveRewatchProgress, hasRewatch ? trackingArgs : "skip");
+  const rewatchRun = useMemo(
+    () => (hasRewatch && rewatchProgress ? readRewatchRun(rewatchProgress) : null),
+    [hasRewatch, rewatchProgress]
+  );
+  const canStartRewatch = isInWatchlist && !hasRewatch && tracking?.canStartHomeRewatch === true;
+
   // Use optimistic action-bar state if set, otherwise fall back to query result.
   const activeTrackingStatus: ShowTrackingStatus = optimisticTrackingStatus ?? (
     isTrackingStatus(tracking?.status)
@@ -1521,14 +1545,21 @@ export function ShowDetailScreen() {
   useEffect(() => {
     if (episodeWatchCountsData && episodeWatchCountsData.length > 0) {
       const counts: Record<string, number> = {};
+      const watchedAtMap: Record<string, number> = {};
       for (const entry of episodeWatchCountsData) {
-        counts[`${entry.season}:${entry.episode}`] = entry.count;
+        const key = `${entry.season}:${entry.episode}`;
+        counts[key] = entry.count;
+        if (typeof entry.lastWatchedAt === "number") {
+          watchedAtMap[key] = entry.lastWatchedAt;
+        }
       }
       setEpisodeWatchCounts(counts);
+      setEpisodeWatchedAt(watchedAtMap);
       return;
     }
 
     setEpisodeWatchCounts({});
+    setEpisodeWatchedAt({});
   }, [episodeWatchCountsData]);
 
   useEffect(() => {
@@ -2039,14 +2070,21 @@ export function ShowDetailScreen() {
   // rail opens at the end of the show instead of inside season 1.
   // Wait for tracking data so we know which episodes are watched
   const seasonProgressLoaded = watchedSeasonProgress !== undefined || episodeArgs === "skip";
+  const rewatchSeason = rewatchRun?.next?.season ?? null;
 
   useEffect(() => {
     if (
       seasons.length === 0 ||
       expandedSeasonsInitialized ||
       !trackingLoaded ||
-      !seasonProgressLoaded
+      !seasonProgressLoaded ||
+      (hasRewatch && rewatchProgress === undefined)
     ) {
+      return;
+    }
+    // During a rewatch every season is watched. The effect below opens the one it is in.
+    if (rewatchSeason !== null && getSeasonByNumber(rewatchSeason)) {
+      setExpandedSeasonsInitialized(true);
       return;
     }
 
@@ -2093,7 +2131,27 @@ export function ShowDetailScreen() {
     seasonLoading,
     resolveSeasonEpisodes,
     expandedSeasonsInitialized,
+    getSeasonByNumber,
+    hasRewatch,
+    rewatchProgress,
+    rewatchSeason,
   ]);
+
+  // Opens the season a rewatch is in, once for each rewatch. After that the viewer decides.
+  const openedRewatchRef = useRef<string | null>(null);
+  const rewatchStartedAt = rewatchRun?.startedAt ?? tracking?.homeRewatchStartedAt ?? null;
+  useEffect(() => {
+    if (!expandedSeasonsInitialized || rewatchSeason === null || !getSeasonByNumber(rewatchSeason)) return;
+    const rewatch = `${id}:${rewatchStartedAt}`;
+    if (openedRewatchRef.current === rewatch) return;
+    openedRewatchRef.current = rewatch;
+    setExpandedSeasons((prev) => ({ ...prev, [rewatchSeason]: true }));
+  }, [expandedSeasonsInitialized, getSeasonByNumber, id, rewatchSeason, rewatchStartedAt]);
+  // The rail needs the episodes of the season that comes next, also when the last one ends.
+  useEffect(() => {
+    if (rewatchSeason === null || !canLoadSeasons || seasonErrors[rewatchSeason]) return;
+    if (getSeasonByNumber(rewatchSeason)?.episodes === undefined) loadSeasonByNumber(rewatchSeason);
+  }, [canLoadSeasons, getSeasonByNumber, loadSeasonByNumber, rewatchSeason, seasonErrors]);
 
   useEffect(() => {
     if (!parsedId) {
@@ -2454,6 +2512,7 @@ export function ShowDetailScreen() {
     const before = { tracking, progress: watchedSeasonProgress };
     const ticks = seasonWatchedKeys;
     const counts = episodeWatchCounts;
+    const watchedAt = episodeWatchedAt;
     const movieCount = movieWatchCount;
     statusTurnRef.current += 1;
     movieTurn.current += 1;
@@ -2472,6 +2531,7 @@ export function ShowDetailScreen() {
           seasonLoadGenerationRef.current += 1;
           setSeasonWatchedKeys(ticks);
           setEpisodeWatchCounts(counts);
+          setEpisodeWatchedAt(watchedAt);
           setMovieWatchCount(movieCount);
           let undone = false;
           try {
@@ -2679,7 +2739,14 @@ export function ShowDetailScreen() {
 
   const runEpisodeToggle = async (
     episode: NormalizedEpisode,
-    action: "toggle" | "rewatch"
+    action: "toggle" | "rewatch",
+    rewatchOptions?: {
+      showOnHome?: boolean;
+      onlyPendingInRewatch?: boolean;
+      expectedStartedAt?: number;
+      expectedWatchCount?: number;
+      expectedWatchedAt?: number;
+    }
   ) => {
     if (!show) return;
     if (!canTrackShow) {
@@ -2707,6 +2774,8 @@ export function ShowDetailScreen() {
         episode: episode.episodeNumber,
         runtime: episode.runtime,
         action,
+        ...rewatchOptions,
+        ...(rewatchOptions?.showOnHome && { seasonLimits }),
         watched: action === "toggle" ? !wasWatched : undefined,
         ...(action === "toggle" && !wasWatched && episode.scheduledAt && episode.scheduledAt > Date.now()
           ? {
@@ -2717,18 +2786,39 @@ export function ShowDetailScreen() {
               .map((s, i) => s.seasonNumber === i + 1 ? (s.episodeCount ?? s.episodes?.length ?? 0) : 0),
           } : {}),
       });
-      if (action === "rewatch" || !wasWatched) confirmTrackingChange();
+      if (action === "rewatch" ? result.isRewatch : !wasWatched) confirmTrackingChange();
 
-      if (action === "rewatch" && result.watchCount) {
+      if (action === "rewatch" && result.watched && result.watchCount) {
         setEpisodeWatchCounts((prev) => ({
           ...prev,
           [key]: result.watchCount,
         }));
+        if (result.watchedAt !== undefined) {
+          const watchedAt = result.watchedAt;
+          setEpisodeWatchedAt((prev) => ({
+            ...prev,
+            [key]: watchedAt,
+          }));
+        }
       }
 
       if (action === "toggle") {
+        if (wasWatched && result.watched) {
+          setPendingOverrides((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          setTrackingError("Your watch history changed on another device. Review it and try again.", key);
+          return result;
+        }
         if (wasWatched) {
           setEpisodeWatchCounts((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          setEpisodeWatchedAt((prev) => {
             const next = { ...prev };
             delete next[key];
             return next;
@@ -2766,6 +2856,7 @@ export function ShowDetailScreen() {
         }
       }
       selectionFeedback();
+      return result;
     } catch (mutationError) {
       console.error("Failed to update episode", mutationError);
       if (action === "toggle") {
@@ -2780,6 +2871,202 @@ export function ShowDetailScreen() {
     } finally {
       setPendingEpisodeKeys((prev) => ({ ...prev, [key]: false }));
     }
+  };
+
+  // How many episodes each season is said to have. Anime has a single list, which can be half loaded.
+  const seasonLimits = show?.mediaType === "tv" ? seasons.flatMap((season) => {
+    const maxEpisode = Math.max(season.episodeCount ?? 0, ...(season.episodes ?? []).map((entry) => entry.episodeNumber));
+    // Also the ones of unknown size: a season left out here is left out of the rewatch.
+    return season.seasonNumber > 0 ? [{ season: season.seasonNumber, maxEpisode: season.episodeCount ? maxEpisode : 0 }] : [];
+  }) : [];
+
+  /** How many episodes a rewatch from here on would take in. */
+  const rewatchScope = (from: { season: number; episode: number }) => countRewatchScope({
+    from,
+    excluded: new Set([...heldKeys, ...(tracking?.progressAliases ?? []).map((slot) => `${slot.season}:${slot.episode}`)]),
+    seasons: seasons.map(({ seasonNumber }) => ({
+      season: seasonNumber,
+      keys: seasonWatchedKeys[seasonNumber] && !seasonWatchedKeyErrors[seasonNumber]
+        ? Array.from(watchedEpisodeKeys).filter((key) => key.startsWith(`${seasonNumber}:`)) : undefined,
+      watchedCount: getSeasonWatchedCount(seasonNumber),
+      maxEpisode: seasonLimits.find((limit) => limit.season === seasonNumber)?.maxEpisode,
+    })),
+  });
+
+  const shortCode = (episode: { seasonNumber: number; episodeNumber: number }) =>
+    show?.mediaType === "anime" ? `E${episode.episodeNumber}` : `S${episode.seasonNumber} E${episode.episodeNumber}`;
+
+  const startRewatch = async (start: RewatchStart = {}) => {
+    if (!show || isRewatchChanging) return false;
+    setIsRewatchChanging(true);
+    setTrackingError(null);
+    try {
+      const { active, reason } = await startHomeRewatch({ show: buildShowPayload(show), ...start, seasonLimits });
+      if (!active) {
+        setTrackingError(reason === "not_caught_up"
+          ? "Watch the episodes that are still waiting first. Then a rewatch can go on Home."
+          : "There is nothing to rewatch from here.");
+        return false;
+      }
+      confirmTrackingChange();
+      selectionFeedback();
+      showNotice({ message: "On Home under Rewatching" });
+      return true;
+    } catch (mutationError) {
+      console.error("Failed to start the rewatch", mutationError);
+      setTrackingError("Could not start the rewatch. Please try again.");
+      return false;
+    } finally {
+      setIsRewatchChanging(false);
+    }
+  };
+
+  const stopRewatch = async () => {
+    if (!show || isRewatchChanging || rewatchStartedAt === null) return false;
+    setIsRewatchChanging(true);
+    setTrackingError(null);
+    try {
+      const { stopped } = await stopHomeRewatch({ show: buildShowPayload(show), expectedStartedAt: rewatchStartedAt });
+      if (!stopped) {
+        setTrackingError("This rewatch was already changed on another device.");
+        return false;
+      }
+      selectionFeedback();
+      showNotice({ message: "Off Home. Your watches stay counted" });
+      return true;
+    } catch (mutationError) {
+      console.error("Failed to stop the rewatch", mutationError);
+      setTrackingError("Could not stop the rewatch. Please try again.");
+      return false;
+    } finally {
+      setIsRewatchChanging(false);
+    }
+  };
+
+  /** Takes back the last watch of an episode, and nothing from before it. */
+  const undoRewatch = async (episode: NormalizedEpisode, expectedWatchCount: number | undefined, expectedWatchedAt?: number) => {
+    if (!show) return false;
+    const key = episodeKeyOf(episode);
+    setPendingEpisodeKeys((prev) => ({ ...prev, [key]: true }));
+    setTrackingError(null);
+    try {
+      const { undone, watchCount, watchedAt } = await undoEpisodeRewatch({
+        show: buildShowPayload(show),
+        season: episode.seasonNumber,
+        episode: episode.episodeNumber,
+        expectedWatchCount,
+        expectedWatchedAt,
+      });
+      if (undone) {
+        setEpisodeWatchCounts((prev) => {
+          const next = { ...prev };
+          if (watchCount > 1) next[key] = watchCount;
+          else delete next[key];
+          return next;
+        });
+        setEpisodeWatchedAt((prev) => {
+          const next = { ...prev };
+          if (watchCount > 1 && watchedAt !== undefined) next[key] = watchedAt;
+          else delete next[key];
+          return next;
+        });
+        selectionFeedback();
+      }
+      return undone;
+    } catch (mutationError) {
+      console.error("Failed to undo the rewatch", mutationError);
+      return false;
+    } finally {
+      setPendingEpisodeKeys((prev) => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const undoRewatchFromPage = async (
+    episode: NormalizedEpisode,
+    expected?: { watchCount?: number; watchedAt?: number }
+  ) => {
+    const key = episodeKeyOf(episode);
+    if (pendingEpisodeKeys[key]) return;
+    // When a menu or open swipe captured a watch snapshot, never fall back to a
+    // newer live watch that arrived while the control stayed open.
+    const expectedCount = expected ? expected.watchCount : episodeWatchCounts[key];
+    const expectedAt = expected ? expected.watchedAt : episodeWatchedAt[key];
+    if (!expectedCount || expectedCount <= 1 || expectedAt === undefined) {
+      setTrackingError("Could not undo that rewatch. Please try again.", key);
+      return;
+    }
+    if (!(await undoRewatch(episode, expectedCount, expectedAt))) {
+      setTrackingError("Could not undo that rewatch. Please try again.", key);
+    }
+  };
+
+  /** One tap in the rewatch on Home. A second tap, or another device, adds nothing. */
+  const markRewatched = async (episode: NormalizedEpisode, expectedStartedAt: number) => {
+    const isLast = !!rewatchRun && rewatchRun.completedCount + 1 >= rewatchRun.totalCount;
+    const result = await runEpisodeToggle(episode, "rewatch", { onlyPendingInRewatch: true, expectedStartedAt });
+    if (!result?.isRewatch) return;
+    showNotice({
+      message: isLast ? "Rewatch finished" : `Rewatched ${shortCode(episode)}`,
+      action: { label: "Undo", failed: "Couldn't undo that", run: () => undoRewatch(episode, result.watchCount, result.watchedAt) },
+    });
+  };
+
+  const markRewatchedTogether = async (episodes: NormalizedEpisode[], expectedStartedAt: number) => {
+    if (!show) return false;
+    const keys = episodes.map(episodeKeyOf);
+    const setPending = (pending: boolean) =>
+      setPendingEpisodeKeys((prev) => ({ ...prev, ...Object.fromEntries(keys.map((key) => [key, pending])) }));
+    setPending(true);
+    setTrackingError(null);
+    try {
+      const { updatedCount } = await batchRewatchEpisodes({
+        show: buildShowPayload(show),
+        ...markOptions,
+        onlyPendingInRewatch: true,
+        expectedStartedAt,
+        episodes: episodes.map((entry) => ({ season: entry.seasonNumber, episode: entry.episodeNumber, runtime: entry.runtime })),
+      });
+      confirmTrackingChange();
+      selectionFeedback();
+      const finished = rewatchRun?.startedAt === expectedStartedAt &&
+        rewatchRun.completedCount + updatedCount >= rewatchRun.totalCount;
+      if (updatedCount) {
+        showNotice({ message: finished ? "Rewatch finished" : `Rewatched ${updatedCount} episode${updatedCount === 1 ? "" : "s"}` });
+      }
+      return true;
+    } catch (mutationError) {
+      console.error("Failed to mark episodes rewatched", mutationError);
+      setTrackingError("Could not update episode status.", keys[keys.length - 1]);
+      return false;
+    } finally {
+      setPending(false);
+    }
+  };
+
+  /** The check of an episode still to do in the rewatch. */
+  const handleRewatchTap = async (episode: NormalizedEpisode, expectedStartedAt?: number) => {
+    if (!rewatchRun || pendingEpisodeKeys[episodeKeyOf(episode)]) return;
+    if (expectedStartedAt !== undefined && expectedStartedAt !== rewatchRun.startedAt) return;
+    const { startedAt } = rewatchRun;
+    const skipped = skippedInRewatch(rewatchRun, { season: episode.seasonNumber, episode: episode.episodeNumber },
+      (key) => !!pendingEpisodeKeys[key]);
+    if (!skipped.length) {
+      await markRewatched(episode, startedAt).catch(() => {});
+      return;
+    }
+    setTrackingError(null);
+    setIsCatchUpSheetMounted(true);
+    setPreviousEpisodesPrompt({
+      episode,
+      // Their seasons may not be loaded. Saving needs no more than the numbers.
+      missingEpisodes: skipped.map((entry) =>
+        getSeasonByNumber(entry.season)?.episodes?.find((found) => found.episodeNumber === entry.episode) ??
+        { id: `rewatch:${entry.season}:${entry.episode}`, seasonNumber: entry.season, episodeNumber: entry.episode }),
+      completedSeasonName: "",
+      shouldPromptNextSeason: false,
+      // The sheet can stay open while another device starts a new one.
+      rewatch: { startedAt },
+    });
   };
 
   const markEpisodesWatchedBatch = async (
@@ -3014,6 +3301,24 @@ export function ShowDetailScreen() {
       }
       if (generation !== seasonLoadGenerationRef.current) return;
     }
+    const key = episodeKeyOf(episode);
+    let expectedWatchCount = episodeWatchCountsData !== undefined ? (episodeWatchCounts[key] ?? 1) : undefined;
+    let expectedWatchedAt: number | undefined = episodeWatchedAt[key];
+    if (isInWatchlist && episodeWatchCountsData === undefined && trackingArgs !== "skip") {
+      const generation = seasonLoadGenerationRef.current;
+      try {
+        const counts = await convex.query(api.shows.getEpisodeWatchCounts, trackingArgs);
+        if (generation !== seasonLoadGenerationRef.current) return;
+        const match = counts.find(
+          (entry) => entry.season === episode.seasonNumber && entry.episode === episode.episodeNumber
+        );
+        expectedWatchCount = match?.count ?? 1;
+        expectedWatchedAt = match?.lastWatchedAt;
+      } catch {
+        setTrackingError("Could not load your watch history. Please try again.", key);
+        return;
+      }
+    }
     setWatchActionTarget({
       kind: "episode",
       title: episode.name ?? `Episode ${episode.episodeNumber}`,
@@ -3024,6 +3329,8 @@ export function ShowDetailScreen() {
       confirmedEpisodeKeys: confirmedRange(confirmed, heldKeys,
         { season: episode.seasonNumber, episode: episode.episodeNumber }),
       unwatchOnly,
+      expectedWatchCount,
+      expectedWatchedAt,
     });
   };
 
@@ -3034,6 +3341,10 @@ export function ShowDetailScreen() {
     const releasedEpisodes = getReleasedEpisodesForSeason(episode.seasonNumber);
 
     if (wasWatched) {
+      if (rewatchRun?.states.get(key) === "pending") {
+        await handleRewatchTap(episode);
+        return;
+      }
       await openEpisodeWatchActions(episode, countLaterWatchedEpisodes(episode), false);
       return;
     }
@@ -3066,6 +3377,7 @@ export function ShowDetailScreen() {
         missingPreviousEpisodes
       );
 
+      setTrackingError(null);
       setIsCatchUpSheetMounted(true);
       setPreviousEpisodesPrompt({
         episode,
@@ -3101,6 +3413,19 @@ export function ShowDetailScreen() {
     }
 
     setIsPreviousEpisodesPromptRunning(true);
+    if (previousEpisodesPrompt.rewatch) {
+      const { episode, missingEpisodes, rewatch: { startedAt } } = previousEpisodesPrompt;
+      try {
+        if (choice === "current") await markRewatched(episode, startedAt);
+        else if (!(await markRewatchedTogether([...missingEpisodes, episode], startedAt))) return;
+        setPreviousEpisodesPrompt(null);
+      } catch {
+        // markRewatched has said what went wrong.
+      } finally {
+        setIsPreviousEpisodesPromptRunning(false);
+      }
+      return;
+    }
     const releasedEpisodesForSeason = getReleasedEpisodesForSeason(
       previousEpisodesPrompt.episode.seasonNumber
     );
@@ -3160,6 +3485,7 @@ export function ShowDetailScreen() {
     const isSeasonFullyWatched = seasonWatchedCount >= releasedEpisodes.length;
 
     if (isSeasonFullyWatched) {
+      const seasonInRewatch = hasRewatch && (rewatchRun === null || rewatchRun.seasons.has(season.seasonNumber));
       setWatchActionTarget({
         kind: "season",
         title: season.name || `Season ${season.seasonNumber}`,
@@ -3167,6 +3493,9 @@ export function ShowDetailScreen() {
         season,
         releasedEpisodes,
         keepEpisodeKeys: omittedTimedWatches(timing, releasedEpisodes, season.seasonNumber),
+        ...(seasonInRewatch && rewatchStartedAt !== null && {
+          rewatchGuard: { onlyPendingInRewatch: true, expectedStartedAt: rewatchStartedAt },
+        }),
       });
       return;
     }
@@ -3295,6 +3624,9 @@ export function ShowDetailScreen() {
           listingWatches: watchedListings,
           releasedEpisodes,
           keepEpisodeKeys: omittedTimedWatches(timing, releasedEpisodes),
+          ...(hasRewatch && rewatchStartedAt !== null && {
+            rewatchGuard: { onlyPendingInRewatch: true, expectedStartedAt: rewatchStartedAt },
+          }),
         });
         return;
       }
@@ -3443,31 +3775,112 @@ export function ShowDetailScreen() {
   };
 
   // Rewatch handlers for TV shows/anime
-  const handleRewatchEpisode = async (episode: NormalizedEpisode) => {
-    await runEpisodeToggle(episode, "rewatch");
+  const handleRewatchEpisode = async (
+    episode: NormalizedEpisode,
+    showOnHome?: boolean,
+    expected?: { watchCount?: number; watchedAt?: number }
+  ) => {
+    const key = episodeKeyOf(episode);
+    const expectedWatchCount = expected
+      ? expected.watchCount
+      : (episodeWatchCountsData !== undefined ? (episodeWatchCounts[key] ?? 1) : undefined);
+    const expectedWatchedAt = expected ? expected.watchedAt : episodeWatchedAt[key];
+    if (isInWatchlist && expectedWatchCount === undefined) {
+      setTrackingError("Watch history is still loading. Please try again.", key);
+      return undefined;
+    }
+    const result = await runEpisodeToggle(episode, "rewatch", {
+      ...(showOnHome && { showOnHome: true }),
+      ...(expectedWatchCount !== undefined && { expectedWatchCount }),
+      ...(expectedWatchedAt !== undefined && { expectedWatchedAt }),
+    });
+    if (!result) return result;
+    if (!result.watched) {
+      setTrackingError("This episode is no longer marked watched, so nothing was changed.", key);
+      return result;
+    }
+    if (!showOnHome || trackingArgs === "skip") return result;
+    if (!result.isRewatch) return result;
+    // Another device can have changed what is left to watch. Say only what really happened.
+    const after = await convex.query(api.shows.getUserShowTracking, trackingArgs).catch(() => null);
+    if (after) showNotice({ message: after.homeRewatchActive ? "On Home under Rewatching" : "Rewatched, but it couldn't go on Home" });
+    return result;
+  };
+
+  /** From here to the end, if that is more than the episode itself. */
+  const offeredRewatchScope = (episode: NormalizedEpisode) => {
+    if (!canStartRewatch || episode.seasonNumber < 1) return 0;
+    const count = rewatchScope({ season: episode.seasonNumber, episode: episode.episodeNumber });
+    return count > 1 ? count : 0;
   };
 
   const handleEpisodeSwipeAction = async (
     episode: NormalizedEpisode,
-    action: "watch" | "unwatch" | "rewatch"
+    action: EpisodeSwipeAction,
+    snapshot?: SwipeWatchSnapshot
   ) => {
+    const inRewatch = rewatchRun?.states.get(episodeKeyOf(episode));
+    if (action === "undoRewatch") {
+      await undoRewatchFromPage(episode, snapshot ?? { watchCount: undefined, watchedAt: undefined });
+      return;
+    }
+
+    if (action === "options" || (action === "rewatch" && inRewatch === "done")) {
+      await openEpisodeWatchActions(episode, countLaterWatchedEpisodes(episode), false);
+      return;
+    }
+
+    if (action === "rewatch" && (inRewatch === "pending" || snapshot?.rewatch === "pending")) {
+      await handleRewatchTap(episode, snapshot?.rewatchStartedAt ?? undefined);
+      return;
+    }
+
     if (action === "watch") {
       await handleToggleEpisodeWatched(episode);
       return;
     }
 
     if (action === "rewatch") {
-      await handleRewatchEpisode(episode);
+      const canShow = offeredRewatchScope(episode) > 0;
+      const expected = snapshot
+        ? {
+            watchCount: episodeWatchCountsData !== undefined ? (snapshot.watchCount ?? 1) : snapshot.watchCount,
+            watchedAt: snapshot.watchedAt,
+          }
+        : undefined;
+      const result = await handleRewatchEpisode(episode, false, expected);
+      if (result?.isRewatch && canShow) {
+        showNotice({
+          message: `Rewatched ${shortCode(episode)}`,
+          action: {
+            label: "Show on Home",
+            failed: "Couldn't put it on Home",
+            run: () => startRewatch({ anchor: { season: episode.seasonNumber, episode: episode.episodeNumber } }),
+          },
+        });
+      }
       return;
     }
 
     const laterWatchedCount = countLaterWatchedEpisodes(episode);
-    if (laterWatchedCount > 0) {
+    const wasInRewatch = snapshot?.rewatch ?? inRewatch;
+    const wasRewatched = (snapshot?.watchCount ?? episodeWatchCounts[episodeKeyOf(episode)] ?? 1) > 1;
+    // Unwatching an episode of a rewatch also ends the rewatch, so that is never done by a swipe alone.
+    if (
+      laterWatchedCount > 0 ||
+      wasInRewatch ||
+      wasRewatched ||
+      (hasRewatch && !rewatchRun) ||
+      (isInWatchlist && episodeWatchCountsData === undefined)
+    ) {
       await openEpisodeWatchActions(episode, laterWatchedCount, true);
       return;
     }
 
-    await runEpisodeToggle(episode, "toggle");
+    await runEpisodeToggle(episode, "toggle", {
+      expectedWatchCount: snapshot?.watchCount ?? 1,
+      ...(snapshot?.watchedAt !== undefined && { expectedWatchedAt: snapshot.watchedAt }),
+    });
   };
 
   const handleUnwatchEpisodeAndLater = async (target: Extract<WatchActionTarget, { kind: "episode" }>) => {
@@ -3543,10 +3956,21 @@ export function ShowDetailScreen() {
 
   const handleRewatchSeason = async (
     season: NormalizedSeason,
-    releasedEpisodesOverride?: NormalizedEpisode[]
+    releasedEpisodesOverride?: NormalizedEpisode[],
+    rewatchGuard?: { onlyPendingInRewatch: true; expectedStartedAt: number }
   ) => {
     if (!show || !canTrackShow) {
       setTrackingError("This title cannot be tracked yet.");
+      return;
+    }
+
+    const activeGuard = rewatchGuard ?? (
+      hasRewatch && rewatchStartedAt !== null && (rewatchRun === null || rewatchRun.seasons.has(season.seasonNumber))
+        ? { onlyPendingInRewatch: true as const, expectedStartedAt: rewatchStartedAt }
+        : undefined
+    );
+    if (hasRewatch && !rewatchRun && !activeGuard) {
+      setTrackingError("Rewatch progress is still loading. Please try again.");
       return;
     }
 
@@ -3569,9 +3993,10 @@ export function ShowDetailScreen() {
     setTrackingError(null);
 
     try {
-      await batchRewatchEpisodes({
+      const result = await batchRewatchEpisodes({
         show: buildShowPayload(show),
         ...markOptions,
+        ...(activeGuard ?? {}),
         episodes: episodes.map((episode) => ({
           season: episode.seasonNumber,
           episode: episode.episodeNumber,
@@ -3579,6 +4004,8 @@ export function ShowDetailScreen() {
         })),
       });
 
+      // Then only some of them were counted, which the server already told this page.
+      if (activeGuard || result.processedCount === 0) return;
       setEpisodeWatchCounts((prev) => {
         const next = { ...prev };
         for (const episode of episodes) {
@@ -3646,9 +4073,22 @@ export function ShowDetailScreen() {
     return providerEpisodes;
   };
 
-  const handleRewatchShow = async (releasedEpisodesOverride?: NormalizedEpisode[]) => {
+  const handleRewatchShow = async (
+    releasedEpisodesOverride?: NormalizedEpisode[],
+    rewatchGuard?: { onlyPendingInRewatch: true; expectedStartedAt: number }
+  ) => {
     if (!show || !canTrackShow) {
       setTrackingError("This title cannot be tracked yet.");
+      return;
+    }
+
+    const activeGuard = rewatchGuard ?? (
+      hasRewatch && rewatchStartedAt !== null
+        ? { onlyPendingInRewatch: true as const, expectedStartedAt: rewatchStartedAt }
+        : undefined
+    );
+    if (hasRewatch && !activeGuard) {
+      setTrackingError("Rewatch progress is still loading. Please try again.");
       return;
     }
 
@@ -3663,15 +4103,18 @@ export function ShowDetailScreen() {
     setTrackingError(null);
 
     try {
-      await batchRewatchEpisodes({
+      const result = await batchRewatchEpisodes({
         show: buildShowPayload(show),
         ...markOptions,
+        ...(activeGuard ?? {}),
         episodes: allEpisodes.map((episode) => ({
           season: episode.seasonNumber,
           episode: episode.episodeNumber,
           runtime: episode.runtime,
         })),
       });
+
+      if (activeGuard || result.processedCount === 0) return;
 
       setEpisodeWatchCounts((prev) => {
         const next = { ...prev };
@@ -3776,7 +4219,7 @@ export function ShowDetailScreen() {
   };
 
   const handleWatchActionChoice = async (
-    choice: "rewatch" | "not_watched" | "not_watched_from" | "not_watched_related"
+    choice: "rewatch" | "rewatch_home" | "undo_rewatch" | "not_watched" | "not_watched_from" | "not_watched_related"
   ) => {
     if (!watchActionTarget || isWatchActionRunning) return;
     if (
@@ -3799,12 +4242,21 @@ export function ShowDetailScreen() {
       }
 
       if (watchActionTarget.kind === "episode") {
-        if (choice === "rewatch") {
-          await handleRewatchEpisode(watchActionTarget.episode);
+        const expected = {
+          watchCount: watchActionTarget.expectedWatchCount,
+          watchedAt: watchActionTarget.expectedWatchedAt,
+        };
+        if (choice === "rewatch" || choice === "rewatch_home") {
+          await handleRewatchEpisode(watchActionTarget.episode, choice === "rewatch_home", expected);
+        } else if (choice === "undo_rewatch") {
+          await undoRewatchFromPage(watchActionTarget.episode, expected);
         } else if (choice === "not_watched_from") {
           await handleUnwatchEpisodeAndLater(watchActionTarget);
         } else {
-          await runEpisodeToggle(watchActionTarget.episode, "toggle");
+          await runEpisodeToggle(watchActionTarget.episode, "toggle", {
+            ...(expected.watchCount !== undefined && { expectedWatchCount: expected.watchCount }),
+            ...(expected.watchedAt !== undefined && { expectedWatchedAt: expected.watchedAt }),
+          });
         }
       }
 
@@ -3812,8 +4264,11 @@ export function ShowDetailScreen() {
         if (choice === "rewatch") {
           await handleRewatchSeason(
             watchActionTarget.season,
-            watchActionTarget.releasedEpisodes
+            watchActionTarget.releasedEpisodes,
+            watchActionTarget.rewatchGuard
           );
+        } else if (choice === "rewatch_home") {
+          await startRewatch({ from: { season: watchActionTarget.season.seasonNumber, episode: 1 } });
         } else {
           await handleUnwatchSeason(
             watchActionTarget.season,
@@ -3825,7 +4280,7 @@ export function ShowDetailScreen() {
 
       if (watchActionTarget.kind === "show") {
         if (choice === "rewatch") {
-          await handleRewatchShow(watchActionTarget.releasedEpisodes);
+          await handleRewatchShow(watchActionTarget.releasedEpisodes, watchActionTarget.rewatchGuard);
         } else {
           if (!show) {
             throw new Error("Show context unavailable");
@@ -3833,6 +4288,7 @@ export function ShowDetailScreen() {
 
           const previousPendingOverrides = { ...pendingOverrides };
           const previousEpisodeWatchCounts = { ...episodeWatchCounts };
+          const previousEpisodeWatchedAt = { ...episodeWatchedAt };
 
           setPendingOverrides((prev) => {
             const next = { ...prev };
@@ -3842,6 +4298,13 @@ export function ShowDetailScreen() {
             return next;
           });
           setEpisodeWatchCounts((prev) => {
+            const next = { ...prev };
+            for (const episode of watchActionTarget.releasedEpisodes) {
+              delete next[`${episode.seasonNumber}:${episode.episodeNumber}`];
+            }
+            return next;
+          });
+          setEpisodeWatchedAt((prev) => {
             const next = { ...prev };
             for (const episode of watchActionTarget.releasedEpisodes) {
               delete next[`${episode.seasonNumber}:${episode.episodeNumber}`];
@@ -3878,6 +4341,7 @@ export function ShowDetailScreen() {
               onRollback: () => {
                 setPendingOverrides(previousPendingOverrides);
                 setEpisodeWatchCounts(previousEpisodeWatchCounts);
+                setEpisodeWatchedAt(previousEpisodeWatchedAt);
               },
               onPartialReconcile: () => {
                 reloadLocalTrackingProgress();
@@ -3899,6 +4363,7 @@ export function ShowDetailScreen() {
             } catch (mutationError) {
               setPendingOverrides(previousPendingOverrides);
               setEpisodeWatchCounts(previousEpisodeWatchCounts);
+              setEpisodeWatchedAt(previousEpisodeWatchedAt);
               throw mutationError;
             }
           }
@@ -4273,11 +4738,16 @@ export function ShowDetailScreen() {
   const canClearRelatedAnimeWatched =
     show?.mediaType === "anime" && relatedAnime.some((entry) => entry.isInWatchlist);
 
+  // The last season can be loaded too. During a rewatch that must not follow the first one.
+  const rewatchRailSeasons = useMemo(
+    () => (rewatchSeason === null ? null : seasonsAround(seasons, rewatchSeason)),
+    [rewatchSeason, seasons]
+  );
   const loadedRailEpisodes = useMemo(() => {
-    return seasons
+    return (rewatchRailSeasons ?? seasons)
       .flatMap((season) => season.episodes ?? [])
       .sort(sortEpisodesByPosition);
-  }, [seasons]);
+  }, [rewatchRailSeasons, seasons]);
 
   const railLoadedSeasonNumbers = useMemo(() => {
     return Array.from(
@@ -4338,6 +4808,10 @@ export function ShowDetailScreen() {
     if (nextEpisodeIndex < 0) {
       nextEpisodeIndex = latestWatchedIndex >= 0 ? latestWatchedIndex + 1 : 0;
     }
+    const nextRewatch = rewatchRun?.next;
+    const rewatchIndex = nextRewatch ? loadedRailEpisodes.findIndex((episode) =>
+      episode.seasonNumber === nextRewatch.season && episode.episodeNumber === nextRewatch.episode) : -1;
+    if (rewatchIndex >= 0) nextEpisodeIndex = rewatchIndex;
 
     // Two previous cards fill a phone's viewport. Keep the next episode
     // and its airtime in sight, with previous cards reachable by swiping.
@@ -4350,7 +4824,7 @@ export function ShowDetailScreen() {
       nextEpisodeIndex,
       initialScrollIndex,
     };
-  }, [isDesktop, loadedRailEpisodes, watchedEpisodeKeys]);
+  }, [isDesktop, loadedRailEpisodes, rewatchRun?.next, watchedEpisodeKeys]);
 
   const railLoadedSeasonRange = useMemo(() => {
     if (loadedRailEpisodes.length === 0) {
@@ -4406,6 +4880,8 @@ export function ShowDetailScreen() {
   const canLoadPreviousRail = getAdjacentRailSeason("previous") !== null;
   const canLoadNextRail = getAdjacentRailSeason("next") !== null;
 
+  const startRewatchRef = useRef(startRewatch);
+  startRewatchRef.current = startRewatch;
   const continueTrackingRailItems = useMemo<ContinueTrackingRailItem[]>(() => {
     if (!show || show.mediaType === "movie" || !canTrackShow) {
       return [];
@@ -4427,6 +4903,8 @@ export function ShowDetailScreen() {
           seasonWatchedKeyErrors[episode.seasonNumber] !== undefined,
         watchCount: episodeWatchCounts[key],
         availability: detailAvailability(episode),
+        rewatch: watchedEpisodeKeys.has(key) ? rewatchRun?.states.get(key) : undefined,
+        isNextRewatch: rewatchRun?.next?.season === episode.seasonNumber && rewatchRun.next.episode === episode.episodeNumber,
       });
     };
 
@@ -4439,6 +4917,7 @@ export function ShowDetailScreen() {
       return !watchedEpisodeKeys.has(key) && canIncludeInBulk(episode);
     });
     const canShowCaughtUp =
+      !hasRewatch &&
       railAnchorMeta.latestWatchedIndex >= 0 &&
       (!listing || !progressTotal || progressWatched >= progressTotal) &&
       !hasLoadedReleasedUnwatchedEpisode &&
@@ -4454,13 +4933,17 @@ export function ShowDetailScreen() {
         progressLabel: progressTotal
           ? `${listing ? progressWatched : Math.min(totalWatchedEpisodesCount, progressTotal)}/${progressTotal} episodes`
           : `${totalWatchedEpisodesCount} episodes watched`,
+        onRewatch: canStartRewatch ? () => void startRewatchRef.current() : undefined,
       });
     }
 
     return items;
   }, [
     canLoadNextRail,
+    canStartRewatch,
     canTrackShow,
+    hasRewatch,
+    rewatchRun,
     episodeWatchCounts,
     hasRailWatchedKeyError,
     loadedRailEpisodes,
@@ -4551,6 +5034,48 @@ export function ShowDetailScreen() {
   const detailScreenEdges: ComponentProps<typeof ScreenWrapper>["edges"] =
     isOverlayDetailRoute ? [] : ["top"];
 
+  /** What the watch options offer about watching again. */
+  const rewatchChoices = ((): { undo?: boolean; log?: string; logDetail?: string; home?: string; homeDetail?: string } => {
+    const target = watchActionTarget;
+    if (target?.kind === "episode") {
+      const canUndoSnapshot = (target.expectedWatchCount ?? 0) > 1 && target.expectedWatchedAt !== undefined;
+      if (rewatchRun?.states.get(episodeKeyOf(target.episode)) === "done") return { undo: canUndoSnapshot, log: "Rewatch again" };
+      const scope = offeredRewatchScope(target.episode);
+      return {
+        // Also after the rewatch: its last episode can have been marked by mistake.
+        undo: canUndoSnapshot,
+        log: "Rewatch",
+        ...(scope && { home: "Rewatch & show on Home", homeDetail: `From here to the end · ${scope} episodes` }),
+      };
+    }
+    if (target?.kind === "season") {
+      const { seasonNumber } = target.season;
+      const progress = rewatchRun?.seasons.get(seasonNumber);
+      const left = progress ? progress.total - progress.done : 0;
+      // All of it is done in this rewatch. Counting it once more would be a third time.
+      if (progress && !left) return {};
+      const scope = canStartRewatch && seasonNumber > 0 ? rewatchScope({ season: seasonNumber, episode: 1 }) : 0;
+      return {
+        log: "Mark season rewatched",
+        ...(progress
+          ? { logDetail: `The ${left} episode${left === 1 ? "" : "s"} left in this rewatch` }
+          : target.rewatchGuard
+            ? { logDetail: "Only episodes left in this rewatch" }
+            : {}),
+        ...(scope && { home: "Start rewatching from here", homeDetail: `Shows ${scope} episode${scope === 1 ? "" : "s"} on Home. Marks nothing yet` }),
+      };
+    }
+    return { log: "Rewatch" };
+  })();
+
+  const unwatchEndsRewatch = !!rewatchRun && !!watchActionTarget && (
+    watchActionTarget.kind === "episode" ? rewatchRun.states.has(episodeKeyOf(watchActionTarget.episode))
+    : watchActionTarget.kind === "season" ? rewatchRun.seasons.has(watchActionTarget.season.seasonNumber)
+    : watchActionTarget.kind === "show");
+  /** "Unwatch from here" reaches the rewatch from any episode before it as well. */
+  const unwatchFromEndsRewatch = watchActionTarget?.kind === "episode" && !!rewatchRun?.targets.some((entry) =>
+    isEpisodeAtOrAfter(entry, { season: watchActionTarget.episode.seasonNumber, episode: watchActionTarget.episode.episodeNumber }));
+
   const routeDepth = isOverlayDetailRoute ? 1 : 0;
   const renderEpisodeDrawer = () => {
     if (!show || !openEpisode) return null;
@@ -4576,6 +5101,7 @@ export function ShowDetailScreen() {
         isUpdating={!!pendingEpisodeKeys[key]}
         watchCount={episodeWatchCounts[key]}
         availability={detailAvailability(episode)}
+        rewatch={rewatchRun?.states.get(key)}
         previous={besideEpisode.previous}
         next={besideEpisode.next}
         failedSeasons={seasonErrors}
@@ -4650,6 +5176,19 @@ export function ShowDetailScreen() {
           shared={tracking?.watchingWithOthers === true}
           names={tracking?.watchingWithNames}
           hasProgress={watchedEpisodesCount > 0}
+          rewatch={hasRewatch ? {
+            running: true,
+            busy: isRewatchChanging,
+            detail: rewatchRun
+              ? `${rewatchRun.completedCount} / ${rewatchRun.totalCount} rewatched · your watches stay counted`
+              : "Your watches stay counted",
+            onPress: () => void stopRewatch().then((stopped) => { if (stopped) closeStatusEditor(); }),
+          } : canStartRewatch ? {
+            running: false,
+            busy: isRewatchChanging,
+            detail: "Shows it on Home. Marks nothing yet",
+            onPress: () => void startRewatch().then((started) => { if (started) closeStatusEditor(); }),
+          } : undefined}
           onSelect={(status) => void handleSetTrackingStatus(status)}
           onShareWatch={(names) => void handleSetTrackingStatus("watching", {
             watchingWithOthers: true,
@@ -4966,6 +5505,57 @@ export function ShowDetailScreen() {
 
           {/* Progress Section - Hide for movies */}
           {canTrackShow && show.mediaType !== "movie" && (
+            rewatchRun ? (
+            <View className="mb-6 rounded-[20px] bg-[#16182c] p-4">
+              <View className="mb-3 flex-row items-center gap-2">
+                <Ionicons name="repeat" size={18} color="#a5b4fc" />
+                <Text accessibilityRole="header" className="shrink text-base font-title text-text-primary">
+                  {`Rewatching · ${rewatchRun.completedCount} / ${rewatchRun.totalCount}`}
+                </Text>
+                {rewatchRun.passNumber ? (
+                  <Text className="ml-auto text-sm font-semibold text-[#a5b4fc]">{rewatchPassLabel(rewatchRun.passNumber)}</Text>
+                ) : null}
+              </View>
+              <ProgressBar
+                progress={rewatchRun.totalCount ? rewatchRun.completedCount / rewatchRun.totalCount : 0}
+                height={5}
+                animated
+                tone="rewatch"
+              />
+              <View className="mt-2 flex-row flex-wrap items-center justify-between gap-x-3">
+                <Text className="shrink text-[13px] text-text-secondary">
+                  {rewatchRun.canFinish
+                    ? `${rewatchRun.totalCount - rewatchRun.completedCount} skipped`
+                    : rewatchRun.next
+                      ? `Next: ${shortCode({ seasonNumber: rewatchRun.next.season, episodeNumber: rewatchRun.next.episode })}`
+                      : ""}
+                </Text>
+                <View className="flex-row items-center gap-1">
+                  {rewatchRun.canFinish ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityHint="Takes it off Home and keeps every watch"
+                      disabled={isRewatchChanging}
+                      onPress={() => void stopRewatch()}
+                      className="min-h-11 justify-center rounded-full bg-[#a5b4fc] px-4 active:opacity-75"
+                    >
+                      <Text className="text-[14px] font-title text-[#1e1b4b]">Finish rewatch</Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityHint="Takes it off Home and keeps every watch"
+                      disabled={isRewatchChanging}
+                      onPress={() => void stopRewatch()}
+                      className="min-h-11 justify-center px-1 active:opacity-60"
+                    >
+                      <Text className="text-[14px] font-title text-[#a5b4fc]">Stop rewatching</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            </View>
+            ) : (
             <View className="mb-6 rounded-[20px] bg-bg-surface p-4">
               <View className="mb-3 flex-row items-center justify-between">
                 <Text className="text-base font-title text-text-primary">
@@ -5000,6 +5590,7 @@ export function ShowDetailScreen() {
                 </Text>
               </View>
             </View>
+            )
           )}
 
           {canTrackShow && (
@@ -5080,6 +5671,7 @@ export function ShowDetailScreen() {
 
           {show.mediaType !== "movie" && canTrackShow && (railWatchedKeysReady || hasRailInitialized) && (
             <ContinueTrackingRail
+              title={rewatchRun ? "Rewatching" : undefined}
               items={continueTrackingRailItems}
               isLoadingMore={isRailLoadingMore}
               canLoadPrevious={canLoadPreviousRail}
@@ -5094,7 +5686,19 @@ export function ShowDetailScreen() {
               onOpenEpisode={showEpisode}
               fallbackImageUrl={show.backdropUrl ?? show.posterUrl ?? null}
               initialScrollIndex={railAnchorMeta.initialScrollIndex}
-              resetScrollKey={show.id}
+              resetScrollKey={
+                hasRewatch
+                  ? `${show.id}:rewatch:${rewatchStartedAt ?? "pending"}:${
+                    rewatchRun !== null && (!rewatchRun.next || loadedRailEpisodes.some(
+                      (episode) =>
+                        episode.seasonNumber === rewatchRun.next!.season &&
+                        episode.episodeNumber === rewatchRun.next!.episode
+                    ))
+                      ? "ready"
+                      : "loading"
+                  }`
+                  : show.id
+              }
             />
           )}
 
@@ -5182,13 +5786,17 @@ export function ShowDetailScreen() {
                       pendingEpisodeKeys={pendingEpisodeKeys}
                       watchedEpisodeKeys={watchedEpisodeKeys}
                       episodeWatchCounts={episodeWatchCounts}
+                      episodeWatchedAt={episodeWatchedAt}
+                      rewatch={rewatchRun?.seasons.get(season.seasonNumber)}
+                      rewatchStartedAt={rewatchStartedAt}
+                      episodeRewatchStates={rewatchRun?.states}
                       getEpisodeAvailability={detailAvailability}
                       onToggle={() => toggleSeason(season.seasonNumber)}
                       onMarkSeason={() => handleMarkSeasonWatched(season)}
                       onToggleEpisode={handleToggleEpisodeWatched}
                       onOpenEpisode={showEpisode}
-                      onEpisodeSwipeAction={(episode, action) => {
-                        void handleEpisodeSwipeAction(episode, action);
+                      onEpisodeSwipeAction={(episode, action, snapshot) => {
+                        void handleEpisodeSwipeAction(episode, action, snapshot).catch(() => {});
                       }}
                       initialEpisodeWindowIndex={
                         initialEpisodeWindowIndex !== null && initialEpisodeWindowIndex >= 0
@@ -5398,13 +6006,17 @@ export function ShowDetailScreen() {
           title="Catch up"
           detail={
             previousEpisodesPrompt
-              ? `S${String(previousEpisodesPrompt.episode.seasonNumber).padStart(2, "0")}E${String(previousEpisodesPrompt.episode.episodeNumber).padStart(2, "0")} · ${previousEpisodesPrompt.missingEpisodes.length} earlier episode${previousEpisodesPrompt.missingEpisodes.length === 1 ? "" : "s"} not marked watched`
+              ? `S${String(previousEpisodesPrompt.episode.seasonNumber).padStart(2, "0")}E${String(previousEpisodesPrompt.episode.episodeNumber).padStart(2, "0")} · ${previousEpisodesPrompt.missingEpisodes.length} earlier episode${previousEpisodesPrompt.missingEpisodes.length === 1 ? "" : "s"} ${previousEpisodesPrompt.rewatch ? "not rewatched yet" : "not marked watched"}`
               : undefined
           }
           detailPlacement="stacked"
           onClose={() => setPreviousEpisodesPrompt(null)}
           closeLabel="Close catch up"
-        />
+        >
+          {trackingError ? (
+            <Text accessibilityRole="alert" className="text-sm text-red-400">{trackingError}</Text>
+          ) : null}
+        </SheetHeader>
 
         <View className="gap-2 p-dialog-gutter">
           <Pressable
@@ -5465,7 +6077,19 @@ export function ShowDetailScreen() {
                 </View>
               ) : null
             ) : (
-              <Pressable
+              <>
+              {rewatchChoices.undo ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isWatchActionRunning}
+                  onPress={() => void handleWatchActionChoice("undo_rewatch")}
+                  className="min-h-14 justify-center border-b border-white/10 px-4 py-3.5 active:bg-white/10"
+                >
+                  <Text className="text-base font-medium text-[#a5b4fc]">Undo rewatch</Text>
+                  <Text className="mt-0.5 text-sm text-text-secondary">Takes back the latest watch only. Earlier ones stay.</Text>
+                </Pressable>
+              ) : null}
+              {rewatchChoices.log || isWatchActionRunning ? <Pressable
                 disabled={isWatchActionRunning}
                 onPress={() => void handleWatchActionChoice("rewatch")}
                 className="min-h-14 justify-center px-4 py-3.5 active:bg-white/10"
@@ -5476,9 +6100,26 @@ export function ShowDetailScreen() {
                     <Text className="font-semibold text-text-secondary">Processing...</Text>
                   </View>
                 ) : (
-                  <Text className="text-base font-medium text-text-primary">Rewatch</Text>
+                  <>
+                    <Text className="text-base font-medium text-text-primary">{rewatchChoices.log}</Text>
+                    {rewatchChoices.logDetail ? (
+                      <Text className="mt-0.5 text-sm text-text-secondary">{rewatchChoices.logDetail}</Text>
+                    ) : null}
+                  </>
                 )}
-              </Pressable>
+              </Pressable> : null}
+              {rewatchChoices.home ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isWatchActionRunning}
+                  onPress={() => void handleWatchActionChoice("rewatch_home")}
+                  className="min-h-14 justify-center border-t border-white/10 px-4 py-3.5 active:bg-white/10"
+                >
+                  <Text className="text-base font-medium text-text-primary">{rewatchChoices.home}</Text>
+                  <Text className="mt-0.5 text-sm text-text-secondary">{rewatchChoices.homeDetail}</Text>
+                </Pressable>
+              ) : null}
+              </>
             )}
 
             <Pressable
@@ -5491,6 +6132,9 @@ export function ShowDetailScreen() {
                   ? "Mark title unwatched"
                   : "Mark unwatched"}
               </Text>
+              {unwatchEndsRewatch ? (
+                <Text className="mt-0.5 text-sm text-text-secondary">Also ends the rewatch on Home.</Text>
+              ) : null}
               {(watchActionTarget?.kind === "show" || watchActionTarget?.kind === "season") && (
                 <>
                   {watchActionTarget.kind === "show" && !!watchActionTarget.listingWatches?.length && (
@@ -5520,6 +6164,9 @@ export function ShowDetailScreen() {
                 <Text className="mt-0.5 text-sm text-text-secondary">
                   {`Also unwatches ${watchActionTarget.laterWatchedCount} later episode${watchActionTarget.laterWatchedCount === 1 ? "" : "s"}`}
                 </Text>
+                {unwatchFromEndsRewatch ? (
+                  <Text className="mt-0.5 text-sm text-text-secondary">Also ends the rewatch on Home.</Text>
+                ) : null}
               </Pressable>
             ) : null}
 

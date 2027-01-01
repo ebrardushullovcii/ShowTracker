@@ -1,5 +1,6 @@
 import { Pressable, View, Text, Image, Platform } from "react-native";
 import { WatchCheck } from "@/components/WatchCheck";
+import type { EpisodeRewatchState } from "@/lib/tracking/home-rewatch";
 import { toEpisodeThumbUrl } from "./episode-thumb";
 
 interface EpisodeAvailability {
@@ -23,6 +24,8 @@ export interface EpisodeCardProps {
   onToggle: () => void;
   onOpenDetails: () => void;
   watchCount?: number;
+  /** Where it stands in the rewatch on Home, if it is part of one. */
+  rewatch?: EpisodeRewatchState;
 }
 
 export function EpisodeCard({
@@ -38,12 +41,13 @@ export function EpisodeCard({
   onToggle,
   onOpenDetails,
   watchCount,
+  rewatch,
 }: EpisodeCardProps) {
   const canToggle = availability.isReleased || !!availability.canMarkEarly || watched;
 
   const title = name || `Episode ${episodeNumber}`;
   const count = watchCount && watchCount > 1 ? ` · ${watchCount}×` : "";
-  const status = watched ? "Watched" + count : availability.isReleased ? "Unwatched" : "Upcoming";
+  const status = rewatch === "pending" ? "To rewatch" + count : rewatch ? "Rewatched" + count : watched ? "Watched" + count : availability.isReleased ? "Unwatched" : "Upcoming";
   const thumbUrl = toEpisodeThumbUrl(stillUrl);
 
   const position = `Season ${seasonNumber}, episode ${episodeNumber}`;
@@ -89,11 +93,11 @@ export function EpisodeCard({
         accessibilityRole="button"
         accessibilityLabel={`${status}. ${position}`}
         accessibilityState={{ busy: isUpdating, disabled: isUpdating || !canToggle }}
-        accessibilityHint={watched ? "Show rewatch and unwatch options" :
+        accessibilityHint={rewatch === "pending" ? "Mark rewatched" : rewatch ? "Show undo and watch options" : watched ? "Show rewatch and unwatch options" :
           availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
         className="w-[66px] items-center justify-center active:bg-bg-elevated"
       >
-        <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
+        <WatchCheck checked={watched && rewatch !== "pending"} rewatch={!!rewatch} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
       </Pressable>
     </View>
   );

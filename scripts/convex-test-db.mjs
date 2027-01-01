@@ -29,6 +29,7 @@ export function database(seed) {
           columns = name === "by_user_media_status_lastWatched" ? ["lastWatchedAt", "_creationTime"]
             : name.endsWith("_homeSortAt") ? ["homeSortAt", "_creationTime"]
             : name === "by_user_media_status_autoPausedAt" ? ["autoPausedAt", "_creationTime"]
+            : name === "by_user_media_homeRewatch_activityAt" ? ["homeRewatchActivityAt", "_creationTime"]
             : name.includes("season_episode") ? ["season", "episode", "_creationTime"]
             : name.includes("date") ? ["date", "_creationTime"] : ["_creationTime"];
           const q = {};

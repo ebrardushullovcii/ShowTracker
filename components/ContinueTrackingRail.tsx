@@ -18,6 +18,7 @@ import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { DESKTOP_SIDEBAR_BREAKPOINT } from "@/constants/navigation";
 import type { NormalizedEpisode } from "@/lib/api/types";
 import { toHttpsImageUrl } from "@/lib/image-url";
+import type { EpisodeRewatchState } from "@/lib/tracking/home-rewatch";
 
 export type EpisodeAvailability = {
   isReleased: boolean;
@@ -35,15 +36,20 @@ export type ContinueTrackingRailItem =
       isUpdating: boolean;
       watchCount?: number;
       availability: EpisodeAvailability;
+      rewatch?: EpisodeRewatchState;
+      /** The next one of the rewatch. */
+      isNextRewatch?: boolean;
     }
   | {
       kind: "caught-up";
       text: string;
       credit: string;
       progressLabel: string;
+      onRewatch?: () => void;
     };
 
 type ContinueTrackingRailProps = {
+  title?: string;
   items: ContinueTrackingRailItem[];
   isLoadingMore: boolean;
   canLoadPrevious: boolean;
@@ -196,6 +202,7 @@ function getVisibleRailRange({
 }
 
 export function ContinueTrackingRail({
+  title = "Continue tracking",
   items,
   isLoadingMore,
   canLoadPrevious,
@@ -219,6 +226,7 @@ export function ContinueTrackingRail({
   const isDragClickSuppressedRef = useRef(false);
   const dragClickSuppressionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialScrollIndexRef = useRef(initialScrollIndex);
+  const autoPositionRef = useRef(() => {});
   const [railViewportWidth, setRailViewportWidth] = useState(0);
   const [visibleRange, setVisibleRange] = useState(() =>
     getInitialVirtualRange(initialScrollIndex)
@@ -267,12 +275,19 @@ export function ContinueTrackingRail({
     updateVisibleRangeForOffset(scrollOffsetXRef.current);
   }, [updateVisibleRangeForOffset]);
 
+  const shownScrollKeyRef = useRef(resetScrollKey);
   useEffect(() => {
     hasAutoPositionedRef.current = false;
     previousItemKeysRef.current = [];
     isDragClickSuppressedRef.current = false;
     scrollOffsetXRef.current = 0;
     setVisibleRange(getInitialVirtualRange(initialScrollIndexRef.current));
+    if (shownScrollKeyRef.current === resetScrollKey) return;
+    shownScrollKeyRef.current = resetScrollKey;
+    // A rewatch that starts or stops can leave the cards as wide as they were. Then no
+    // new size is reported, and nothing else would move the rail to its next episode.
+    const frame = requestAnimationFrame(() => autoPositionRef.current());
+    return () => cancelAnimationFrame(frame);
   }, [resetScrollKey]);
 
   useEffect(() => {
@@ -373,7 +388,7 @@ export function ContinueTrackingRail({
 
   const hasAirtime = items.some((item) => item.kind === "episode" && !!item.episode.scheduledAt);
   const autoPositionToAnchor = () => {
-    if (hasAutoPositionedRef.current) {
+    if (hasAutoPositionedRef.current || !scrollViewRef.current) {
       return;
     }
 
@@ -386,6 +401,7 @@ export function ContinueTrackingRail({
     hasAutoPositionedRef.current = true;
     updateVisibleRangeForOffset(targetX);
   };
+  autoPositionRef.current = autoPositionToAnchor;
 
   const virtualRange = clampVirtualRange(visibleRange, items.length);
   const renderedEntries =
@@ -413,7 +429,7 @@ export function ContinueTrackingRail({
       style={isDesktopWeb ? { cursor: "pointer" } : undefined}
     >
       <View className="mb-3 flex-row items-center justify-between gap-4 px-4">
-        <Text accessibilityRole="header" className="text-xl font-bold tracking-tight text-text-primary">Continue tracking</Text>
+        <Text accessibilityRole="header" className="text-xl font-bold tracking-tight text-text-primary">{title}</Text>
         <RailBadge loading={isLoadingMore} />
       </View>
 
@@ -458,7 +474,7 @@ export function ContinueTrackingRail({
                   </Text>
                 </View>
                 <View className="mt-2">
-                  <Text className="text-base font-semibold leading-5 text-text-primary" numberOfLines={4}>
+                  <Text className="text-base font-semibold leading-5 text-text-primary" numberOfLines={item.onRewatch ? 2 : 4}>
                     "{item.text}"
                   </Text>
                   <Text className="mt-2 text-xs text-text-secondary" numberOfLines={1}>- {item.credit}</Text>
@@ -466,15 +482,33 @@ export function ContinueTrackingRail({
                     {item.progressLabel}
                   </Text>
                 </View>
+                {item.onRewatch ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Rewatch from the start"
+                    accessibilityHint="Shows the rewatch on Home. Marks nothing yet"
+                    onPress={() => {
+                      if (isDesktopWeb && isDragClickSuppressedRef.current) return;
+                      item.onRewatch?.();
+                    }}
+                    className="mt-2 min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-[#a5b4fc]/15 px-3 active:opacity-70"
+                  >
+                    <Ionicons name="repeat" size={16} color="#a5b4fc" />
+                    <Text className="shrink text-[13px] font-bold text-[#a5b4fc]" numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.2}>Rewatch from the start</Text>
+                  </Pressable>
+                ) : null}
               </View>
             );
           }
 
-          const { episode, watched, isUpdating, watchCount, availability } = item;
+          const { episode, watched, isUpdating, watchCount, availability, rewatch } = item;
+          const times = watchCount && watchCount > 1 ? ` · ${watchCount}×` : "";
           const imageUrl = toHttpsImageUrl(episode.stillUrl ?? fallbackImageUrl ?? undefined);
           const canToggle = availability.isReleased || !!availability.canMarkEarly || watched;
           const statusText = isUpdating
             ? "Saving..."
+            : rewatch
+              ? rewatch === "pending" ? "Rewatch" : `Rewatched${times}`
             : watched
               ? watchCount && watchCount > 1
                 ? `Watched ${watchCount}x`
@@ -487,8 +521,10 @@ export function ContinueTrackingRail({
 
           const name = episode.name || `Episode ${episode.episodeNumber}`;
           const position = `Season ${episode.seasonNumber}, episode ${episode.episodeNumber}`;
-          const spokenStatus = watched
-            ? `Watched${watchCount && watchCount > 1 ? ` · ${watchCount}×` : ""}`
+          const spokenStatus = rewatch
+            ? `${rewatch === "pending" ? "To rewatch" : "Rewatched"}${times}`
+            : watched
+            ? `Watched${times}`
             : availability.isReleased ? "Unwatched" : "Upcoming";
           const watchDisabled = isUpdating || !canToggle;
           // Letting go after dragging the rail with a mouse is not a click on a card.
@@ -530,10 +566,11 @@ export function ContinueTrackingRail({
                       <Text className="text-xs font-black uppercase tracking-wide text-white">
                         S{String(episode.seasonNumber).padStart(2, "0")}E
                         {String(episode.episodeNumber).padStart(2, "0")}
+                        {rewatch === "pending" ? times : ""}
                       </Text>
                     </View>
                     <Text className="text-xs font-semibold uppercase tracking-wide text-white/80">
-                      {watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}
+                      {item.isNextRewatch ? "Next up" : rewatch === "pending" ? "To rewatch" : watched ? "Previous" : availability.isReleased ? "Next up" : "Upcoming"}
                     </Text>
                   </View>
                 </View>
@@ -553,13 +590,15 @@ export function ContinueTrackingRail({
                 accessibilityRole="button"
                 accessibilityLabel={`${statusText}. ${position}`}
                 accessibilityState={{ disabled: watchDisabled, busy: isUpdating }}
-                accessibilityHint={watched ? "Show rewatch and unwatch options" :
+                accessibilityHint={rewatch === "pending" ? "Mark rewatched" : rewatch ? "Show undo and watch options" : watched ? "Show rewatch and unwatch options" :
                   availability.canMarkEarly ? "Confirm watching before airtime" : canToggle ? "Mark watched" : undefined}
                 className="min-h-11 flex-row items-center justify-between gap-2 px-3 active:bg-bg-elevated"
               >
                 <Text
                   className={`shrink text-[13px] font-bold ${
-                    watched
+                    rewatch
+                      ? "text-[#a5b4fc]"
+                      : watched
                       ? "text-success"
                       : !canToggle
                         ? "text-text-muted"
@@ -571,7 +610,7 @@ export function ContinueTrackingRail({
                 >
                   {statusText}
                 </Text>
-                <WatchCheck checked={watched} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
+                <WatchCheck checked={watched && rewatch !== "pending"} rewatch={!!rewatch} upcoming={!availability.isReleased} loading={isUpdating} size={24} />
               </Pressable>
             </View>
           );

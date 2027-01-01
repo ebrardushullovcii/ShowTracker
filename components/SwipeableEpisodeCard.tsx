@@ -5,9 +5,18 @@ import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture
 import { EpisodeCard, type EpisodeCardProps } from "@/components/EpisodeCard";
 
 type PointerPositionEvent = { nativeEvent: { clientX: number; clientY: number; buttons: number } };
-type Action = "watch" | "unwatch" | "rewatch";
+export type EpisodeSwipeAction = "watch" | "unwatch" | "rewatch" | "undoRewatch" | "options";
+export type SwipeWatchSnapshot = {
+  watchCount?: number;
+  watchedAt?: number;
+  rewatch?: EpisodeCardProps["rewatch"];
+  rewatchStartedAt?: number | null;
+};
+type Action = EpisodeSwipeAction;
 type SwipeableEpisodeCardProps = EpisodeCardProps & {
-  onSwipeAction?: (action: Action) => void;
+  watchedAt?: number;
+  rewatchStartedAt?: number | null;
+  onSwipeAction?: (action: Action, snapshot?: SwipeWatchSnapshot) => void;
   openRow: RefObject<(() => void) | null>;
   /** Draws a line above it, from where the title starts. */
   separated: boolean;
@@ -17,11 +26,16 @@ const actions = {
   watch: { icon: "checkmark", label: "Watch" },
   rewatch: { icon: "refresh", label: "Rewatch" },
   unwatch: { icon: "remove-circle-outline", label: "Unwatch" },
+  undoRewatch: { icon: "arrow-undo", label: "Undo" },
+  options: { icon: "ellipsis-horizontal", label: "Options" },
 } as const;
 
-export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...episode }: SwipeableEpisodeCardProps) {
+export function SwipeableEpisodeCard({ watchedAt, rewatchStartedAt, onSwipeAction, openRow, separated, ...episode }: SwipeableEpisodeCardProps) {
   const ref = useRef<SwipeableMethods>(null);
   const close = useCallback(() => ref.current?.close(), []);
+  // Snapshot the watch and rewatch run identity when a swipe opens so any remote
+  // change closes the stale row and never acts on a newer watch or replacement run.
+  const capturedWatchRef = useRef<SwipeWatchSnapshot | null>(null);
   // A browser can dispatch click after a pointer drag, even when the pan wins.
   const pointer = useRef({ x: 0, y: 0, dragged: false, startedOpen: false });
   const webGuard =
@@ -42,7 +56,11 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...epi
         }
       : undefined;
   const [revealed, setRevealed] = useState<Action | null>(null);
-  const right = episode.watched ? "rewatch" : "watch";
+  // An episode done in the rewatch gives back that one watch, never everything before it.
+  // Another swipe the other way must not count it a third time either.
+  const done = episode.rewatch === "done";
+  const right = done ? "options" : episode.watched ? "rewatch" : "watch";
+  const left = done ? "undoRewatch" : "unwatch";
   const canSwipe = !episode.isUpdating && (episode.availability.isReleased || episode.watched);
 
   useEffect(
@@ -51,6 +69,21 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...epi
     },
     [openRow, close]
   );
+
+  useEffect(() => {
+    const captured = capturedWatchRef.current;
+    if (!captured || revealed === null) return;
+    if (
+      captured.watchCount !== episode.watchCount ||
+      captured.watchedAt !== watchedAt ||
+      captured.rewatch !== episode.rewatch ||
+      captured.rewatchStartedAt !== rewatchStartedAt
+    ) {
+      capturedWatchRef.current = null;
+      setRevealed(null);
+      close();
+    }
+  }, [close, episode.rewatch, episode.watchCount, revealed, rewatchStartedAt, watchedAt]);
 
   // While a row is swiped open, a tap on either side of any row only closes it.
   function tap(act: () => void) {
@@ -66,7 +99,8 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...epi
   function renderAction(action: Action) {
     const { icon, label } = actions[action];
     const destructive = action === "unwatch";
-    const color = destructive ? "#fecaca" : "#a7f3d0";
+    const again = !!episode.rewatch && !destructive;
+    const color = destructive ? "#fecaca" : again ? "#c7d2fe" : "#a7f3d0";
     return (
       <Pressable
         disabled={revealed !== action}
@@ -74,12 +108,16 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...epi
         accessibilityRole="button"
         accessibilityLabel={label}
         onPress={() => {
+          const snapshot = capturedWatchRef.current;
+          capturedWatchRef.current = null;
+          setRevealed(null);
           close();
-          if (onSwipeAction) onSwipeAction(action);
+          if (!snapshot) return;
+          if (onSwipeAction) onSwipeAction(action, snapshot);
           else episode.onToggle();
         }}
         className="w-[88px] items-center justify-center gap-1 active:opacity-80"
-        style={{ backgroundColor: destructive ? "#562029" : "#104438" }}
+        style={{ backgroundColor: destructive ? "#562029" : again ? "#262a50" : "#104438" }}
       >
         <Ionicons name={icon} size={23} color={color} />
         <Text className="text-[13px] font-semibold" style={{ color }}>
@@ -107,13 +145,20 @@ export function SwipeableEpisodeCard({ onSwipeAction, openRow, separated, ...epi
         }}
         onSwipeableWillOpen={(direction) => {
           openRow.current = close;
-          setRevealed(direction === "right" ? "unwatch" : right);
+          capturedWatchRef.current = {
+            watchCount: episode.watchCount,
+            watchedAt,
+            rewatch: episode.rewatch,
+            rewatchStartedAt,
+          };
+          setRevealed(direction === "right" ? left : right);
         }}
         onSwipeableWillClose={() => {
           if (openRow.current === close) openRow.current = null;
+          capturedWatchRef.current = null;
           setRevealed(null);
         }}
-        renderLeftActions={episode.watched ? () => renderAction("unwatch") : undefined}
+        renderLeftActions={episode.watched ? () => renderAction(left) : undefined}
         renderRightActions={() => renderAction(right)}
       >
         <EpisodeCard

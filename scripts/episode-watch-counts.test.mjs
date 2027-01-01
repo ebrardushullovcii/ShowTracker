@@ -34,8 +34,15 @@ function fromHistory(instance, userId = "u", showId = "s") {
     .filter((row) => row.userId === userId && row.showId === showId)
     .sort((a, b) => (a._creationTime ?? 0) - (b._creationTime ?? 0))
     .slice(0, 5000)
-    .flatMap((row) => ((row.watchCount ?? 1) > 1 ? [{ season: row.season, episode: row.episode, count: row.watchCount ?? 1 }] : []));
+    .flatMap((row) => ((row.watchCount ?? 1) > 1 ? [{
+      season: row.season,
+      episode: row.episode,
+      count: row.watchCount ?? 1,
+      lastWatchedAt: row.watchHistory?.length ? row.watchHistory[row.watchHistory.length - 1] : row.watchedAt,
+    }] : []));
 }
+
+const countsOnly = (rows) => rows.map(({ season, episode, count }) => ({ season, episode, count }));
 
 async function ask(instance, ctx, title = lookup) {
   for (const counter of [instance.reads, instance.bytes]) for (const key of Object.keys(counter)) delete counter[key];
@@ -75,11 +82,11 @@ test("every way a rewatch comes and goes gives what the history rows give", asyn
 
   await toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: 500, action: "rewatch" });
   const rewatched = await same("one rewatch");
-  assert.deepEqual(rewatched.answer, [{ season: 1, episode: 500, count: 2 }]);
+  assert.deepEqual(countsOnly(rewatched.answer), [{ season: 1, episode: 500, count: 2 }]);
   assert.equal(rewatched.history, 1201);
 
   await batchRewatchEpisodes._handler(ctx, { show, episodes: [{ season: 1, episode: 500 }, { season: 1, episode: 7 }, { season: 1, episode: 1250 }] });
-  assert.deepEqual(byEpisode((await same("a season watched again")).answer), [
+  assert.deepEqual(countsOnly(byEpisode((await same("a season watched again")).answer)), [
     { season: 1, episode: 7, count: 2 }, { season: 1, episode: 500, count: 3 },
   ]);
 
@@ -90,7 +97,7 @@ test("every way a rewatch comes and goes gives what the history rows give", asyn
     { season: 1, episode: 1260, watchedAt: 6 },
   ] }] });
   const imported = byEpisode((await same("an import")).answer);
-  assert.deepEqual(imported.filter((entry) => entry.episode >= 900), [{ season: 1, episode: 900, count: 5 }, { season: 1, episode: 1260, count: 2 }]);
+  assert.deepEqual(countsOnly(imported.filter((entry) => entry.episode >= 900)), [{ season: 1, episode: 900, count: 5 }, { season: 1, episode: 1260, count: 2 }]);
 
   // Taken out of the library and brought back with Undo, the counts are as they were.
   await removeFromWatchlist._handler(ctx, { show });
@@ -107,7 +114,7 @@ test("every way a rewatch comes and goes gives what the history rows give", asyn
 
 test("a tracking row that cannot say is not believed", async () => {
   const rewatch = (instance) => Object.assign(instance.tables.watchedEpisodes[41], { watchCount: 3, watchHistory: [1, 2, 3] });
-  const expected = [{ season: 1, episode: 42, count: 3 }];
+  const expected = [{ season: 1, episode: 42, count: 3, lastWatchedAt: 3 }];
 
   // From before the totals were kept: the row has none.
   const legacy = longSeries(60);
@@ -148,7 +155,7 @@ test("someone else's rewatches, a reset under way, an unknown title and a signed
   await toggleEpisodeWatched._handler(other, { show, season: 1, episode: 3, action: "toggle", watched: true });
   await toggleEpisodeWatched._handler(other, { show, season: 1, episode: 3, action: "rewatch" });
   assert.deepEqual((await ask(instance, ctx)).answer, []);
-  assert.deepEqual(await getEpisodeWatchCounts._handler(other, lookup), [{ season: 1, episode: 3, count: 2 }]);
+  assert.deepEqual(countsOnly(await getEpisodeWatchCounts._handler(other, lookup)), [{ season: 1, episode: 3, count: 2 }]);
 
   // A reset deletes history before the tracking rows. Totals that are then too high still say "none" truthfully.
   await toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: 10, action: "rewatch" });
@@ -212,17 +219,17 @@ test("every other way to watch and unwatch keeps the answer the history gives", 
   await batchMarkWatched._handler(ctx, { show, upToSeason: 1, upToEpisode: 95 });
   assert.equal((await same("marked up to an episode")).history, 0);
   await batchRewatchEpisodes._handler(ctx, { show, episodes: [{ season: 1, episode: 90 }, { season: 2, episode: 1 }] });
-  assert.deepEqual((await same("rewatched")).answer, [{ season: 1, episode: 90, count: 2 }]);
+  assert.deepEqual(countsOnly((await same("rewatched")).answer), [{ season: 1, episode: 90, count: 2 }]);
   // Marking again what is watched changes no count.
   await markSeasonWatched._handler(ctx, { show, season: 1, episodes: episodes(85, 96) });
   await batchMarkEpisodesWatched._handler(ctx, { show, episodes: [{ season: 1, episode: 90, runtime: 31 }] });
-  assert.deepEqual((await same("marked again")).answer, [{ season: 1, episode: 90, count: 2 }]);
+  assert.deepEqual(countsOnly((await same("marked again")).answer), [{ season: 1, episode: 90, count: 2 }]);
   for (const status of ["completed", "paused", "dropped", "plan_to_watch", "watching"]) {
     await setWatchlistStatus._handler(ctx, { show, status });
     await same(`set to ${status}`);
   }
   await unmarkSeasonWatched._handler(ctx, { show, season: 2 });
-  assert.deepEqual((await same("a season unmarked")).answer, [{ season: 1, episode: 90, count: 2 }]);
+  assert.deepEqual(countsOnly((await same("a season unmarked")).answer), [{ season: 1, episode: 90, count: 2 }]);
   await unmarkSeasonWatched._handler(ctx, { show, season: 1 });
   assert.equal((await same("the rewatched season unmarked")).history, 0);
   await toggleEpisodeWatched._handler(ctx, { show, season: 1, episode: 1, action: "toggle", watched: true });
