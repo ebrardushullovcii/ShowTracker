@@ -25,6 +25,13 @@ Recover the 85 historical ADRs with `git show 968d72f^:docs/` and append a filen
 - `npm run tool-latency` summarizes local T3 history. Use `-- --since YYYY-MM-DD` to narrow the date range. Only request command text with `--top N` when safe to display.
 - `eas credentials` waits for keyboard input and can hang unattended. Use `--non-interactive` where supported. Use PR watch tools for long CI runs. Quote `(tabs)`, `[id]` and globs in zsh.
 
+## App Store Connect
+
+Ebrar's Mac and PC have a local release helper outside the repo. It signs App Store Connect API calls with a team App Manager key and is scoped to ShowTracker (app `6831314463`). Use it for review status, builds, TestFlight, metadata and releases. Never print key material.
+
+- macOS: `~/.local/share/ShowTracker/AppStoreConnect/asc status <version>` (pass the version; the default is stale). `asc --help` lists GET/POST/PATCH/DELETE.
+- Windows: `& "$env:LOCALAPPDATA\ShowTracker\AppStoreConnect\Invoke-ShowTrackerASC.ps1" -Path '/v1/apps/6831314463/appStoreVersions?limit=5'`; `Get-Help` on the script with `-Full` shows usage.
+
 ## Sharing the machine
 
 - In a fresh worktree, install dependencies with `npm ci --prefer-offline --no-audit --no-fund`.
