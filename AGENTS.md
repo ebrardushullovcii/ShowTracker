@@ -23,7 +23,7 @@ Recover the 85 historical ADRs with `git show 968d72f^:docs/` and append a filen
 - `npm run -s brief -- --find title=Severance --pick title,status` summarizes piped JSON. Append `--data userShows --limit 50` for a table or `--run --inline-query 'await ctx.db.query("userShows").take(5)'` for a read-only query. Named functions passed to `--run` can write data.
 - Call `./node_modules/.bin/convex` directly to skip `npx` startup. A bare `npx tsc --noEmit` misses the separate Convex project.
 - `npm run tool-latency` summarizes local T3 history. Use `-- --since YYYY-MM-DD` to narrow the date range. Only request command text with `--top N` when safe to display.
-- `eas credentials` waits for keyboard input and can hang unattended. Use `--non-interactive` where supported. Use PR watch tools for long CI runs. Quote `(tabs)`, `[id]` and globs in zsh.
+- `eas credentials` waits for keyboard input and can hang unattended. Use `--non-interactive` where supported. App Store Connect: `~/.local/share/ShowTracker/AppStoreConnect/asc --help` (Mac), `%LOCALAPPDATA%\ShowTracker\AppStoreConnect\Invoke-ShowTrackerASC.ps1` (PC). Use PR watch tools for long CI runs. Quote `(tabs)`, `[id]` and globs in zsh.
 
 ## Sharing the machine
 
