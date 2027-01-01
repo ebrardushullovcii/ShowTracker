@@ -1,4 +1,4 @@
-export type ProgressTone = "active" | "complete" | "idle" | "paused" | "dropped";
+export type ProgressTone = "active" | "complete" | "idle" | "paused" | "dropped" | "rewatch";
 
 export const PROGRESS_TONE_COLORS: Record<ProgressTone, string> = {
   active: "#fa4b56",
@@ -6,6 +6,7 @@ export const PROGRESS_TONE_COLORS: Record<ProgressTone, string> = {
   idle: "#52525b",
   paused: "#64748b",
   dropped: "#8b627f",
+  rewatch: "#a5b4fc",
 };
 
 export function getProgressTone({

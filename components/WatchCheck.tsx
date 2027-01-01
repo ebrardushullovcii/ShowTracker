@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { memo, useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
@@ -12,10 +13,12 @@ type WatchCheckProps = {
   size?: number;
   variant?: "card" | "artwork";
   pressed?: boolean;
+  /** Part of the rewatch on Home: indigo, and the empty one says "again" instead of "not watched". */
+  rewatch?: boolean;
 };
 
 export const WatchCheck = memo(function WatchCheck({
-  checked, upcoming, loading, size = 24, variant = "card", pressed,
+  checked, upcoming, loading, size = 24, variant = "card", pressed, rewatch,
 }: WatchCheckProps) {
   const previous = useRef(checked);
   const reduceMotion = useReducedMotion();
@@ -45,8 +48,13 @@ export const WatchCheck = memo(function WatchCheck({
       {checked ? (
         <>
           {artwork && <View style={[styles.halo, { borderRadius: size / 2 + 2 }]} />}
-          <LinearGradient colors={["#46DDA7", "#34D399", "#22C08A"]} style={[circle, styles.disc]} />
-          <CheckGlyph size={size} color="#052E21" />
+          <LinearGradient colors={rewatch ? ["#C7D2FE", "#A5B4FC", "#818CF8"] : ["#46DDA7", "#34D399", "#22C08A"]} style={[circle, styles.disc]} />
+          <CheckGlyph size={size} color={rewatch ? "#1E1B4B" : "#052E21"} />
+        </>
+      ) : rewatch ? (
+        <>
+          <View style={[circle, styles.ring, styles.rewatch]} />
+          <Ionicons name="repeat" size={size * 0.58} color="#a5b4fc" />
         </>
       ) : upcoming ? (
         <>
@@ -71,6 +79,7 @@ const styles = StyleSheet.create({
   disc: { position: "absolute", borderWidth: 1, borderColor: "rgba(255,255,255,0.22)" },
   ring: { position: "absolute", borderWidth: 1.5 },
   card: { backgroundColor: "#141418", borderColor: "#71717a" },
+  rewatch: { backgroundColor: "#16182c", borderColor: "#a5b4fc" },
   artwork: { backgroundColor: "rgba(9,9,11,0.62)", borderColor: "rgba(255,255,255,0.82)" },
   upcoming: { backgroundColor: "#18181b", borderColor: "#52525b" },
 });

@@ -53,6 +53,7 @@ import {
   isNearScrollEnd,
 } from "@/lib/tracking/home-section-pagination";
 import { getScheduleDayDistance } from "@/lib/tracking/schedule-day-distance";
+import { rewatchPassLabel } from "@/lib/tracking/home-rewatch";
 
 type HomeTab = "watchlist" | "upcoming";
 type HomeMediaFilter = "all" | "tv" | "anime";
@@ -79,6 +80,17 @@ type WatchlistItem = {
   newEpisodeSignalAt?: number | null;
   watchingWithOthers?: boolean;
   watchingWithNames?: string[];
+};
+
+type RewatchingItem = {
+  id: string;
+  title: string;
+  mediaType: MediaType;
+  posterUrl: string | null;
+  completedCount: number;
+  totalCount: number;
+  nextEpisode: { season: number; episode: number } | null;
+  passNumber: number | null;
 };
 
 type WatchlistFutureUpcomingCount = WatchlistScheduleCounts & {
@@ -416,7 +428,38 @@ const WatchlistCard = memo(function WatchlistCard({
   );
 });
 
+const RewatchingCard = memo(function RewatchingCard({ item, minHeight }: { item: RewatchingItem; minHeight: number }) {
+  const { completedCount, totalCount, nextEpisode } = item;
+  const left = `${Math.max(totalCount - completedCount, 0)} left`;
+  const next = nextEpisode && getEpisodeCodeLabel({ seasonNumber: nextEpisode.season, episodeNumber: nextEpisode.episode });
+  const pass = rewatchPassLabel(item.passNumber);
+  return (
+    <TrackedPosterCard
+      minHeight={minHeight}
+      title={item.title}
+      routeId={item.id}
+      posterUrl={item.posterUrl}
+      caption={`${completedCount} / ${totalCount}`}
+      progress={totalCount ? completedCount / totalCount : 0}
+      tone="rewatch"
+      remainingLabel={left}
+      accessibilityLabel={[
+        item.title, pass, `${completedCount} of ${totalCount} episodes rewatched`, left,
+        nextEpisode && `next is season ${nextEpisode.season}, episode ${nextEpisode.episode}`,
+      ].filter(Boolean).join(", ")}
+    >
+      <View className="mt-1.5 flex-row items-center gap-1">
+        <Ionicons name="repeat" size={14} color={groupStyles.rewatching.accent} />
+        <Text className="flex-1 text-[13px] text-zinc-400" numberOfLines={2}>
+          {[next, pass].filter(Boolean).join(" · ")}
+        </Text>
+      </View>
+    </TrackedPosterCard>
+  );
+});
+
 const groupStyles = {
+  rewatching: { icon: "repeat", accent: "#a5b4fc", top: "#262a50", surface: "#16182c" },
   shared: { icon: "people", accent: "#cfbaff", top: "#34284c", surface: "#1d182a" },
   paused: { icon: "pause-circle", accent: "#ffd293", top: "#3c2b1d", surface: "#251d18" },
   queued: { icon: "bookmark", accent: "#9edaff", top: "#183649", surface: "#111e29" },
@@ -438,7 +481,7 @@ function WatchlistGroup({
   count: string;
   hasMore: boolean;
   loading?: boolean;
-  rows: WatchlistItem[][];
+  rows: (WatchlistItem | RewatchingItem)[][];
   width: number;
   columns: number;
   onShowMore?: () => void;
@@ -473,11 +516,11 @@ function WatchlistGroup({
           <View key={rowIndex} className="flex-row gap-3">
             {row.map((item) => (
               <View key={`${item.mediaType}-${item.id}`} style={{ flex: 1 }}>
-                <WatchlistCard
+                {"completedCount" in item ? <RewatchingCard item={item} minHeight={minHeight} /> : <WatchlistCard
                   item={item}
                   minHeight={minHeight}
                   pausedSince={typeof item.autoPausedAt === "number" ? formatPausedSinceLabel(item.autoPausedAt) : undefined}
-                />
+                />}
               </View>
             ))}
             {Array.from({ length: columns - row.length }, (_, index) => (
@@ -489,7 +532,7 @@ function WatchlistGroup({
       {hasMore && onShowMore ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={kind === "shared" ? "Show more shows watched together" : "Show more paused shows"}
+          accessibilityLabel={kind === "rewatching" ? "Show more shows being rewatched" : kind === "shared" ? "Show more shows watched together" : "Show more paused shows"}
           className="mt-3 min-h-11 flex-row items-center justify-center gap-1 rounded-2xl active:opacity-70"
           style={{ backgroundColor: `${accent}14` }}
           onPress={onShowMore}
@@ -1063,6 +1106,7 @@ export function HomeScreen() {
   const [pausedVisibleCount, setPausedVisibleCount] = useState(0);
   const [watchingWithOthersVisibleCount, setWatchingWithOthersVisibleCount] = useState(0);
   const [notStartedVisibleCount, setNotStartedVisibleCount] = useState(0);
+  const [rewatchingVisibleCount, setRewatchingVisibleCount] = useState(0);
   const [isLoadingMoreWatchlist, setIsLoadingMoreWatchlist] = useState(false);
   const [isMonthPickerVisible, setIsMonthPickerVisible] = useState(false);
   const [monthPickerYear, setMonthPickerYear] = useState(() => new Date().getFullYear());
@@ -1140,6 +1184,7 @@ export function HomeScreen() {
     secondarySectionPageSize
   );
   const notStartedQueryLimit = getSectionQueryLimit(notStartedVisibleCount, secondarySectionPageSize);
+  const rewatchingQueryLimit = getSectionQueryLimit(rewatchingVisibleCount, secondarySectionPageSize);
   const homeFeedMediaFilter = mediaFilter === "all" ? undefined : mediaFilter;
   const syncHomeCachedScheduleSignals = useAction(api.schedule.syncHomeCachedScheduleSignals);
 
@@ -1212,6 +1257,11 @@ export function HomeScreen() {
           timeZone: watchlistTimeZone,
         }
       : "skip"
+  );
+  // On its own beside the other feeds: nothing else on Home waits for it or changes with it.
+  const rewatchingFeed = useQuery(
+    api.shows.getHomeRewatchingFeed,
+    activeTab === "watchlist" ? { limit: rewatchingQueryLimit, mediaFilter: homeFeedMediaFilter } : "skip"
   );
   const pausedFeed = useQuery(
     api.shows.getHomePausedFeed,
@@ -1335,6 +1385,14 @@ export function HomeScreen() {
       contextKey: `${watchlistFeedContextKey}:today:${todayKey}`,
       isLoading: activeTab !== "watchlist" || todayScheduledWatchlistFeed === undefined,
     }
+  );
+  const stableRewatchingFeed = useStableDisplayValue(rewatchingFeed as RewatchingItem[] | undefined, {
+    contextKey: `${watchlistFeedContextKey}:rewatching`,
+    isLoading: activeTab !== "watchlist" || rewatchingFeed === undefined,
+  });
+  const rewatchingItems = useMemo(
+    () => (stableRewatchingFeed ?? []).filter((item) => mediaFilter === "all" || item.mediaType === mediaFilter),
+    [mediaFilter, stableRewatchingFeed]
   );
   const stablePausedFeed = useStableDisplayValue(pausedFeed as WatchlistItem[] | undefined, {
     contextKey: `${watchlistFeedContextKey}:paused`,
@@ -1609,10 +1667,16 @@ export function HomeScreen() {
 
   const watchlistCount = isWatchlistVisualLoading
     ? watchlistItems.length
-    : filteredWatchlist.length +
-      watchingWithOthersSectionWatchlist.length +
-      pausedSectionWatchlist.length +
-      notStartedSectionWatchlist.length;
+    : new Set(
+        // A title with a new episode can be rewatched at the same time. It is still one title.
+        [
+          filteredWatchlist,
+          rewatchingItems,
+          watchingWithOthersSectionWatchlist,
+          pausedSectionWatchlist,
+          notStartedSectionWatchlist,
+        ].flatMap((items) => items.map((item) => `${item.mediaType}:${item.id}`))
+      ).size;
   const activeHomeHeaderPair = useStableDisplayPair(
     {
       label: activeTab === "watchlist" ? "matched" : "episodes",
@@ -1624,7 +1688,10 @@ export function HomeScreen() {
     },
     {
       isLoading: activeTab === "watchlist" ? isWatchlistVisualLoading : isUpcomingContentLoading,
-      shouldHold: (pair) => pair.value === "0",
+      // Once everything is loaded, an empty Watchlist really is empty: its last rewatch can just have ended.
+      shouldHold: (pair) =>
+        pair.value === "0" &&
+        (activeTab !== "watchlist" || isWatchlistVisualLoading || stableRewatchingFeed === undefined),
     }
   );
   const homeHeaderRightLabel = activeHomeHeaderPair
@@ -1685,6 +1752,12 @@ export function HomeScreen() {
       Math.min(pausedSectionWatchlist.length, Math.max(current, secondarySectionPageSize))
     );
   }, [pausedSectionWatchlist.length, secondarySectionPageSize]);
+
+  useEffect(() => {
+    setRewatchingVisibleCount((current) =>
+      Math.min(rewatchingItems.length, Math.max(current, secondarySectionPageSize))
+    );
+  }, [rewatchingItems.length, secondarySectionPageSize]);
 
   useEffect(() => {
     setWatchingWithOthersVisibleCount((current) =>
@@ -1797,6 +1870,16 @@ export function HomeScreen() {
     loadedFeedLength: notStartedFeedItems.length,
     queryLimit: notStartedQueryLimit,
   });
+  const rewatchingPagination = getSectionPagination({
+    visibleCount: rewatchingVisibleCount,
+    sectionLength: rewatchingItems.length,
+    loadedFeedLength: stableRewatchingFeed?.length ?? 0,
+    queryLimit: rewatchingQueryLimit,
+  });
+  const rewatchingRows = useMemo(
+    () => chunkItems(rewatchingItems.slice(0, rewatchingVisibleCount), columns),
+    [columns, rewatchingItems, rewatchingVisibleCount]
+  );
   const sharedPagination = getSectionPagination({
     visibleCount: watchingWithOthersVisibleCount,
     sectionLength: watchingWithOthersSectionWatchlist.length,
@@ -1981,7 +2064,7 @@ export function HomeScreen() {
   // With groups below the active grid, only its Load more button may grow
   // that grid. FlashList can fire onEndReached while reading the last group,
   // which would insert rows above the reader and move their place.
-  const hasWatchlistGroups = watchingWithOthersSectionWatchlist.length > 0 ||
+  const hasWatchlistGroups = rewatchingItems.length > 0 || watchingWithOthersSectionWatchlist.length > 0 ||
     pausedSectionWatchlist.length > 0 || notStartedSectionWatchlist.length > 0;
   const hasNothingOnHome = hasNothingLeftInMainList && !hasWatchlistGroups;
   // Unfiltered feeds still hold caught-up shows, so an empty set means nothing is tracked yet.
@@ -2048,6 +2131,17 @@ export function HomeScreen() {
 
   const watchlistGroups = !isWatchlistVisualLoading ? (
     <>
+      {rewatchingItems.length > 0 ? (
+        <WatchlistGroup
+          kind="rewatching"
+          title="Rewatching"
+          {...rewatchingPagination}
+          rows={rewatchingRows}
+          width={effectiveWidth}
+          columns={columns}
+          onShowMore={() => setRewatchingVisibleCount((count) => count + secondarySectionPageSize)}
+        />
+      ) : null}
       {watchingWithOthersSectionWatchlist.length > 0 ? (
         <WatchlistGroup
           kind="shared"

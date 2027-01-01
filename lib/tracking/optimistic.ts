@@ -54,6 +54,7 @@ export function showStatus(store: OptimisticLocalStore, { show, status, watching
         status: saved(current.watchedEpisodes),
         watchingWithOthers: together,
         watchingWithNames: together ? (watchingWithNames ?? []) : [],
+        homeRewatchActive: current.homeRewatchActive && (status === "watching" || status === "completed"),
       }) as Tracking,
     (current) =>
       current

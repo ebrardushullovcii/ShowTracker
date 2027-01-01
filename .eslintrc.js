@@ -48,6 +48,7 @@ module.exports = {
         "lib/tracking/confirmed-release.ts",
         "lib/tracking/episode-order.ts",
         "lib/tracking/history-aggregates.ts",
+        "lib/tracking/home-rewatch.ts",
         "lib/tracking/home-watchlist-visibility.ts",
         "lib/tracking/initial-status.ts",
         "lib/tracking/release-matching.ts",

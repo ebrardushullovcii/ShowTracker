@@ -3,7 +3,7 @@ import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useKeyboardHeight } from "@/hooks/use-keyboard-height";
-import { FullWindowOverlay } from "react-native-screens";
+import { NoticeLayer } from "@/components/NoticeLayer";
 
 type Notice = {
   message: string;
@@ -43,13 +43,10 @@ export function showNotice(next: Notice) {
 export function NoticeBar() {
   const current = useSyncExternalStore(subscribe, () => notice, () => null);
   if (!current) return null;
-  // On iPhone a title's page can be presented over the whole app. This belongs above it.
-  return Platform.OS === "ios" ? (
-    <FullWindowOverlay>
+  return (
+    <NoticeLayer>
       <Bar current={current} />
-    </FullWindowOverlay>
-  ) : (
-    <Bar current={current} />
+    </NoticeLayer>
   );
 }
 

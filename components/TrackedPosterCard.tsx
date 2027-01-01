@@ -158,7 +158,7 @@ export function TrackedPosterCard({
         </Text>
         {remainingLabel ? (
           <Text
-            className="shrink-0 text-[13px] font-title leading-4 text-red-400"
+            className={`shrink-0 text-[13px] font-title leading-4 ${tone === "rewatch" ? "text-[#a5b4fc]" : "text-red-400"}`}
             numberOfLines={1}
             maxFontSizeMultiplier={MAX_FONT_SCALE}
           >

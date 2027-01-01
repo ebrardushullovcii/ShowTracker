@@ -294,10 +294,32 @@ export default defineSchema({
     completedAt: v.optional(v.number()),
     autoPausedAt: v.optional(v.number()),
     newEpisodeSignalAt: v.optional(v.number()),
+    // The signal from before rewatches moved it along, so undoing them brings it back.
+    rewatchSignalRestoreAt: v.optional(v.number()),
     watchingWithOthers: v.optional(v.boolean()),
     watchingWithNames: v.optional(v.array(v.string())),
+    // A rewatch shown on Home (lib/tracking/home-rewatch.ts). It never touches the status or the
+    // counts above. The first two are only set while it runs, so its index holds nothing else.
+    homeRewatchActive: v.optional(v.boolean()),
+    homeRewatchActivityAt: v.optional(v.number()),
+    homeRewatch: v.optional(v.object({
+      startedAt: v.number(),
+      from: v.optional(v.object({ season: v.number(), episode: v.number() })),
+      targetRanges: v.string(),
+      totalCount: v.number(),
+      completedCount: v.number(),
+      nextEpisode: v.optional(v.object({ season: v.number(), episode: v.number() })),
+      passNumber: v.optional(v.number()),
+      finishedAt: v.optional(v.number()),
+    })),
   })
     .index("by_user", ["userId"])
+    .index("by_user_media_homeRewatch_activityAt", [
+      "userId",
+      "mediaType",
+      "homeRewatchActive",
+      "homeRewatchActivityAt",
+    ])
     .index("by_user_status", ["userId", "status"])
     .index("by_user_status_mediaType", ["userId", "status", "mediaType"])
     .index("by_user_mediaType", ["userId", "mediaType"])

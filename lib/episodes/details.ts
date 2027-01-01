@@ -2,6 +2,7 @@ import type { NormalizedEpisode, NormalizedSeason } from "../api/types";
 import { smallUrl, tmdbImagePath } from "../media/select";
 import type { ArtImage } from "../media/types";
 import { parseEpisodeAirDate } from "../show-detail-helpers";
+import type { EpisodeRewatchState } from "../tracking/home-rewatch";
 
 type Position = Pick<NormalizedEpisode, "seasonNumber" | "episodeNumber">;
 
@@ -139,25 +140,28 @@ export function airCountdown(
 export type ProgressStatus = "loading" | "ready" | "failed";
 
 export type WatchAction = {
-  kind: "saving" | "loading" | "retry" | "options" | "mark" | "early" | "unavailable";
+  kind: "saving" | "loading" | "retry" | "options" | "mark" | "rewatch" | "early" | "unavailable";
   label: string;
   /** Says the same where there is little room. */
   short: string;
   disabled: boolean;
 };
 
-export function watchAction({ watched, progress, isUpdating, watchCount, availability }: {
+export function watchAction({ watched, progress, isUpdating, watchCount, availability, rewatch }: {
   watched: boolean;
   progress: ProgressStatus;
   isUpdating: boolean;
   watchCount?: number;
   availability: { isReleased: boolean; canMarkEarly?: boolean; stateLabel: string };
+  /** Where it stands in the rewatch on Home, if it is part of one. */
+  rewatch?: EpisodeRewatchState;
 }): WatchAction {
   if (isUpdating) return { kind: "saving", label: "Saving…", short: "Saving…", disabled: true };
   if (progress === "loading") return { kind: "loading", label: "Loading progress…", short: "Loading…", disabled: true };
   if (progress === "failed") return { kind: "retry", label: "Reload watch progress", short: "Reload", disabled: false };
+  if (watched && rewatch === "pending") return { kind: "rewatch", label: "Mark rewatched", short: "Rewatch", disabled: false };
   if (watched) {
-    const short = `Watched${watchCount && watchCount > 1 ? ` ${watchCount}×` : ""}`;
+    const short = `${rewatch ? "Rewatched" : "Watched"}${watchCount && watchCount > 1 ? ` ${watchCount}×` : ""}`;
     return { kind: "options", label: `${short} · Options`, short, disabled: false };
   }
   if (availability.isReleased) return { kind: "mark", label: "Mark watched", short: "Mark seen", disabled: false };

@@ -39,6 +39,7 @@ import { selectionFeedback } from "@/lib/feedback";
 import { toHttpsImageUrl } from "@/lib/image-url";
 import { artRows } from "@/lib/media/layout";
 import type { GalleryVideo } from "@/lib/media/types";
+import type { EpisodeRewatchState } from "@/lib/tracking/home-rewatch";
 
 export type DrawerNeighbor = EpisodeNeighbor | null;
 
@@ -55,6 +56,8 @@ type EpisodeDrawerProps = {
   isUpdating: boolean;
   watchCount?: number;
   availability: { isReleased: boolean; canMarkEarly?: boolean; dateLabel: string; stateLabel: string };
+  /** Where it stands in the rewatch on Home, if it is part of one. */
+  rewatch?: EpisodeRewatchState;
   previous: DrawerNeighbor;
   next: DrawerNeighbor;
   /** Seasons whose episodes could not be loaded. */
@@ -136,7 +139,9 @@ const ACTION_STYLE: Partial<Record<WatchAction["kind"], string>> = {
   mark: "bg-red-600 hover:bg-red-500",
   options: "border border-success/30 bg-success/10",
   early: "border border-warning/30 bg-warning/10",
+  rewatch: "border border-[#a5b4fc]/40 bg-[#a5b4fc]/15",
 };
+const REWATCHED_STYLE = "border border-[#a5b4fc]/25 bg-[#a5b4fc]/10";
 
 const MAX_ACTION_SCALE = 1.3;
 
@@ -187,7 +192,7 @@ export function EpisodeDrawer(props: EpisodeDrawerProps) {
   const badge = episodeBadge(episode, details?.type, oneSeason);
   const now = useNow(!availability.isReleased);
   const countdown = availability.isReleased ? null : airCountdown(episode, now);
-  const action = watchAction({ watched, progress, isUpdating, watchCount: props.watchCount, availability });
+  const action = watchAction({ watched, progress, isUpdating, watchCount: props.watchCount, availability, rewatch: props.rewatch });
 
   const videos = details?.videos ?? [];
   const guests = details?.guests ?? [];
@@ -363,23 +368,24 @@ export function EpisodeDrawer(props: EpisodeDrawerProps) {
             {step("previous")}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={action.kind === "options" ? `${action.label.split(" · ")[0]}, show rewatch and unwatch options` : action.label}
+              accessibilityLabel={action.kind === "options" ? `${action.label.split(" · ")[0]}, show ${props.rewatch ? "undo and watch" : "rewatch and unwatch"} options` : action.label}
               accessibilityState={{ disabled: action.disabled, busy: action.kind === "saving" || action.kind === "loading" }}
               accessibilityHint={action.kind === "early" ? "Confirm watching before airtime" : undefined}
               disabled={action.disabled}
               onPress={() => (action.kind === "retry" ? props.onReloadProgress() : props.onWatchPress(episode))}
-              className={`min-h-[52px] min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-[16px] px-3 active:opacity-80 ${ACTION_STYLE[action.kind] ?? "bg-bg-surface"}`}
+              className={`min-h-[52px] min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-[16px] px-3 active:opacity-80 ${action.kind === "options" && props.rewatch ? REWATCHED_STYLE : ACTION_STYLE[action.kind] ?? "bg-bg-surface"}`}
               style={{ borderCurve: "continuous" }}
             >
               {action.kind === "saving" || action.kind === "loading" ? <BrandLoader micro />
-                : action.kind === "options" ? <WatchCheck checked size={22} />
+                : action.kind === "options" ? <WatchCheck checked rewatch={!!props.rewatch} size={22} />
+                : action.kind === "rewatch" ? <Ionicons name="repeat" size={20} color="#a5b4fc" />
                 : action.kind === "mark" ? <Ionicons name="checkmark" size={20} color="#fff" />
                 : action.kind === "unavailable" || action.kind === "early" ? <Ionicons name="time-outline" size={19} color={action.kind === "early" ? "#fbbf24" : "#a1a1aa"} />
                 : <Ionicons name="refresh" size={18} color="#f4f4f5" />}
               <Text
                 numberOfLines={1}
                 maxFontSizeMultiplier={MAX_ACTION_SCALE}
-                className={`shrink text-[16px] font-title ${action.kind === "options" ? "text-success" : action.disabled ? "text-text-secondary" : "text-white"}`}
+                className={`shrink text-[16px] font-title ${action.kind === "rewatch" || (action.kind === "options" && props.rewatch) ? "text-[#a5b4fc]" : action.kind === "options" ? "text-success" : action.disabled ? "text-text-secondary" : "text-white"}`}
               >
                 {fittingLabel(action, actionRoom, Math.min(fontScale, MAX_ACTION_SCALE))}
               </Text>
